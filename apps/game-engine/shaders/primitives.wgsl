@@ -112,20 +112,28 @@ fn setIv(base : i32, k : i32, t0 : f32, t1 : f32, n0 : vec3f, n1 : vec3f, albedo
   s_al[i] = albedo;
 }
 
-// ---------------- сфера ----------------
+// ---------------- сфера --------------
 
-fn sphereIntervals(pid : u32, ro : vec3f, rd : vec3f, base : i32) -> i32 {
+// грани могут быть спрятаны переключателем в интерфейсе («видимость граней»).
+// Тогда тела не дают ни цвета, ни тени, ни участия в булевых операциях, но листья
+// всё равно просматриваются: из сфер считается обводка (sphereOutline).
+fn facesOn() -> bool { return (P.counts.w & 1u) != 0u; }
+
+fn sphereIntervals(pid : u32, ro : vec3f, rd : vec3f, base : i32, shadow : bool) -> i32 {
   let p = prims[pid];
-  if (p.e.x < 0.5) { return 0; }   // грани выключены — остаётся каркас
   let c = p.a.xyz;
   let r = p.a.w;
+  let oc = ro - c;
+  let b = dot(oc, rd);
+  let cc = dot(oc, oc) - r * r;
+  // обводка (силуэт) считается здесь же, перед проверкой граней: так у сферы
+  // она есть и когда грани выключены, и когда спрятаны все грани разом
+  if (!shadow && r > 1e-5) { sphereOutline(p, ro, rd, c, r, b, cc); }
+  if (p.e.x < 0.5 || !facesOn()) { return 0; }   // грани выключены — остаётся каркас
   let inv = p.m.y;
   let alb = vec4f(p.g.rgb, p.m.z);
   if (r <= 1e-5) { return 0; }
 
-  let oc = ro - c;
-  let b = dot(oc, rd);
-  let cc = dot(oc, oc) - r * r;
   let disc = b * b - cc;
   if (disc < 0.0) { return 0; }
   let s = sqrt(disc);
@@ -144,7 +152,7 @@ fn sphereIntervals(pid : u32, ro : vec3f, rd : vec3f, base : i32) -> i32 {
 fn boxIntervals(pid : u32, ro : vec3f, rd : vec3f, base : i32) -> i32 {
   let p = prims[pid];
   // грани выключены флагом — у куба тогда нет тела, остаются только рёбра (каркас)
-  if (p.e.x < 0.5) { return 0; }
+  if (p.e.x < 0.5 || !facesOn()) { return 0; }
   let c = p.a.xyz;
   let h = p.b.xyz;
   let X = p.c.xyz;
@@ -198,7 +206,7 @@ fn coneLatNormal(pt : vec3f, A : vec3f, axis : vec3f, slope : f32) -> vec3f {
 
 fn coneIntervals(pid : u32, ro : vec3f, rd : vec3f, base : i32) -> i32 {
   let p = prims[pid];
-  if (p.e.x < 0.5) { return 0; }   // грани выключены — остаётся каркас
+  if (p.e.x < 0.5 || !facesOn()) { return 0; }   // грани выключены — остаётся каркас
   let A = p.a.xyz;
   let rA = p.a.w;
   let B = p.b.xyz;
@@ -316,6 +324,7 @@ fn coneIntervals(pid : u32, ro : vec3f, rd : vec3f, base : i32) -> i32 {
 
 fn planeInterval(pid : u32, ro : vec3f, rd : vec3f, base : i32) -> i32 {
   let p = prims[pid];
+  if (!facesOn()) { return 0; }
   let p0 = p.a.xyz;
   let n = p.b.xyz;
   let inv = p.m.y;
@@ -342,7 +351,7 @@ fn planeInterval(pid : u32, ro : vec3f, rd : vec3f, base : i32) -> i32 {
 
 fn rectInterval(pid : u32, ro : vec3f, rd : vec3f, base : i32) -> i32 {
   let p = prims[pid];
-  if (p.g.w < 0.5) { return 0; }   // грани выключены — остаётся каркас
+  if (p.g.w < 0.5 || !facesOn()) { return 0; }   // грани выключены — остаётся каркас
   let c = p.a.xyz;
   let U = p.b.xyz;
   let V = p.c.xyz;
@@ -414,7 +423,7 @@ fn triCoords(ro : vec3f, rd : vec3f, v0 : vec3f, e1 : vec3f, e2 : vec3f, tmax : 
 // обход дерева: ближайшее попадание (для цвета) или любое (для тени — выход сразу)
 fn meshLeaf(pid : u32, roW : vec3f, rdW : vec3f, base : i32, shadow : bool) -> i32 {
   let p = prims[pid];
-  if (p.g.w < 0.5) { return 0; }   // грани выключены — остаётся каркас
+  if (p.g.w < 0.5 || !facesOn()) { return 0; }   // грани выключены — остаётся каркас
   let scl = max(p.b.w, 1e-6);
   let rel = roW - vec3f(p.d.w, p.e.w, p.f.w);
   // мир -> модель: оси поворота лежат в d/e/f как столбцы
@@ -650,6 +659,41 @@ fn sphereSilhouette(ro : vec3f, rd : vec3f, c : vec3f, R : f32, halfPx : f32, k 
   return ringCover(ro, rd, cs, uu, vv, n, rs, halfPx, k);
 }
 
+// Обводка сферы считается в том же проходе, что и сама сфера (sphereIntervals),
+// а не в цикле буфера каркасов: поэтому лимит буфера (WIRE_MAX) к сферам
+// не относится — в «кубе сфер» обводка есть у всех тел, сколько бы их ни было.
+// Цена при этом растёт от числа тел, как и сам счёт сфер, а не от размера буфера.
+// Готовое покрытие кладётся в эти переменные вызова, wireOverlay ложит его на кадр.
+var<private> wireCol : vec3f = vec3f(0.0);
+var<private> wireCov : f32 = 0.0;
+var<private> wireT : f32 = 0.0;
+
+// Пиксель у края сферы — это почти касательный луч: дискриминант b² − cc равен
+// R² − h² (h — расстояние от центра до луча, cc = |oc|² − R², b = dot(oc, rd)),
+// поэтому «у края» значит |b² − cc| меньше чем 2R на толщину линии. Дорогой
+// поиск касательной окружности (sphereSilhouette — до трёх шагов Ньютона) запускается
+// только там, а сам тест стоит пару умножений.
+fn sphereOutline(p : Prim, ro : vec3f, rd : vec3f, c : vec3f, R : f32, b : f32, cc : f32) {
+  // рёбра могут быть выключены переключателем в интерфейсе (бит 1 в counts.w)
+  if ((P.counts.w & 2u) == 0u) { return; }
+  // каркас нужен, если тело попросило рёбра или если грани вообще спрятаны
+  let showAll = (P.counts.w & 1u) == 0u;
+  if (p.e.y < 0.5 && !showAll) { return; }
+  if (cc > 0.0 && b > 0.0) { return; }          // сфера целиком за спиной
+  let tc = max(-b, 0.0);
+  let px = max(p.e.z * P.mask.w, 1.0);          // толщина в пикселях кадра, не тоньше одного
+  let halfPx = px * 0.5;
+  let k = 2.0 * P.frame.x / max(P.resolution.y, 1.0);   // мир на пиксель кадра при t = 1
+  let band = 2.0 * R * (halfPx + 0.5) * k * tc * 2.0 + 1e-4;
+  if (abs(b * b - cc) > band) { return; }
+  let q = sphereSilhouette(ro, rd, c, R, halfPx, k);
+  if (q.x > wireCov) {
+    wireCov = q.x;
+    wireT = q.y;
+    wireCol = p.f.rgb;
+  }
+}
+
 // Тело вращения (цилиндр, конус): касание в точке P требует (глаз − P)·N = 0.
 // Нормаль поверхности N = −w + slope·u (w — радиальное направление, u — ось,
 // slope = (rB − rA)/(2h)). Подставив P = c + u·s + r(s)·w, получаем
@@ -856,9 +900,6 @@ fn wireOverlay(ro : vec3f, rd : vec3f, tMax : f32, k : f32, pxScale : f32, count
       if (r2.x > cov) { cov = r2.x; tt = r2.y; }
       let r3 = ringCover(ro, rd, c, Z, X, Y, R, halfPx, k);
       if (r3.x > cov) { cov = r3.x; tt = r3.y; }
-      // обводка сферы: касательная окружность (зависит только от глаза)
-      let rs = sphereSilhouette(ro, rd, c, R, halfPx, k);
-      if (rs.x > cov) { cov = rs.x; tt = rs.y; }
       if (cov > bestA && tt < limit) {
         bestA = cov;
         bestC = cw.rgb;
@@ -953,6 +994,12 @@ fn wireOverlay(ro : vec3f, rd : vec3f, tMax : f32, k : f32, pxScale : f32, count
       }
     }
   }
+  // обводка сфер накоплена в том же проходе, что и сами сферы (sphereIntervals →
+  // sphereOutline): тут только тест глубины и перенос на кадр
+  if (wireCov > bestA && wireT < limit) {
+    bestA = wireCov;
+    bestC = wireCol;
+  }
   return vec4f(bestC, bestA);
 }
 
@@ -971,7 +1018,7 @@ fn csgPushLeaf(pid : u32, ro : vec3f, rd : vec3f, shadow : bool) {
   let base = s_top * INT_MAX;
   let kind = u32(prims[pid].m.x);
   var n : i32 = 0;
-  if (kind == 1u) { n = sphereIntervals(pid, ro, rd, base); }
+  if (kind == 1u) { n = sphereIntervals(pid, ro, rd, base, shadow); }
   else if (kind == 2u) { n = boxIntervals(pid, ro, rd, base); }
   else if (kind == 3u || kind == 4u) { n = coneIntervals(pid, ro, rd, base); }
   else if (kind == 5u) { n = planeInterval(pid, ro, rd, base); }
