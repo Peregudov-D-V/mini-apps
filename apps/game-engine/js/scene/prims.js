@@ -60,8 +60,19 @@
 
     // ---- примитивы ----
 
+    // отладочные флаги каркаса: у тела можно выключить грани и включить рёбра
+    // (faces: false — тела нет, только каркас; edges: 1 — рисовать рёбра линиями)
+    _wire: function (o, opts) {
+      var q = opts || {};
+      o.faces = q.faces === false ? 0 : 1;
+      o.edges = q.edges ? 1 : 0;
+      o.edgeColor = q.edgeColor || [1.0, 1.0, 1.0];
+      o.lineWidth = q.lineWidth > 0 ? q.lineWidth : 1.5;
+      return o;
+    },
+
     sphere: function (x, y, z, r, color, opts) {
-      return this._opts({ kind: 'sphere', x: x, y: y, z: z, r: r, color: color }, opts);
+      return this._wire(this._opts({ kind: 'sphere', x: x, y: y, z: z, r: r, color: color }, opts), opts);
     },
 
     // куб: центр (x,y,z), размеры (w,h,d), поворот rot=[rx,ry,rz] (или готовый базис {X,Y}).
@@ -82,37 +93,32 @@
         X: b.X, Y: b.Y,
         color: color
       }, opts);
-      var q = opts || {};
-      o.faces = q.faces === false ? 0 : 1;
-      o.edges = q.edges ? 1 : 0;
-      o.edgeColor = q.edgeColor || [1.0, 1.0, 1.0];
-      o.lineWidth = q.lineWidth > 0 ? q.lineWidth : 1.5;
-      return o;
+      return this._wire(o, opts);
     },
 
     // конус с двумя наклонными режущими плоскостями: capA и capB = {p:[x,y,z], n:[nx,ny,nz]}
     // нормали плоскостей смотрят наружу тела.
     cone: function (A, rA, B, rB, capA, capB, color, opts) {
-      return this._opts({
+      return this._wire(this._opts({
         kind: 'cone',
         ax: A[0], ay: A[1], az: A[2], rA: rA,
         bx: B[0], by: B[1], bz: B[2], rB: rB,
         n1: norm(capA.n), d1: -dot(norm(capA.n), capA.p),
         n2: norm(capB.n), d2: -dot(norm(capB.n), capB.p),
         color: color
-      }, opts);
+      }, opts), opts);
     },
 
     // цилиндр с двумя наклонными режущими плоскостями (то же тело, что конус с rA = rB)
     cylinder: function (A, r, B, capA, capB, color, opts) {
-      return this._opts({
+      return this._wire(this._opts({
         kind: 'cylinder',
         ax: A[0], ay: A[1], az: A[2], rA: r,
         bx: B[0], by: B[1], bz: B[2], rB: r,
         n1: norm(capA.n), d1: -dot(norm(capA.n), capA.p),
         n2: norm(capB.n), d2: -dot(norm(capB.n), capB.p),
         color: color
-      }, opts);
+      }, opts), opts);
     },
 
     // плоскость через точку p с нормалью n (видна только со стороны n).

@@ -338,8 +338,8 @@ fn fs_main(v : VSOut) -> @location(0) vec4f {
   // отладочный каркас: линии постоянной толщины в пикселях, без света и нормалей.
   // Тело их перекрывает: сравниваем с уже найденной поверхностью (hit.t).
   if (P.counts.z > 0u) {
-    let kpx = 2.0 * tanHalf / size.y;      // мир на пиксель при t = 1
-    let w = wireOverlay(ro, rd, hit.t, kpx, P.counts.z);
+    let kpx = 2.0 * tanHalf / size.y;      // мир на пиксель кадра при t = 1
+    let w = wireOverlay(ro, rd, hit.t, kpx, P.mask.w, P.counts.z);
     col = mix(col, w.rgb, w.a);
   }
   let dither = (hash21(px + vec2f(P.time * 37.0, 11.0)) - 0.5) * (1.0 / 255.0);

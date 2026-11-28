@@ -22,9 +22,10 @@
   var MAX_CSG = 131072;     // потолок CSG-программы: инструкций (2 u32 на инструкцию)
   // потолок буфера сеток (узлы BVH + треугольники): 32 МБ — это примерно 300 тыс. треугольников
   var MESH_FLOATS_MAX = 8 * 1024 * 1024;
-  // отладочные каркасы-кубы: 5 vec4 на куб — центр и толщина, полуразмеры, оси X/Y, цвет
+  // отладочные каркасы: 6 vec4 на тело — вид и толщина, центр и радиус, три оси
+  // с полуразмерами, цвет и верхний радиус (см. shaders/primitives.wgsl → wireOverlay)
   var WIRE_MAX = 512;
-  var WIRE_FLOATS = 20;
+  var WIRE_FLOATS = 24;
   var CLEAR = { r: 0.02, g: 0.03, b: 0.04, a: 1 };
 
   function Renderer(gpu, canvas) {
@@ -492,22 +493,62 @@
 
   // ---- отладочный каркас ---------------------------------------------------
 
-  // Куб линиями: описание кладётся рядом с примитивами (5 vec4 на куб), а сами рёбра
-  // считает шейдер (primitives.wgsl → wireOverlay). Геометрия та же, что у куба:
-  // центр, полуразмеры и две оси поворота. Толщина — в пикселях кадра.
+  // Куб, сфера, цилиндр и конус линиями: описание кладётся рядом с примитивами
+  // (6 vec4 на тело), а сами линии считает шейдер (primitives.wgsl → wireOverlay).
+  // Куб — 12 рёбер, сфера — три больших круга, цилиндр/конус — два кольца и четыре
+  // образующие. Толщина — в ПИКСЕЛЯХ ЭКРАНА, свет и тени к линиям не применяются.
   Renderer.prototype.addWire = function (obj) {
     if (this.wireCount >= WIRE_MAX) return -1;
     var d = this.wireData;
     var o = this.wireCount * WIRE_FLOATS;
-    var X = obj.X || [1, 0, 0];
-    var Y = obj.Y || [0, 1, 0];
-    var c = obj.edgeColor || [1.0, 1.0, 1.0];
-    d[o + 0] = obj.cx; d[o + 1] = obj.cy; d[o + 2] = obj.cz;
-    d[o + 3] = obj.lineWidth || 1.5;
-    d[o + 4] = obj.hx; d[o + 5] = obj.hy; d[o + 6] = obj.hz; d[o + 7] = 0;
-    d[o + 8] = X[0]; d[o + 9] = X[1]; d[o + 10] = X[2]; d[o + 11] = 0;
-    d[o + 12] = Y[0]; d[o + 13] = Y[1]; d[o + 14] = Y[2]; d[o + 15] = 0;
-    d[o + 16] = c[0]; d[o + 17] = c[1]; d[o + 18] = c[2]; d[o + 19] = 0;
+    var c = [0, 0, 0];
+    var X = [1, 0, 0], Y = [0, 1, 0], Z = [0, 0, 1];
+    var type = 1, r = 0, rB = 0, hx = 0, hy = 0, hz = 0;
+
+    function nrm(v) {
+      var l = Math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) || 1;
+      return [v[0] / l, v[1] / l, v[2] / l];
+    }
+    function cross(a, b) {
+      return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    }
+
+    if (obj.kind === 'sphere') {
+      type = 2;                                   // три больших круга
+      c = [obj.x, obj.y, obj.z];
+      r = obj.r;
+      if (obj.X) X = obj.X;                       // ориентация колец (необязательна)
+      if (obj.Y) Y = obj.Y;
+      if (obj.Z) Z = obj.Z;
+    } else if (obj.kind === 'cylinder' || obj.kind === 'cone') {
+      type = 3;                                   // два кольца и образующие
+      var A = [obj.ax, obj.ay, obj.az];
+      var B = [obj.bx, obj.by, obj.bz];
+      c = [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2, (A[2] + B[2]) / 2];
+      Z = nrm([B[0] - A[0], B[1] - A[1], B[2] - A[2]]);
+      hz = Math.sqrt((B[0] - A[0]) * (B[0] - A[0]) + (B[1] - A[1]) * (B[1] - A[1]) +
+        (B[2] - A[2]) * (B[2] - A[2])) / 2;
+      var w = Math.abs(Z[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+      X = nrm(cross(w, Z));
+      Y = cross(Z, X);
+      r = obj.rA;
+      rB = obj.rB;
+    } else {
+      type = 1;                                   // куб: 12 рёбер
+      c = [obj.cx, obj.cy, obj.cz];
+      X = obj.X || [1, 0, 0];
+      Y = obj.Y || [0, 1, 0];
+      Z = cross(X, Y);
+      hx = obj.hx; hy = obj.hy; hz = obj.hz;
+    }
+
+    var col = obj.edgeColor || [1.0, 1.0, 1.0];
+    d[o + 0] = type; d[o + 1] = obj.lineWidth || 1.5; d[o + 2] = 0; d[o + 3] = 0;
+    d[o + 4] = c[0]; d[o + 5] = c[1]; d[o + 6] = c[2]; d[o + 7] = r;
+    d[o + 8] = X[0]; d[o + 9] = X[1]; d[o + 10] = X[2]; d[o + 11] = hx;
+    d[o + 12] = Y[0]; d[o + 13] = Y[1]; d[o + 14] = Y[2]; d[o + 15] = hy;
+    d[o + 16] = Z[0]; d[o + 17] = Z[1]; d[o + 18] = Z[2]; d[o + 19] = hz;
+    d[o + 20] = col[0]; d[o + 21] = col[1]; d[o + 22] = col[2]; d[o + 23] = rB;
     this.wireCount += 1;
     return this.wireCount - 1;
   };
@@ -593,6 +634,9 @@
     this.params[PARAMS_MASK] = step || 1;
     this.params[PARAMS_MASK + 1] = ox || 0;
     this.params[PARAMS_MASK + 2] = oy || 0;
+    // сколько пикселей кадра приходится на один пиксель экрана: от этого зависит
+    // толщина отладочных линий (она задана в пикселях экрана, не кадра)
+    this.params[PARAMS_MASK + 3] = this.cssW > 0 ? resW / this.cssW : 1;
     this.device.queue.writeBuffer(this.uniformBuffer, 0, this.params);
 
     this.renderW = resW;

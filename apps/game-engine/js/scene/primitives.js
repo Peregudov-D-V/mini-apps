@@ -40,8 +40,9 @@
       { faces: false, edges: 1, edgeColor: [1.00, 0.35, 0.85], lineWidth: 1.5 });
     o.push(this.cage);
 
-    this.solid = P.box(-2.2, 4.4, 0, 1.6, 1.6, 1.6, [0, 0, 0], [0.35, 0.40, 0.48]);
-    o.push(this.solid);
+    this.ball = P.sphere(-2.2, 4.4, 0, 0.9, [0.35, 0.40, 0.48],
+      { faces: false, edges: 1, edgeColor: [0.45, 1.00, 0.55], lineWidth: 1.5 });
+    o.push(this.ball);
 
     // сфера — как была: центр и радиус
     o.push(P.sphere(-3, 1.2, 0, 1.15, [0.93, 0.66, 0.32]));
@@ -106,10 +107,17 @@
     this.cage.X = wb.X;
     this.cage.Y = wb.Y;
 
-    // толщина линий — у всех каркасов сцены (в пикселях)
+    // и сфера-каркас: три больших круга в своих осях
+    var sb = GE.Prim.eulerBasis(0.4, this.time * 0.45, 0.3);
+    this.ball.X = sb.X;
+    this.ball.Y = sb.Y;
+    this.ball.Z = sb.Z;
+
+    // толщина линий — у всех каркасов сцены (в пикселях экрана)
     var lw = p.lw || 1.5;
     this.box.lineWidth = lw;
     this.cage.lineWidth = lw;
+    this.ball.lineWidth = lw;
   };
 
   PrimitivesScene.prototype.status = function () {
