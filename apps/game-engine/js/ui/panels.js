@@ -9,7 +9,8 @@
   // чтобы композитор браузера, системные окна и меню успевали рисовать
   // auto — включён по умолчанию: без него слабое устройство сразу встаёт
   // v — версия набора настроек: по ней разовая миграция старых значений (см. app.js)
-  var GFX_DEFAULTS = { scale: 1, auto: 1, shadows: 1, debug: 1, duty: 1, v: 2 };
+  // faces и edges — видимость поверхностей и каркаса (переключатели в панели сцены)
+  var GFX_DEFAULTS = { scale: 1, auto: 1, shadows: 1, debug: 1, duty: 1, faces: 1, edges: 1, v: 2 };
 
   // масштаб кадра: 0.01 — предел, на котором видно только счётчик работы;
   // 3× и 4× — не для красоты: так проверяют движок за старое слабое устройство
@@ -33,6 +34,16 @@
     { key: 'auto', label: 'game-engine.autoScale', fb: 'auto scale' },
     { key: 'shadows', label: 'game-engine.shadows', fb: 'shadows' },
     { key: 'debug', label: 'game-engine.debug', fb: 'debug overlay' }
+  ];
+
+  // отладочные переключатели видимости: что вообще рисовать — поверхности тел
+  // и/или их каркас. Стоят в панели сцены (видно их влияние на сцену), а живут
+  // в настройках рендера — одни на все сцены. faces: 0 — режим «только линии»:
+  // тела не трассируются, и каркас рисуется у ВСЕХ тел, а не только у тех,
+  // что попросили рёбра (см. js/scene/pack.js → GE.writeFrame).
+  var SCENE_GFX_TOGGLES = [
+    { key: 'faces', label: 'game-engine.facesOn', fb: 'faces' },
+    { key: 'edges', label: 'game-engine.edgesOn', fb: 'edges' }
   ];
 
   // нагрузка на ядро: внутри кадра шейдер всё равно занимает ядро целиком
@@ -68,6 +79,8 @@
 
     this.sliders = [];
     this.toggles = [];
+    this.gfxToggles = [];
+    this.gfxRef = null;
     this.sceneSelect = null;
     this.gfxSelect = null;
     this.dutySelect = null;
@@ -223,7 +236,7 @@
   };
 
   // ползунки и переключатели этой сцены; actions — её собственные кнопки
-  Panels.prototype.buildScene = function (def, settings, inst, onChange) {
+  Panels.prototype.buildScene = function (def, settings, inst, onChange, gfx, onGfx) {
     var self = this;
     var host = this.el.controls;
     var i;
@@ -231,6 +244,8 @@
     host.textContent = '';
     this.sliders = [];
     this.toggles = [];
+    this.gfxToggles = [];
+    this.gfxRef = gfx || null;
 
     if (this.sceneSelect) this.sceneSelect.value = def.id;
     if (this.el.note) {
@@ -312,6 +327,39 @@
       host.appendChild(tools);
     }
 
+    // Переключатели видимости граней и рёбер — у КАЖДОЙ сцены, в панели сцены
+    // (видно их влияние сразу). Значения общие: лежат в настройках рендера.
+    if (gfx) {
+      var toolsG = document.createElement('div');
+      toolsG.className = 'toggles';
+
+      SCENE_GFX_TOGGLES.forEach(function (t) {
+        var lab = document.createElement('label');
+        lab.className = 'toggle';
+
+        var box = document.createElement('input');
+        box.type = 'checkbox';
+        box.checked = gfx[t.key] > 0.5;
+        box.addEventListener('change', function () {
+          gfx[t.key] = box.checked ? 1 : 0;
+          self.saveGfx(gfx);
+          if (onGfx) onGfx(gfx);
+        });
+
+        var text = document.createElement('span');
+        text.setAttribute('data-i18n', t.label);
+        text.textContent = GE.t(t.label, t.fb || t.key);
+
+        lab.appendChild(box);
+        lab.appendChild(text);
+        toolsG.appendChild(lab);
+
+        self.gfxToggles.push({ key: t.key, box: box });
+      });
+
+      host.appendChild(toolsG);
+    }
+
     // свои кнопки сцены (например, «заполнить сразу» у бенчмарка)
     var hostA = this.el.actions;
     if (hostA) {
@@ -336,6 +384,7 @@
 
   // вернуть ползунки к значениям по умолчанию (после «Сброса»)
   Panels.prototype.syncScene = function (def, settings) {
+    var self = this;
     this.sliders.forEach(function (s) {
       var v = settings[s.def.key];
       s.input.value = String(v);
@@ -344,6 +393,11 @@
     this.toggles.forEach(function (t) {
       t.box.checked = settings[t.key] > 0.5;
     });
+    if (this.gfxRef) {
+      this.gfxToggles.forEach(function (t) {
+        t.box.checked = self.gfxRef[t.key] > 0.5;
+      });
+    }
   };
 
   // состояние сцены одной строкой (сколько сфер, какая скорость…)

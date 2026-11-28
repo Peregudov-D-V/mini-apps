@@ -342,6 +342,7 @@ fn planeInterval(pid : u32, ro : vec3f, rd : vec3f, base : i32) -> i32 {
 
 fn rectInterval(pid : u32, ro : vec3f, rd : vec3f, base : i32) -> i32 {
   let p = prims[pid];
+  if (p.g.w < 0.5) { return 0; }   // грани выключены — остаётся каркас
   let c = p.a.xyz;
   let U = p.b.xyz;
   let V = p.c.xyz;
@@ -413,6 +414,7 @@ fn triCoords(ro : vec3f, rd : vec3f, v0 : vec3f, e1 : vec3f, e2 : vec3f, tmax : 
 // обход дерева: ближайшее попадание (для цвета) или любое (для тени — выход сразу)
 fn meshLeaf(pid : u32, roW : vec3f, rdW : vec3f, base : i32, shadow : bool) -> i32 {
   let p = prims[pid];
+  if (p.g.w < 0.5) { return 0; }   // грани выключены — остаётся каркас
   let scl = max(p.b.w, 1e-6);
   let rel = roW - vec3f(p.d.w, p.e.w, p.f.w);
   // мир -> модель: оси поворота лежат в d/e/f как столбцы
@@ -672,18 +674,93 @@ fn tubeSilhouette(ro : vec3f, rd : vec3f, cA : vec3f, cB : vec3f, rA : f32, rB :
   return lineCover(ro, rd, cA + w * rA, cB + w * rB, halfPx, k);
 }
 
+// Каркас сетки: рёбра треугольников. Луч переводится в пространство модели, как
+// в meshLeaf (поворот и сдвиг модели ничего не стоят), но направление остаётся единичным:
+// тогда параметр t — расстояние в модельных единицах, а «мир на пиксель» k — тот же,
+// поэтому глубина наружу отдаётся умноженной на масштаб модели.
+// Обход дерева с отсевом по коробкам, расширенным на толщину линии: пиксель, который
+// не проходит рядом с коробкой, не может задеть ни одного ребра внутри неё.
+fn meshWire(pid : u32, roW : vec3f, rdW : vec3f, halfPx : f32, k : f32, limit : f32) -> vec2f {
+  let p = prims[pid];
+  let scl = max(p.b.w, 1e-6);
+  let rel = roW - vec3f(p.d.w, p.e.w, p.f.w);
+  let ro = vec3f(dot(p.d.xyz, rel), dot(p.e.xyz, rel), dot(p.f.xyz, rel)) / scl;
+  let rd = normalize(vec3f(dot(p.d.xyz, rdW), dot(p.e.xyz, rdW), dot(p.f.xyz, rdW)));
+  let limitM = limit / scl;
+
+  let radBox = length(p.c.xyz - p.b.xyz) * 0.5;
+  let tc = max(dot(-ro, rd), 0.0);
+  let grow = halfPx * k * (tc + radBox) * 2.0 + 1e-4;
+  let rootBox = boxEnter(ro, rd, p.b.xyz - grow, p.c.xyz + grow);
+  if (rootBox.y < max(rootBox.x, 0.0) || rootBox.x > limitM) { return vec2f(0.0, 0.0); }
+
+  let nodeBase = i32(p.a.z) / 4;
+  let triBase = i32(p.a.x) / 4;
+  var bestA = 0.0;
+  var bestT = 1e9;
+  var stack : array<i32, 32>;
+  stack[0] = 0;
+  var sp = 1;
+
+  loop {
+    if (sp == 0) { break; }
+    sp = sp - 1;
+    let ni = stack[sp];
+    let na = meshBuf[u32(nodeBase + ni * 2)];
+    let nb = meshBuf[u32(nodeBase + ni * 2 + 1)];
+
+    if (na.w < 0.0) {
+      // лист: четыре треугольника по три ребра
+      let start = i32(-na.w - 1.0);
+      let cnt = i32(nb.w);
+      for (var j = 0; j < cnt; j = j + 1) {
+        let o = u32(triBase + (start + j) * 6);
+        let A = meshBuf[o].xyz;
+        let B = A + meshBuf[o + 1u].xyz;
+        let C = A + meshBuf[o + 2u].xyz;
+        let ab = lineCover(ro, rd, A, B, halfPx, k);
+        if (ab.x > bestA && ab.y < limitM) { bestA = ab.x; bestT = ab.y; }
+        let bc = lineCover(ro, rd, B, C, halfPx, k);
+        if (bc.x > bestA && bc.y < limitM) { bestA = bc.x; bestT = bc.y; }
+        let ca = lineCover(ro, rd, C, A, halfPx, k);
+        if (ca.x > bestA && ca.y < limitM) { bestA = ca.x; bestT = ca.y; }
+      }
+    } else {
+      let left = i32(na.w);
+      let right = i32(nb.w);
+      let lb = boxEnter(ro, rd,
+        meshBuf[u32(nodeBase + left * 2)].xyz - grow,
+        meshBuf[u32(nodeBase + left * 2 + 1)].xyz + grow);
+      let rb = boxEnter(ro, rd,
+        meshBuf[u32(nodeBase + right * 2)].xyz - grow,
+        meshBuf[u32(nodeBase + right * 2 + 1)].xyz + grow);
+      let okL = lb.y >= max(lb.x, 0.0) && lb.x < limitM;
+      let okR = rb.y >= max(rb.x, 0.0) && rb.x < limitM;
+      if (okL && sp < 31) { stack[sp] = left; sp = sp + 1; }
+      if (okR && sp < 31) { stack[sp] = right; sp = sp + 1; }
+    }
+  }
+
+  if (bestA <= 0.0) { return vec2f(0.0, 0.0); }
+  return vec2f(bestA, bestT * scl);
+}
+
 // ЗАПИСЬ КАРКАСА: 6 vec4 (24 float), раскладка — js/gfx/renderer.js → addWire
-//   w0 = (вид: 1 куб, 2 сфера, 3 цилиндр/конус, толщина в пикселях экрана, 0)
-//   w1 = (центр.xyz, радиус)
-//   w2 = (ось X.xyz, полуразмер по X)
-//   w3 = (ось Y.xyz, полуразмер по Y)
+//   w0 = (вид: 1 куб, 2 сфера, 3 цилиндр/конус, 4 прямоугольник, 5 сетка,
+//          толщина в пикселях экрана, 0 — резерв, попросило ли тело рёбра 0/1)
+//   w1 = (центр.xyz, радиус) | у сетки: (номер примитива, 0, 0, 0)
+//   w2 = (ось X.xyz, полуразмер по X)      у прямоугольника — (u.xyz, полуширина)
+//   w3 = (ось Y.xyz, полуразмер по Y)      у прямоугольника — (v.xyz, полувысота)
 //   w4 = (ось Z.xyz, полуразмер по Z)
 //   w5 = (цвет.rgb, верхний радиус — у конуса 0)
 const WIRE_BOX : f32 = 1.0;
 const WIRE_SPHERE : f32 = 2.0;
 const WIRE_TUBE : f32 = 3.0;
+const WIRE_RECT : f32 = 4.0;
+const WIRE_MESH : f32 = 5.0;
 
-fn wireOverlay(ro : vec3f, rd : vec3f, tMax : f32, k : f32, pxScale : f32, count : u32) -> vec4f {
+fn wireOverlay(ro : vec3f, rd : vec3f, tMax : f32, k : f32, pxScale : f32, count : u32,
+                showAll : bool) -> vec4f {
   // Допуск в полтора пикселя: ребро куба с гранями лежит ровно на его поверхности,
   // и строгий тест глубины отбросил бы все рёбра. Дальние рёбра отсекаются сами.
   var limit = tMax;
@@ -708,6 +785,9 @@ fn wireOverlay(ro : vec3f, rd : vec3f, tMax : f32, k : f32, pxScale : f32, count
 
     let c = w1.xyz;
     let kind = w0.x;
+    // Каркас рисуется, если тело его попросило. В режиме «только линии» (грани
+    // спрятаны) — у всех тел сразу, иначе от тела без рёбер не осталось бы ничего.
+    if (w0.w < 0.5 && !showAll) { continue; }
     // толщина в пикселях кадра: задана в экранных, но не тоньше одного пикселя кадра
     let halfPx = max(w0.y * pxScale, 1.0) * 0.5;
     let tc = max(dot(c - ro, rd), 0.0);
@@ -783,7 +863,7 @@ fn wireOverlay(ro : vec3f, rd : vec3f, tMax : f32, k : f32, pxScale : f32, count
         bestA = cov;
         bestC = cw.rgb;
       }
-    } else {
+    } else if (kind < 3.5) {
       // ---------------- цилиндр / конус: два кольца и четыре образующие ----------------
       let Zax = az.xyz;
       let hz = az.w;
@@ -831,6 +911,44 @@ fn wireOverlay(ro : vec3f, rd : vec3f, tMax : f32, k : f32, pxScale : f32, count
 
       if (cov > bestA && tt < limit) {
         bestA = cov;
+        bestC = cw.rgb;
+      }
+    } else if (kind < 4.5) {
+      // ---------------- прямоугольник: четыре ребра ----------------
+      // Плоское тело: его край и есть эти четыре отрезка, отдельной обводки не нужно.
+      let U = ax.xyz;
+      let V = ay.xyz;
+      let Rg = length(U * ax.w + V * ay.w) + halfPx * k * tc * 2.0 + 1e-4;
+      let oc = ro - c;
+      let b = dot(oc, rd);
+      let cc = dot(oc, oc) - Rg * Rg;
+      if (b * b - cc < 0.0 || (cc > 0.0 && b > 0.0)) { continue; }
+      if (tc - Rg > limit) { continue; }
+
+      let p0 = c + U * ax.w + V * ay.w;
+      let p1 = c + U * ax.w - V * ay.w;
+      let p2 = c - U * ax.w - V * ay.w;
+      let p3 = c - U * ax.w + V * ay.w;
+      var cov = 0.0;
+      var tt = 1e9;
+      let q1 = lineCover(ro, rd, p0, p1, halfPx, k);
+      if (q1.x > cov) { cov = q1.x; tt = q1.y; }
+      let q2 = lineCover(ro, rd, p1, p2, halfPx, k);
+      if (q2.x > cov) { cov = q2.x; tt = q2.y; }
+      let q3 = lineCover(ro, rd, p2, p3, halfPx, k);
+      if (q3.x > cov) { cov = q3.x; tt = q3.y; }
+      let q4 = lineCover(ro, rd, p3, p0, halfPx, k);
+      if (q4.x > cov) { cov = q4.x; tt = q4.y; }
+
+      if (cov > bestA && tt < limit) {
+        bestA = cov;
+        bestC = cw.rgb;
+      }
+    } else {
+      // ---------------- сетка: рёбра треугольников ----------------
+      let mw = meshWire(u32(w1.x), ro, rd, halfPx, k, limit);
+      if (mw.x > bestA && mw.y < limit) {
+        bestA = mw.x;
         bestC = cw.rgb;
       }
     }

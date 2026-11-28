@@ -77,18 +77,28 @@
 
     // ---- CSG: сфера минус цилиндр (сквозное отверстие) ----
     // 'plugHole' — деталь, на которую ссылается 'plug'; сама она не рисуется.
-    o.push(P.sphere(6, 1.35, 0, 1.15, [0.90, 0.55, 0.40],
-      { id: 'plug', ops: [{ op: 'subtract', ref: 'plugHole' }] }));
-    o.push(P.cylinder(
+    // У обоих участников булевой операции включены рёбра: видно, чем режут —
+    // каркас рисуется независимо от того, корень объект или часть.
+    this.plug = P.sphere(6, 1.35, 0, 1.15, [0.90, 0.55, 0.40],
+      { id: 'plug', ops: [{ op: 'subtract', ref: 'plugHole' }],
+        edges: 1, edgeColor: [1.00, 0.80, 0.55], lineWidth: 1.5 });
+    o.push(this.plug);
+    this.hole = P.cylinder(
       [6, 1.35, -2], 0.45, [6, 1.35, 2],
       { p: [6, 1.35, -2], n: [0, 0, -1] },
       { p: [6, 1.35, 2], n: [0, 0, 1] },
-      [0.30, 0.32, 0.38], { id: 'plugHole' }));
+      [0.30, 0.32, 0.38],
+      { id: 'plugHole', edges: 1, edgeColor: [0.85, 0.90, 1.00], lineWidth: 1.5 });
+    o.push(this.hole);
 
     // ---- CSG: объединение двух сфер (гантель) ----
-    o.push(P.sphere(9, 1.25, -0.6, 0.75, [0.45, 0.75, 0.45],
-      { id: 'dumbA', ops: [{ op: 'union', ref: 'dumbB' }] }));
-    o.push(P.sphere(9, 1.25, 0.6, 0.75, [0.45, 0.75, 0.45], { id: 'dumbB' }));
+    this.dumbA = P.sphere(9, 1.25, -0.6, 0.75, [0.45, 0.75, 0.45],
+      { id: 'dumbA', ops: [{ op: 'union', ref: 'dumbB' }],
+        edges: 1, edgeColor: [0.70, 1.00, 0.70], lineWidth: 1.5 });
+    o.push(this.dumbA);
+    this.dumbB = P.sphere(9, 1.25, 0.6, 0.75, [0.45, 0.75, 0.45],
+      { id: 'dumbB', edges: 1, edgeColor: [0.70, 1.00, 0.70], lineWidth: 1.5 });
+    o.push(this.dumbB);
 
     // ---- поверхности ----
 
@@ -97,8 +107,14 @@
     // она закрывает собой всё небо, как только камера опустится ниже неё.
     o.push(P.plane([-3, 0.02, 0], [0, 1, 0], [0.30, 0.33, 0.40], { radius: 1.8 }));
 
-    // прямоугольник заданного размера — «вывеска» к камере
-    o.push(P.rect([-4.5, 3.4, -3.5], [0, 0.2, 1], [3.2, 1.1], [0.85, 0.80, 0.30]));
+    // прямоугольник заданного размера — «вывеска» к камере (со своим каркасом)
+    this.sign = P.rect([-4.5, 3.4, -3.5], [0, 0.2, 1], [3.2, 1.1], [0.85, 0.80, 0.30],
+      { edges: 1, edgeColor: [1.00, 0.95, 0.55], lineWidth: 1.5 });
+    o.push(this.sign);
+
+    // всё, чей каркас повторяет ползунок толщины линий
+    this.wired = [this.box, this.cage, this.ball, this.wcone, this.wcyl,
+      this.plug, this.hole, this.dumbA, this.dumbB, this.sign];
   };
 
   PrimitivesScene.prototype.update = function (dt, p) {
@@ -126,11 +142,7 @@
 
     // толщина линий — у всех каркасов сцены (в пикселях экрана)
     var lw = p.lw || 1.5;
-    this.box.lineWidth = lw;
-    this.cage.lineWidth = lw;
-    this.ball.lineWidth = lw;
-    this.wcone.lineWidth = lw;
-    this.wcyl.lineWidth = lw;
+    for (var i = 0; i < this.wired.length; i++) this.wired[i].lineWidth = lw;
   };
 
   PrimitivesScene.prototype.status = function () {

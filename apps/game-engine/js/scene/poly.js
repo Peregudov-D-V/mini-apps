@@ -52,7 +52,9 @@
       for (var i = 0; i < this.models.length; i++) {
         var m = this.models[i];
         var p = GE.Prim.mesh(m, [0, LIFT + i * 0.1, 0], m.color, {
-          rot: [0, this.angle, 0]
+          rot: [0, this.angle, 0],
+          edges: 1,        // каркас сетки: рёбра треугольников по дереву BVH
+          lineWidth: 1
         });
         if (i === 0) this.model = p;
         o.push(p);

@@ -61,12 +61,13 @@
     // ---- примитивы ----
 
     // отладочные флаги каркаса: у тела можно выключить грани и включить рёбра
-    // (faces: false — тела нет, только каркас; edges: 1 — рисовать рёбра линиями)
+    // (faces: false — тела нет, только каркас; edges: 1 — рисовать рёбра линиями).
+    // Цвет рёбер, если не задан, рендерер берёт осветлённым цветом самого тела.
     _wire: function (o, opts) {
       var q = opts || {};
       o.faces = q.faces === false ? 0 : 1;
       o.edges = q.edges ? 1 : 0;
-      o.edgeColor = q.edgeColor || [1.0, 1.0, 1.0];
+      if (q.edgeColor) o.edgeColor = q.edgeColor;
       o.lineWidth = q.lineWidth > 0 ? q.lineWidth : 1.5;
       return o;
     },
@@ -136,11 +137,11 @@
       var basis = this.planeBasis(n);
       var u = basis.u, v = basis.v;
       var hw = size[0] / 2, hh = size[1] / 2;
-      return this._opts({
+      return this._wire(this._opts({
         kind: 'rect',
         cx: center[0], cy: center[1], cz: center[2],
         u: u, v: v, hw: hw, hh: hh, color: color
-      }, opts);
+      }, opts), opts);
     },
 
     // полигональная модель (js/scene/mesh.js): ресурс сетки, центр и поворот.
@@ -166,7 +167,7 @@
         X: b.X, Y: b.Y, Z: b.Z,
         color: color || (res && res.color) || [0.78, 0.78, 0.80]
       }, q);
-      return o;
+      return this._wire(o, p);
     }
   };
 })(window.GE = window.GE || {});

@@ -60,7 +60,7 @@
   GE.SUN_AZIMUTH = SUN_AZIMUTH;
 
   // ---- один примитив в буфер (32 float, см. shaders/primitives.wgsl) ----
-  function writePrim(d, o, obj, renderer) {
+  function writePrim(d, o, obj, renderer, index) {
     d[o] = KIND[obj.kind] || 0;
     d[o + 1] = obj.invert ? 1 : 0;
     d[o + 2] = obj.doubleSided ? 1 : 0;
@@ -116,15 +116,18 @@
     }
 
     // Отладочный каркас: два флага (грани/рёбра), толщина линий и цвет рёбер — в e и f.
-    // У плоскости e.x занято радиусом, у сетки — смещениями в буфере сеток: у них каркаса нет.
+    // У плоскости e.x занято радиусом: у неё каркаса нет.
     if (k === 'box' || k === 'sphere' || k === 'cone' || k === 'cylinder') {
       d[o + 20] = obj.faces === 0 ? 0 : 1;      // e.x: грани
       d[o + 21] = obj.edges ? 1 : 0;            // e.y: рёбра-каркас
       d[o + 22] = obj.lineWidth || 1.5;         // e.z: толщина линий, пиксели экрана
       var ec = obj.edgeColor || [1.0, 1.0, 1.0];
       d[o + 24] = ec[0]; d[o + 25] = ec[1]; d[o + 26] = ec[2];   // f.rgb: цвет рёбер
-      if (obj.edges && renderer) renderer.addWire(obj);
+    } else {
+      // у прямоугольника и сетки e/f заняты геометрией, поэтому флаг граней — в g.w
+      d[o + 31] = obj.faces === 0 ? 0 : 1;
     }
+    if (k !== 'plane' && renderer) renderer.addWire(obj, index);
   }
 
   // ---- постфиксная запись булева выражения объекта (рекурсия по зависимостям) ----
@@ -179,7 +182,7 @@
     var primCount = 0;
     if (renderer) renderer.wireCount = 0;   // каркасы собираются заново вместе со сценой
     for (i = 0; i < objects.length && (i + 1) * PRIM_FLOATS <= limit; i++) {
-      writePrim(data, i * PRIM_FLOATS, objects[i], renderer);
+      writePrim(data, i * PRIM_FLOATS, objects[i], renderer, i);
       primCount = i + 1;
     }
 
@@ -251,11 +254,17 @@
     out[30] = sun.ambient[2];
     out[31] = 0;
 
-    // [32..35] — те же байты, что и counts: пишем только через u32-вид
-    cu[32] = counts.primCount;
-    cu[33] = counts.csg;
-    cu[34] = renderer.wireCount | 0;   // сколько каркасов-кубов рисует шейдер
-    cu[35] = 0;
+    // [32..35] — те же байты, что и counts: пишем только через u32-вид.
+    // Переключатели отладки в интерфейсе: грани (бит 0) и рёбра (бит 1).
+    // Грани спрятаны — тела не трассируются вовсе (примитивов и CSG «ноль»),
+    // тогда виден только каркас, и он рисуется у всех тел, а не только у тех,
+    // что попросили рёбра. Рёбра спрятаны — шейдер в цикл каркасов не заходит.
+    var showFaces = (gfx.faces === undefined || gfx.faces > 0.5) ? 1 : 0;
+    var showEdges = (gfx.edges === undefined || gfx.edges > 0.5) ? 1 : 0;
+    cu[32] = showFaces ? counts.primCount : 0;
+    cu[33] = showFaces ? counts.csg : 0;
+    cu[34] = showEdges ? (renderer.wireCount | 0) : 0;   // сколько каркасов рисует шейдер
+    cu[35] = (showFaces ? 1 : 0) | (showEdges ? 2 : 0);
 
     out[36] = env.exposure;
     out[37] = gfx.shadows > 0.5 ? 1 : 0;

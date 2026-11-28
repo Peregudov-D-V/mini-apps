@@ -144,7 +144,7 @@
     fullCost = 0;   // у новой сцены своя цена кадра
     renderer.forceDraw();
 
-    panels.buildScene(def, settings, inst, null);
+    panels.buildScene(def, settings, inst, null, gfx, applyGfx);
     renderer.resize();
 
     // первое обновление: окружение (солнце, яркость) приходит из сохранённых ползунков
