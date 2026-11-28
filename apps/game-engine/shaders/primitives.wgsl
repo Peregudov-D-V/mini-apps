@@ -31,8 +31,8 @@
 @group(0) @binding(2) var<storage, read> csg : array<u32>;
 // треугольные сетки: узлы BVH и треугольники подряд (js/scene/mesh.js)
 @group(0) @binding(3) var<storage, read> meshBuf : array<vec4f>;
-// отладочные каркасы: по 5 vec4 на куб — центр и толщина в пикселях, полуразмеры,
-// оси X и Y, цвет рёбер (см. js/gfx/renderer.js → addWire)
+// отладочные каркасы: по 6 vec4 на тело — вид и толщина в пикселях, центр и радиус,
+// три оси с полуразмерами, цвет и верхний радиус (см. js/gfx/renderer.js → addWire)
 @group(0) @binding(4) var<storage, read> wires : array<vec4f>;
 
 struct Prim {
@@ -623,6 +623,55 @@ fn ringCover(ro : vec3f, rd : vec3f, c : vec3f, u : vec3f, v : vec3f, n : vec3f,
   return vec2f(clamp(halfPx + 0.5 - sqrt(bestD2) / px, 0.0, 1.0), bestT);
 }
 
+// ---------------- обводка: силуэт тела, каким его видит глаз -------------
+// Кольца каркаса — это не то, что глаз считает краем тела. Край (обводка) — это
+// силуэт: множество точек поверхности, где луч зрения её касается. Силуэт зависит
+// только от положения глаза (для всех пикселей кадра оно одно), поэтому его можно
+// посчитать один раз на пиксель аналитически — без поворота тела и без LOD.
+
+// Сфера: точки касания лежат на окружности с центром c − v·R²/|v|² (v = c − глаз)
+// и радиусом R·√(1 − R²/|v|²). Это ровно та самая «обводка» — большой круг,
+// наклонённый к глазу ровно настолько, чтобы касаться лучей.
+fn sphereSilhouette(ro : vec3f, rd : vec3f, c : vec3f, R : f32, halfPx : f32, k : f32) -> vec2f {
+  let v = c - ro;
+  let d2 = dot(v, v);
+  if (d2 <= R * R) { return vec2f(0.0, 0.0); }   // глаз внутри сферы — края нет
+  let q = R * R / d2;
+  let cs = c - v * q;                            // центр силуэтного круга (ближе к глазу)
+  let rs = R * sqrt(max(1.0 - q, 0.0));          // его радиус
+  let n = normalize(v);
+  // базис в плоскости круга: любой вектор, не параллельный нормали
+  var helper = vec3f(1.0, 0.0, 0.0);
+  if (abs(n.x) > 0.9) { helper = vec3f(0.0, 0.0, 1.0); }
+  let uu = normalize(cross(n, helper));
+  let vv = cross(n, uu);
+  return ringCover(ro, rd, cs, uu, vv, n, rs, halfPx, k);
+}
+
+// Тело вращения (цилиндр, конус): касание в точке P требует (глаз − P)·N = 0.
+// Нормаль поверхности N = −w + slope·u (w — радиальное направление, u — ось,
+// slope = (rB − rA)/(2h)). Подставив P = c + u·s + r(s)·w, получаем
+// p·w = rm + slope·eax, где p — поперечная (⊥ оси) часть вектора «глаз − центр»,
+// eax — его осевая часть, rm = (rA + rB)/2. От s это не зависит, значит силуэт
+// тела вращения — прямая от кольца A к кольцу B, а не кривая.
+// side = ±1 — две ветви (по обе стороны оси).
+fn tubeSilhouette(ro : vec3f, rd : vec3f, cA : vec3f, cB : vec3f, rA : f32, rB : f32,
+                  Zax : vec3f, hz : f32, halfPx : f32, k : f32, side : f32) -> vec2f {
+  let e = ro - (cA + cB) * 0.5;
+  let eax = dot(e, Zax);
+  let p = e - Zax * eax;                         // поперечная часть
+  let rho = length(p);
+  if (rho < 1e-5) { return vec2f(0.0, 0.0); }    // глаз на оси: силуэт = кольца
+  let rm = (rA + rB) * 0.5;
+  let slope = (rB - rA) * 0.5 / max(hz, 1e-6);
+  let alpha = (rm + slope * eax) / rho;
+  if (abs(alpha) >= 1.0) { return vec2f(0.0, 0.0); }   // глаз внутри конуса — края нет
+  let pn = p / rho;
+  let sv = cross(Zax, pn);                       // единичный: ось ⊥ pn
+  let w = pn * alpha + sv * (sqrt(max(1.0 - alpha * alpha, 0.0)) * side);
+  return lineCover(ro, rd, cA + w * rA, cB + w * rB, halfPx, k);
+}
+
 // ЗАПИСЬ КАРКАСА: 6 vec4 (24 float), раскладка — js/gfx/renderer.js → addWire
 //   w0 = (вид: 1 куб, 2 сфера, 3 цилиндр/конус, толщина в пикселях экрана, 0)
 //   w1 = (центр.xyz, радиус)
@@ -701,9 +750,11 @@ fn wireOverlay(ro : vec3f, rd : vec3f, tMax : f32, k : f32, pxScale : f32, count
         }
       }
     } else if (kind < 2.5) {
-      // ---------------- сфера: три больших круга ----------------
+      // ---------------- сфера: три больших круга + обводка ----------------
       // Окружности считаются аналитически (ringCover), поэтому стоимость не растёт
       // ни от размера сферы на экране, ни от того, что она перед камерой.
+      // Кольца — разметка каркаса, они не совпадают с краем тела; край считает
+      // sphereSilhouette, и от поворота сферы он не зависит (поворота у неё нет).
       let R = w1.w;
       if (R <= 1e-5) { continue; }
       // отсечка по описанной сфере, расширенной на толщину линии (иначе на силуэте
@@ -725,6 +776,9 @@ fn wireOverlay(ro : vec3f, rd : vec3f, tMax : f32, k : f32, pxScale : f32, count
       if (r2.x > cov) { cov = r2.x; tt = r2.y; }
       let r3 = ringCover(ro, rd, c, Z, X, Y, R, halfPx, k);
       if (r3.x > cov) { cov = r3.x; tt = r3.y; }
+      // обводка сферы: касательная окружность (зависит только от глаза)
+      let rs = sphereSilhouette(ro, rd, c, R, halfPx, k);
+      if (rs.x > cov) { cov = rs.x; tt = rs.y; }
       if (cov > bestA && tt < limit) {
         bestA = cov;
         bestC = cw.rgb;
@@ -766,6 +820,14 @@ fn wireOverlay(ro : vec3f, rd : vec3f, tMax : f32, k : f32, pxScale : f32, count
       if (p3.x > cov) { cov = p3.x; tt = p3.y; }
       let p4 = lineCover(ro, rd, cA - Y * rA, cB - Y * rB, halfPx, k);
       if (p4.x > cov) { cov = p4.x; tt = p4.y; }
+
+      // обводка: две силуэтные образующие — там поверхность касается луча зрения.
+      // Четыре линии выше — разметка каркаса (они всегда внутри силуэта), а эти
+      // две и есть видимый край тела.
+      let s1 = tubeSilhouette(ro, rd, cA, cB, rA, rB, Zax, hz, halfPx, k, 1.0);
+      if (s1.x > cov) { cov = s1.x; tt = s1.y; }
+      let s2 = tubeSilhouette(ro, rd, cA, cB, rA, rB, Zax, hz, halfPx, k, -1.0);
+      if (s2.x > cov) { cov = s2.x; tt = s2.y; }
 
       if (cov > bestA && tt < limit) {
         bestA = cov;
