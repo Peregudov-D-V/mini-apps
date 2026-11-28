@@ -64,7 +64,9 @@
       return this._opts({ kind: 'sphere', x: x, y: y, z: z, r: r, color: color }, opts);
     },
 
-    // куб: центр (x,y,z), размеры (w,h,d), поворот rot=[rx,ry,rz] (или готовый базис {X,Y})
+    // куб: центр (x,y,z), размеры (w,h,d), поворот rot=[rx,ry,rz] (или готовый базис {X,Y}).
+    // opt.faces = false — тела нет, остаётся только каркас; opt.edges — рёбра линиями
+    // (толщина opt.lineWidth в ПИКСЕЛЯХ, цвет opt.edgeColor). Свет и тени к рёбрам не относятся.
     box: function (x, y, z, w, h, d, rot, color, opts) {
       var b;
       if (rot && rot.X) {
@@ -73,13 +75,19 @@
         var r = rot || [0, 0, 0];
         b = this.eulerBasis(r[0], r[1], r[2]);
       }
-      return this._opts({
+      var o = this._opts({
         kind: 'box',
         cx: x, cy: y, cz: z,
         hx: w / 2, hy: h / 2, hz: d / 2,
         X: b.X, Y: b.Y,
         color: color
       }, opts);
+      var q = opts || {};
+      o.faces = q.faces === false ? 0 : 1;
+      o.edges = q.edges ? 1 : 0;
+      o.edgeColor = q.edgeColor || [1.0, 1.0, 1.0];
+      o.lineWidth = q.lineWidth > 0 ? q.lineWidth : 1.5;
+      return o;
     },
 
     // конус с двумя наклонными режущими плоскостями: capA и capB = {p:[x,y,z], n:[nx,ny,nz]}

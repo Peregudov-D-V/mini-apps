@@ -22,6 +22,9 @@
   var MAX_CSG = 131072;     // потолок CSG-программы: инструкций (2 u32 на инструкцию)
   // потолок буфера сеток (узлы BVH + треугольники): 32 МБ — это примерно 300 тыс. треугольников
   var MESH_FLOATS_MAX = 8 * 1024 * 1024;
+  // отладочные каркасы-кубы: 5 vec4 на куб — центр и толщина, полуразмеры, оси X/Y, цвет
+  var WIRE_MAX = 512;
+  var WIRE_FLOATS = 20;
   var CLEAR = { r: 0.02, g: 0.03, b: 0.04, a: 1 };
 
   function Renderer(gpu, canvas) {
@@ -48,6 +51,11 @@
     this.meshVersion = 0;                  // менялось — переслать на GPU
     this.meshUploaded = -1;
     this.lastMeshVersion = -1;
+
+    // отладочный каркас (рёбра линиями): маленький буфер, заполняется при каждой упаковке
+    this.wireData = new Float32Array(WIRE_MAX * WIRE_FLOATS);
+    this.wireCount = 0;
+    this.lastWireCount = -1;
 
     // сверка кадра с прошлым: копия того, что уже ушло на GPU. Совпало — подавать нечего
     this.lastParams = new Float32Array(PARAMS_FLOATS);
@@ -165,6 +173,13 @@
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
     });
 
+    // каркасы: крошечный буфер живёт всегда — без них счётчик равен нулю
+    this.wireBuffer = device.createBuffer({
+      label: 'wires (storage)',
+      size: WIRE_MAX * WIRE_FLOATS * 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+    });
+
     this.bindGroup = device.createBindGroup({
       label: 'scene bindings',
       layout: this.pipeline.getBindGroupLayout(0),
@@ -172,7 +187,8 @@
         { binding: 0, resource: { buffer: this.uniformBuffer } },
         { binding: 1, resource: { buffer: this.primBuffer } },
         { binding: 2, resource: { buffer: this.csgBuffer } },
-        { binding: 3, resource: { buffer: this.meshBuffer } }
+        { binding: 3, resource: { buffer: this.meshBuffer } },
+        { binding: 4, resource: { buffer: this.wireBuffer } }
       ]
     });
 
@@ -417,7 +433,8 @@
         { binding: 0, resource: { buffer: this.uniformBuffer } },
         { binding: 1, resource: { buffer: this.primBuffer } },
         { binding: 2, resource: { buffer: this.csgBuffer } },
-        { binding: 3, resource: { buffer: this.meshBuffer } }
+        { binding: 3, resource: { buffer: this.meshBuffer } },
+        { binding: 4, resource: { buffer: this.wireBuffer } }
       ]
     });
   };
@@ -473,13 +490,35 @@
     return base;
   };
 
+  // ---- отладочный каркас ---------------------------------------------------
+
+  // Куб линиями: описание кладётся рядом с примитивами (5 vec4 на куб), а сами рёбра
+  // считает шейдер (primitives.wgsl → wireOverlay). Геометрия та же, что у куба:
+  // центр, полуразмеры и две оси поворота. Толщина — в пикселях кадра.
+  Renderer.prototype.addWire = function (obj) {
+    if (this.wireCount >= WIRE_MAX) return -1;
+    var d = this.wireData;
+    var o = this.wireCount * WIRE_FLOATS;
+    var X = obj.X || [1, 0, 0];
+    var Y = obj.Y || [0, 1, 0];
+    var c = obj.edgeColor || [1.0, 1.0, 1.0];
+    d[o + 0] = obj.cx; d[o + 1] = obj.cy; d[o + 2] = obj.cz;
+    d[o + 3] = obj.lineWidth || 1.5;
+    d[o + 4] = obj.hx; d[o + 5] = obj.hy; d[o + 6] = obj.hz; d[o + 7] = 0;
+    d[o + 8] = X[0]; d[o + 9] = X[1]; d[o + 10] = X[2]; d[o + 11] = 0;
+    d[o + 12] = Y[0]; d[o + 13] = Y[1]; d[o + 14] = Y[2]; d[o + 15] = 0;
+    d[o + 16] = c[0]; d[o + 17] = c[1]; d[o + 18] = c[2]; d[o + 19] = 0;
+    this.wireCount += 1;
+    return this.wireCount - 1;
+  };
+
   // Разрешение кадра (params[0..1]), игровое время (params[3]) и решётка наполнения
   // (params[48..51]) не в счёт: это меняет сам движок, а не сцена.
   // Сверка содержимого кадра на процессоре — до подачи на GPU. Смотрим только на то,
   // что меняет игрок и сцена: объекты, положение камеры, солнце, окружение.
   Renderer.prototype.contentChanged = function () {
     var i, n, changed = this.forced || this.primCount !== this.lastCount ||
-      this.meshVersion !== this.lastMeshVersion;
+      this.meshVersion !== this.lastMeshVersion || this.wireCount !== this.lastWireCount;
 
     if (!changed) {
       for (i = 0; i < PARAMS_FLOATS; i++) {
@@ -508,6 +547,7 @@
 
     this.forced = false;
     this.lastMeshVersion = this.meshVersion;
+    this.lastWireCount = this.wireCount;
     this.lastParams.set(this.params);
     this.lastCount = this.primCount;
     if (this.primCount > 0) this.lastPrims.set(this.primData.subarray(0, this.primCount * PRIM_FLOATS));
@@ -530,11 +570,16 @@
       queue.writeBuffer(this.meshBuffer, 0, this.meshData, 0, this.meshFloats);
       this.meshUploaded = this.meshVersion;
     }
+    // каркасы: маленькие, но меняются вместе со сценой (поворот, толщина, цвет)
+    if (this.wireCount > 0) {
+      queue.writeBuffer(this.wireBuffer, 0, this.wireData, 0, this.wireCount * WIRE_FLOATS);
+    }
   };
 
   // сколько байт ушло на GPU: примитивы, CSG-программа и сетки (те — разом, при загрузке)
   Renderer.prototype.primBytes = function () {
     return this.primCount * PRIM_FLOATS * 4 + this.csgCount * 2 * 4 +
+      this.wireCount * WIRE_FLOATS * 4 +
       (this.meshFloats > 0 ? this.meshFloats * 4 : 0);
   };
 

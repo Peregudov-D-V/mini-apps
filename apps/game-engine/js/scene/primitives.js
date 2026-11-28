@@ -30,9 +30,18 @@
 
     // ---- твёрдые примитивы (ряд слева направо) ----
 
-    // куб: центр, ширина/высота/глубина и поворот (ползунок «поворот»)
-    this.box = P.box(-6, 1.3, 0, 2.0, 2.0, 2.0, [0, 0, 0], [0.62, 0.55, 0.90]);
+    // куб: поворот ползунком + рёбра-каркас (у куба два флага — грани и рёбра)
+    this.box = P.box(-6, 1.3, 0, 2.0, 2.0, 2.0, [0, 0, 0], [0.62, 0.55, 0.90],
+      { edges: 1, edgeColor: [0.30, 0.95, 1.00], lineWidth: 1.5 });
     o.push(this.box);
+
+    // рядом два маленьких куба для сравнения флагов: только рёбра и только грани
+    this.cage = P.box(-6, 4.4, 0, 1.6, 1.6, 1.6, [0, 0, 0], null,
+      { faces: false, edges: 1, edgeColor: [1.00, 0.35, 0.85], lineWidth: 1.5 });
+    o.push(this.cage);
+
+    this.solid = P.box(-2.2, 4.4, 0, 1.6, 1.6, 1.6, [0, 0, 0], [0.35, 0.40, 0.48]);
+    o.push(this.solid);
 
     // сфера — как была: центр и радиус
     o.push(P.sphere(-3, 1.2, 0, 1.15, [0.93, 0.66, 0.32]));
@@ -91,6 +100,16 @@
     var bb = GE.Prim.eulerBasis(0, turn, 0);
     this.box.X = bb.X;
     this.box.Y = bb.Y;
+
+    // каркас вращается сам: рёбра считаются от того же базиса, что и грани куба
+    var wb = GE.Prim.eulerBasis(0.35 + Math.sin(this.time * 0.6) * 0.25, this.time * 0.7, 0);
+    this.cage.X = wb.X;
+    this.cage.Y = wb.Y;
+
+    // толщина линий — у всех каркасов сцены (в пикселях)
+    var lw = p.lw || 1.5;
+    this.box.lineWidth = lw;
+    this.cage.lineWidth = lw;
   };
 
   PrimitivesScene.prototype.status = function () {
@@ -110,7 +129,10 @@
       GE.SceneParts.speed(1),
       GE.SceneParts.exposure(1),
       { key: 'turn', label: 'game-engine.primsTurn', fb: 'box rotation',
-        min: -180, max: 180, step: 1, def: 24, fmt: GE.SceneFmt.deg }
+        min: -180, max: 180, step: 1, def: 24, fmt: GE.SceneFmt.deg },
+      { key: 'lw', label: 'game-engine.primsLine', fb: 'line width',
+        min: 1, max: 3, step: 0.1, def: 1.5,
+        fmt: function (v) { return v.toFixed(1) + ' px'; } }
     ],
     toggles: [
       GE.SceneParts.stars(0),

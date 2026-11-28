@@ -82,6 +82,13 @@
       var X = obj.X, Y = obj.Y;
       d[o + 12] = X[0]; d[o + 13] = X[1]; d[o + 14] = X[2];
       d[o + 16] = Y[0]; d[o + 17] = Y[1]; d[o + 18] = Y[2];
+      // e: грани (0/1), рёбра-каркас (0/1), толщина линий в пикселях; f: цвет рёбер
+      d[o + 20] = obj.faces === 0 ? 0 : 1;
+      d[o + 21] = obj.edges ? 1 : 0;
+      d[o + 22] = obj.lineWidth || 1.5;
+      var ec = obj.edgeColor || [1.0, 1.0, 1.0];
+      d[o + 24] = ec[0]; d[o + 25] = ec[1]; d[o + 26] = ec[2];
+      if (obj.edges && renderer) renderer.addWire(obj);
     } else if (k === 'cone' || k === 'cylinder') {
       d[o + 4] = obj.ax; d[o + 5] = obj.ay; d[o + 6] = obj.az; d[o + 7] = obj.rA;
       d[o + 8] = obj.bx; d[o + 9] = obj.by; d[o + 10] = obj.bz; d[o + 11] = obj.rB;
@@ -166,6 +173,7 @@
 
     // примитивы
     var primCount = 0;
+    if (renderer) renderer.wireCount = 0;   // каркасы собираются заново вместе со сценой
     for (i = 0; i < objects.length && (i + 1) * PRIM_FLOATS <= limit; i++) {
       writePrim(data, i * PRIM_FLOATS, objects[i], renderer);
       primCount = i + 1;
@@ -242,7 +250,7 @@
     // [32..35] — те же байты, что и counts: пишем только через u32-вид
     cu[32] = counts.primCount;
     cu[33] = counts.csg;
-    cu[34] = 0;
+    cu[34] = renderer.wireCount | 0;   // сколько каркасов-кубов рисует шейдер
     cu[35] = 0;
 
     out[36] = env.exposure;

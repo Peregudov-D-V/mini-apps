@@ -11,6 +11,7 @@
 // Геометрия по видам:
 //   сфера:    a = (центр.xyz, r)
 //   куб:      a = (центр.xyz, 0), b = (полуразмеры.xyz, 0), c = базис X, d = базис Y (Z = X × Y)
+//             e = (грани 0/1, рёбра 0/1, толщина линий в пикселях, 0), f = (цвет рёбер.rgb, 0)
 //   конус:    a = (A.xyz, rA), b = (B.xyz, rB), c = (n1.xyz, d1), d = (n2.xyz, d2)  — две наклонные режущие плоскости
 //   цилиндр:  то же, что конус (rA = rB = r)
 //   плоскость:a = (точка.xyz, 0), b = (нормаль.xyz, 0), e.x = радиус (0 — бесконечная)
@@ -30,6 +31,9 @@
 @group(0) @binding(2) var<storage, read> csg : array<u32>;
 // треугольные сетки: узлы BVH и треугольники подряд (js/scene/mesh.js)
 @group(0) @binding(3) var<storage, read> meshBuf : array<vec4f>;
+// отладочные каркасы: по 5 vec4 на куб — центр и толщина в пикселях, полуразмеры,
+// оси X и Y, цвет рёбер (см. js/gfx/renderer.js → addWire)
+@group(0) @binding(4) var<storage, read> wires : array<vec4f>;
 
 struct Prim {
   m : vec4f,
@@ -138,6 +142,8 @@ fn sphereIntervals(pid : u32, ro : vec3f, rd : vec3f, base : i32) -> i32 {
 
 fn boxIntervals(pid : u32, ro : vec3f, rd : vec3f, base : i32) -> i32 {
   let p = prims[pid];
+  // грани выключены флагом — у куба тогда нет тела, остаются только рёбра (каркас)
+  if (p.e.x < 0.5) { return 0; }
   let c = p.a.xyz;
   let h = p.b.xyz;
   let X = p.c.xyz;
@@ -495,6 +501,107 @@ fn meshLeaf(pid : u32, roW : vec3f, rdW : vec3f, base : i32, shadow : bool) -> i
 
   setIv(base, 0, bestT, bestT, nw, nw, vec4f(p.g.rgb, p.m.z));
   return 1;
+}
+
+// ------------------------------------------------------------
+// ОТЛАДОЧНЫЙ КАРКАС: ЛИНИИ РЁБЕР
+// Линия — это отрезок в мире, но на экране у неё всегда одна толщина в пикселях:
+// на расстоянии t пиксель — это k·t метров (k = 2·tan(угол/2) / высота кадра), поэтому
+// и порог расстояния растёт вместе с t. Пиксель попадает в линию, если его центр ближе
+// к отрезку, чем половина толщины; у края покрытие частичное — так выходит сглаживание
+// без MSAA. Свет, нормали и тени к линиям не относятся: это отладочная раскраска,
+// она ложится поверх уже готового цвета кадра.
+// ------------------------------------------------------------
+
+struct SegNear {
+  t : f32,   // расстояние вдоль луча до ближайшей точки
+  d : f32,   // расстояние от луча до отрезка
+};
+
+// ближайшая точка между лучом (ro + t·rd, rd единичный) и отрезком A—B
+fn segNear(ro : vec3f, rd : vec3f, A : vec3f, B : vec3f) -> SegNear {
+  let ab = B - A;
+  let ao = ro - A;
+  let c = dot(ab, ab);
+  let b = dot(rd, ab);
+  let d = dot(rd, ao);
+  let e = dot(ab, ao);
+  var s = 0.0;
+  if (c > 1e-9) {
+    s = clamp((e - b * d) / max(c - b * b, 1e-9), 0.0, 1.0);
+  }
+  let q = A + ab * s;
+  let t = dot(q - ro, rd);
+  return SegNear(t, length(ro + rd * t - q));
+}
+
+// покрытие пикселя линией: x — 0…1 (край мягкий), y — расстояние до неё
+fn lineCover(ro : vec3f, rd : vec3f, A : vec3f, B : vec3f, halfPx : f32, k : f32) -> vec2f {
+  let h = segNear(ro, rd, A, B);
+  if (h.t <= 0.0) { return vec2f(0.0, h.t); }
+  let px = max(h.t * k, 1e-6);            // мир на один пиксель на этой глубине
+  return vec2f(clamp(halfPx + 0.5 - h.d / px, 0.0, 1.0), h.t);
+}
+
+// Каркас куба: 12 рёбер по 8 углам. Возвращает цвет и покрытие ближайшего ребра;
+// tMax — дальше уже есть поверхность, линии за ней не видны.
+fn wireOverlay(ro : vec3f, rd : vec3f, tMax : f32, k : f32, count : u32) -> vec4f {
+  // Допуск в полтора пикселя: ребро куба с гранями лежит ровно на его поверхности,
+  // и строгий тест глубины отбросил бы все рёбра. Дальние рёбра отсекаются сами.
+  var limit = tMax;
+  if (tMax < 1e8) { limit = tMax + tMax * k * 1.5; }
+  var bestT = limit;
+  var bestA = 0.0;
+  var bestC = vec3f(0.0);
+
+  // углы нумеруются битами знаков (x — 1, y — 2, z — 4), рёбра — пары углов
+  var edge : array<vec2i, 12> = array<vec2i, 12>(
+    vec2i(0, 1), vec2i(2, 3), vec2i(4, 5), vec2i(6, 7),
+    vec2i(0, 2), vec2i(1, 3), vec2i(4, 6), vec2i(5, 7),
+    vec2i(0, 4), vec2i(1, 5), vec2i(2, 6), vec2i(3, 7));
+
+  for (var i = 0u; i < count; i = i + 1u) {
+    let rec = i * 5u;
+    let w0 = wires[rec + 0u];      // центр.xyz, толщина в пикселях
+    let w1 = wires[rec + 1u];      // полуразмеры
+    let X = wires[rec + 2u].xyz;   // оси поворота
+    let Y = wires[rec + 3u].xyz;
+    let w4 = wires[rec + 4u];      // цвет рёбер
+
+    let c = w0.xyz;
+    let h = w1.xyz;
+    let Z = cross(X, Y);
+
+    // быстрая отсечка по коробке: луч мимо — рёбер не может быть видно
+    let oc = ro - c;
+    let o = vec3f(dot(oc, X), dot(oc, Y), dot(oc, Z));
+    let dl = vec3f(dot(rd, X), dot(rd, Y), dot(rd, Z));
+    let bb = boxEnter(o, dl, -h, h);
+    if (bb.y < max(bb.x, 0.0) || bb.x > limit) { continue; }
+
+    // восемь углов в мире
+    var cor : array<vec3f, 8>;
+    for (var j = 0; j < 8; j = j + 1) {
+      let sx = f32(j & 1) * 2.0 - 1.0;
+      let sy = f32((j >> 1) & 1) * 2.0 - 1.0;
+      let sz = f32((j >> 2) & 1) * 2.0 - 1.0;
+      cor[j] = c + X * (h.x * sx) + Y * (h.y * sy) + Z * (h.z * sz);
+    }
+
+    for (var e = 0; e < 12; e = e + 1) {
+      let A = cor[edge[e].x];
+      let B = cor[edge[e].y];
+      // оба конца дальше уже найденной поверхности — ребро за ней
+      if (min(dot(A - ro, rd), dot(B - ro, rd)) >= bestT) { continue; }
+      let cov = lineCover(ro, rd, A, B, w0.w * 0.5, k);
+      if (cov.x > 0.0 && cov.y < bestT) {
+        bestT = cov.y;
+        bestA = cov.x;
+        bestC = w4.rgb;
+      }
+    }
+  }
+  return vec4f(bestC, bestA);
 }
 
 // ------------------------------------------------------------
