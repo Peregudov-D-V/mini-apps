@@ -668,6 +668,40 @@ var<private> wireCol : vec3f = vec3f(0.0);
 var<private> wireCov : f32 = 0.0;
 var<private> wireT : f32 = 0.0;
 
+// Кольца каркаса сферы — три больших круга в мировых плоскостях. Считаются здесь же,
+// где и сама сфера, а НЕ в цикле буфера каркасов: поэтому каркас сферы один и тот же
+// при любом числе тел (одна сфера в витрине и 32768 в «кубе сфер» выглядят одинаково),
+// и лимит буфера (WIRE_MAX) к сферам не относится.
+// Пиксель внутри диска сферы знает точку попадания в переднюю поверхность p; расстояние
+// до круга в плоскости с нормалью n — это |(p − c)·n|: в полосе в пару пикселей рядом
+// с кругом оно верно с точностью до величины второго порядка, а дальше покрытия нет.
+// Сферу мельче RING_MIN_PX радиусом кольца не размечают — на экране это точки, а не глобус.
+const RING_MIN_PX : f32 = 4.0;
+
+fn sphereRings(p : Prim, ro : vec3f, rd : vec3f, c : vec3f, R : f32, b : f32, cc : f32,
+               halfPx : f32, k : f32) {
+  let disc = b * b - cc;
+  if (disc < 0.0) { return; }                   // пиксель мимо диска сферы
+  let t0 = -b - sqrt(disc);
+  if (t0 <= 0.0) { return; }                    // передняя поверхность за спиной
+  let px = t0 * k;                              // мир на пиксель кадра на этой глубине
+  if (R < RING_MIN_PX * px) { return; }         // уже меньше восьми пикселей поперёк
+  let d = ro + rd * t0 - c;                     // смещение точки от центра сферы
+  let lim = (halfPx + 0.5) * px;                // дальше от круга покрытия нет
+  var cov = 0.0;
+  let ax = abs(d.x);
+  if (ax < lim) { cov = halfPx + 0.5 - ax / px; }
+  let ay = abs(d.y);
+  if (ay < lim) { cov = max(cov, halfPx + 0.5 - ay / px); }
+  let az = abs(d.z);
+  if (az < lim) { cov = max(cov, halfPx + 0.5 - az / px); }
+  if (cov > wireCov) {
+    wireCov = cov;
+    wireT = t0;
+    wireCol = p.f.rgb;
+  }
+}
+
 // Пиксель у края сферы — это почти касательный луч: дискриминант b² − cc равен
 // R² − h² (h — расстояние от центра до луча, cc = |oc|² − R², b = dot(oc, rd)),
 // поэтому «у края» значит |b² − cc| меньше чем 2R на толщину линии. Дорогой
@@ -684,14 +718,17 @@ fn sphereOutline(p : Prim, ro : vec3f, rd : vec3f, c : vec3f, R : f32, b : f32, 
   let px = max(p.e.z * P.mask.w, 1.0);          // толщина в пикселях кадра, не тоньше одного
   let halfPx = px * 0.5;
   let k = 2.0 * P.frame.x / max(P.resolution.y, 1.0);   // мир на пиксель кадра при t = 1
+  // обводка: только у самого края (дешёвая отсечка), кольца — везде на диске
   let band = 2.0 * R * (halfPx + 0.5) * k * tc * 2.0 + 1e-4;
-  if (abs(b * b - cc) > band) { return; }
-  let q = sphereSilhouette(ro, rd, c, R, halfPx, k);
-  if (q.x > wireCov) {
-    wireCov = q.x;
-    wireT = q.y;
-    wireCol = p.f.rgb;
+  if (abs(b * b - cc) <= band) {
+    let q = sphereSilhouette(ro, rd, c, R, halfPx, k);
+    if (q.x > wireCov) {
+      wireCov = q.x;
+      wireT = q.y;
+      wireCol = p.f.rgb;
+    }
   }
+  sphereRings(p, ro, rd, c, R, b, cc, halfPx, k);
 }
 
 // Тело вращения (цилиндр, конус): касание в точке P требует (глаз − P)·N = 0.
@@ -790,7 +827,7 @@ fn meshWire(pid : u32, roW : vec3f, rdW : vec3f, halfPx : f32, k : f32, limit : 
 }
 
 // ЗАПИСЬ КАРКАСА: 6 vec4 (24 float), раскладка — js/gfx/renderer.js → addWire
-//   w0 = (вид: 1 куб, 2 сфера, 3 цилиндр/конус, 4 прямоугольник, 5 сетка,
+//   w0 = (вид: 1 куб, 3 цилиндр/конус, 4 прямоугольник, 5 сетка,
 //          толщина в пикселях экрана, 0 — резерв, попросило ли тело рёбра 0/1)
 //   w1 = (центр.xyz, радиус) | у сетки: (номер примитива, 0, 0, 0)
 //   w2 = (ось X.xyz, полуразмер по X)      у прямоугольника — (u.xyz, полуширина)
@@ -798,7 +835,6 @@ fn meshWire(pid : u32, roW : vec3f, rdW : vec3f, halfPx : f32, k : f32, limit : 
 //   w4 = (ось Z.xyz, полуразмер по Z)
 //   w5 = (цвет.rgb, верхний радиус — у конуса 0)
 const WIRE_BOX : f32 = 1.0;
-const WIRE_SPHERE : f32 = 2.0;
 const WIRE_TUBE : f32 = 3.0;
 const WIRE_RECT : f32 = 4.0;
 const WIRE_MESH : f32 = 5.0;
@@ -872,37 +908,6 @@ fn wireOverlay(ro : vec3f, rd : vec3f, tMax : f32, k : f32, pxScale : f32, count
           bestA = cov.x;
           bestC = cw.rgb;
         }
-      }
-    } else if (kind < 2.5) {
-      // ---------------- сфера: три больших круга + обводка ----------------
-      // Окружности считаются аналитически (ringCover), поэтому стоимость не растёт
-      // ни от размера сферы на экране, ни от того, что она перед камерой.
-      // Кольца — разметка каркаса, они не совпадают с краем тела; край считает
-      // sphereSilhouette, и от поворота сферы он не зависит (поворота у неё нет).
-      let R = w1.w;
-      if (R <= 1e-5) { continue; }
-      // отсечка по описанной сфере, расширенной на толщину линии (иначе на силуэте
-      // лучи, проходящие в полупикселе снаружи, отбрасывались и дуга рвалась)
-      let Rg = R + halfPx * k * tc * 2.0 + 1e-4;
-      let oc = ro - c;
-      let b = dot(oc, rd);
-      let cc = dot(oc, oc) - Rg * Rg;
-      if (b * b - cc < 0.0 || (cc > 0.0 && b > 0.0)) { continue; }
-      if (tc - R > limit) { continue; }
-
-      let X = ax.xyz;
-      let Y = ay.xyz;
-      let Z = az.xyz;
-      let r1 = ringCover(ro, rd, c, X, Y, Z, R, halfPx, k);
-      var cov = r1.x;
-      var tt = r1.y;
-      let r2 = ringCover(ro, rd, c, Y, Z, X, R, halfPx, k);
-      if (r2.x > cov) { cov = r2.x; tt = r2.y; }
-      let r3 = ringCover(ro, rd, c, Z, X, Y, R, halfPx, k);
-      if (r3.x > cov) { cov = r3.x; tt = r3.y; }
-      if (cov > bestA && tt < limit) {
-        bestA = cov;
-        bestC = cw.rgb;
       }
     } else if (kind < 3.5) {
       // ---------------- цилиндр / конус: два кольца и четыре образующие ----------------

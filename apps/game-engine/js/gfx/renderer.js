@@ -508,6 +508,10 @@
     if (this.wireCount >= WIRE_MAX) return -1;
     // у плоскости каркаса нет: её граница — не ребра (см. README)
     if (obj.kind === 'plane') return -1;
+    // у сферы каркаса в буфере нет вовсе: и кольца (три больших круга), и обводку
+    // считает сам счёт сфер в шейдере (sphereIntervals → sphereOutline). Поэтому
+    // каркас сферы один и тот же при любом числе тел, а лимит WIRE_MAX её не касается.
+    if (obj.kind === 'sphere') return -1;
     var d = this.wireData;
     var o = this.wireCount * WIRE_FLOATS;
     var c = [0, 0, 0];
@@ -522,18 +526,7 @@
       return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
     }
 
-    if (obj.kind === 'sphere') {
-      // Обводку (силуэт) рисует НЕ буфер каркасов, а сам счёт сфер в шейдере
-      // (sphereIntervals → sphereOutline). Поэтому лимит WIRE_MAX к обводке
-      // не относится: в «кубе сфер» она есть у всех тел. Здесь — только три
-      // больших круга (разметка), и их можно выключить флагом rings: 0 — так
-      // делают массовые сцены, где колец не видно, а записей было бы много.
-      if (obj.rings === 0) return -1;
-      type = 2;                                   // три больших круга
-      c = [obj.x, obj.y, obj.z];
-      r = obj.r;
-      // базис не читается: у сферы нет угла поворота, кольца — в мировых плоскостях
-    } else if (obj.kind === 'cylinder' || obj.kind === 'cone') {
+    if (obj.kind === 'cylinder' || obj.kind === 'cone') {
       type = 3;                                   // два кольца и образующие
       var A = [obj.ax, obj.ay, obj.az];
       var B = [obj.bx, obj.by, obj.bz];
