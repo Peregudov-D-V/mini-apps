@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title data-i18n="jn.title">Change journal — Mini Apps</title>
+<meta name="theme-color" content="#070d18">
+<link rel="icon" href="icon.png">
+<link rel="apple-touch-icon" href="icon.png">
+<!-- общий шаблон: тема, язык и шапка (логотип, тема, язык, аккаунт) — один файл на весь сайт -->
+<script src="/ui/ui.js" data-i18n="strings.tsv"></script>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="wrap">
+
+  <header class="bar">
+    <h1 data-i18n="jn.name">Change journal</h1>
+    <!-- шапка шаблона: логотип (на главную), тема, язык, аккаунт (рисует /ui/ui.js) -->
+    <div class="uibar" data-ui="bar"></div>
+  </header>
+
+  <p class="sub" data-i18n="jn.sub">Pick a file — the dates when it changed appear; pick a date — the files changed that day.</p>
+
+  <div class="ctl">
+    <div class="flt" id="flt">
+      <button class="seg on" type="button" data-f="all" data-i18n="jn.all">All</button>
+      <button class="seg" type="button" data-f="big" data-i18n="jn.big">Important</button>
+      <button class="seg" type="button" data-f="core" data-i18n="jn.core">Very important</button>
+    </div>
+    <label class="chk"><input id="raw" type="checkbox" checked><span data-i18n="jn.hist">history</span></label>
+  </div>
+
+  <p class="sum" id="sum"></p>
+
+  <nav class="crumbs" id="crumbs" hidden></nav>
+  <p class="hint" id="hint" hidden></p>
+
+  <div class="board" id="board" hidden>
+    <table class="grid">
+      <thead><tr id="hrow"></tr></thead>
+      <tbody id="tbody"></tbody>
+    </table>
+  </div>
+
+  <section class="det" id="det" aria-live="polite" hidden></section>
+
+  <p class="foot"><a href="/changes/" data-i18n="jn.openfull">Open the full journal</a></p>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,6 +1,17 @@
 {
-  "updated": "2026-11-26",
+  "updated": "2026-11-29",
   "apps": [
+    {
+      "id": "journal",
+      "name": "Change journal",
+      "nameRu": "Журнал изменений",
+      "description": "The site's history as data: events over time, files down, weights, and raw history that was never written by hand",
+      "descriptionRu": "История сайта как данные: события по времени, файлы сверху вниз, вес события и сырая история, которую не дописали руками",
+      "path": "apps/journal/",
+      "icon": "apps/journal/icon.png",
+      "tags": ["tool", "history", "journal"],
+      "created": "2026-11-29"
+    },
     {
       "id": "game-engine",
       "name": "Game engine",

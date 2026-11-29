@@ -1,0 +1,41 @@
+key	en	ru
+jn.title	Change journal — Mini Apps	Журнал изменений — Мини-приложения
+jn.name	Change journal	Журнал изменений
+jn.sub	Pick a file — the dates when it changed appear; pick a date — the files changed that day.	Выберите файл — появятся даты, когда он менялся; выберите дату — появятся файлы, изменённые в тот день.
+jn.files	files \ time	файлы \ время
+jn.col.filesonly	files	файлы
+jn.hint.file	pick a file — its dates will appear	выберите файл — покажутся даты
+jn.hint.nodates	no visible changes for this file	у этого файла нет видимых изменений
+jn.crumb.all	all files	все файлы
+jn.reset	reset	сбросить
+jn.all	All	Все
+jn.big	Important	Важные
+jn.core	Very important	Очень важные
+jn.hist	history	история
+jn.sum	{0} events · {1} files · {2}–{3}	{0} событий · {1} файлов · {2}–{3}
+jn.loading	loading events…	загружаю события…
+jn.failed	the journal did not load: changes.json is unreachable	журнал не загрузился: changes.json недоступен
+jn.empty	nothing matches	ничего не подошло
+jn.openfull	Open the full journal	Открыть полный журнал
+jn.offline	Opened from disk? The journal is data on the site — use the link below.	Открыто с диска? Журнал — данные сайта, откройте по ссылке ниже.
+jn.imp.small	minor	мелкое
+jn.imp.big	important	важное
+jn.imp.core	very important	очень важное
+jn.area.home	pages	страницы
+jn.area.template	template	шаблон
+jn.area.chat	chat	чат
+jn.area.apps	mini apps	мини-приложения
+jn.area.server	server	сервер
+jn.area.ai	models	модели
+jn.kind.add	added	добавлен
+jn.kind.edit	changed	изменён
+jn.kind.del	removed	удалён
+jn.kind.move	moved	перенесён
+jn.raw	raw	сырое
+jn.detail.files	Files	Файлы
+jn.detail.deps	Rests on	Опирается на
+jn.detail.used	Used by	Нужно для
+jn.first	nothing — the first link	ничего — первое звено
+jn.last	nothing yet — the newest	пока ничего — самое свежее
+jn.file.head	file	файл
+jn.none	No events for this file.	У этого файла событий нет.
