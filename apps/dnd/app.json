@@ -1,0 +1,16 @@
+{
+  "id": "dnd",
+  "name": "D&D table",
+  "nameRu": "D&D: стол мастера",
+  "description": "A character sheet, a squared map with six kinds of ground, and the 5e rules as a wiki — three pages on one database",
+  "descriptionRu": "Лист персонажа, клетчатая карта с шестью видами местности и правила 5-й редакции как вики — три страницы на одной базе",
+  "created": "2026-11-30",
+  "updated": "2026-11-30",
+  "version": "1.0.0",
+  "status": "draft",
+  "entry": "index.html",
+  "icon": "icon.png",
+  "data": "data/",
+  "tags": ["game", "tabletop", "rules", "map", "canvas"],
+  "meta": {}
+}

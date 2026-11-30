@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title data-i18n="dn.title.rules">Rules — D&amp;D table</title>
+<meta name="theme-color" content="#14110c">
+<link rel="icon" href="icon.png">
+<link rel="apple-touch-icon" href="icon.png">
+<!-- общий шаблон: шапка (логотип-домой, язык, аккаунт), тема и подвал — один файл на весь сайт -->
+<script src="/ui/ui.js" data-i18n="strings.tsv"></script>
+<link rel="stylesheet" href="app.css">
+</head>
+<body data-page="rules">
+<div class="wrap">
+
+  <header class="bar">
+    <h1 data-i18n="dn.name">D&amp;D table</h1>
+    <div class="uibar" data-ui="bar"></div>
+  </header>
+
+  <p class="sub" data-i18n="dn.sub.rules">The rules of the 5th edition as a wiki: sections, search, tables and stat blocks. The sheet and the map open the very same articles.</p>
+
+  <nav class="tabs">
+    <a class="tab" href="index.html"><span class="seal"></span><span data-i18n="dn.tab.sheet">Character sheet</span></a>
+    <a class="tab" href="map.html"><span class="seal"></span><span data-i18n="dn.tab.map">Map</span></a>
+    <a class="tab on" href="rules.html" aria-current="page"><span class="seal"></span><span data-i18n="dn.tab.rules">Rules</span></a>
+  </nav>
+
+  <div class="rulewrap">
+    <div class="leaf cats">
+      <input class="find" id="find" type="search" placeholder="Search the rules…" data-i18n-ph="dn.rules.search">
+      <div id="cats"></div>
+    </div>
+    <div class="leaf art" id="ruleArt" aria-live="polite"></div>
+  </div>
+
+  <p class="srcnote" data-i18n="dn.rules.note">Short retellings of the 5th edition mechanics, in Russian. The official texts live in the books.</p>
+
+  <div data-ui="foot"></div>
+</div>
+
+<script src="data/srd.js"></script>
+<script src="app.js"></script>
+<script src="rules.js"></script>
+</body>
+</html>

@@ -1,0 +1,83 @@
+key	en	ru
+dn.name	D&D table	D&D: стол мастера
+dn.title.sheet	Character sheet — D&D table	Лист персонажа — D&D: стол мастера
+dn.title.map	Map — D&D table	Карта — D&D: стол мастера
+dn.title.rules	Rules — D&D table	Правила — D&D: стол мастера
+dn.sub.sheet	Scores, saves, skills and rolls. Everything written here stays in this browser.	Характеристики, спасброски, навыки и броски. Всё, что вписано, остаётся в этом браузере.
+dn.sub.map	A squared field of any place: pick the ground, place the tokens, drag them around.	Клетчатое поле любого места: выберите землю, расставьте фишки, перетаскивайте их.
+dn.sub.rules	The rules of the 5th edition as a wiki: sections, search, tables and stat blocks. The sheet and the map open the very same articles.	Правила 5-й редакции как вики: разделы, поиск, таблицы и статблоки. Лист персонажа и карта открывают те же статьи.
+dn.tab.sheet	Character sheet	Лист персонажа
+dn.tab.map	Map	Карта
+dn.tab.rules	Rules	Правила
+dn.sheet.who	The character	Персонаж
+dn.sheet.name	Name	Имя
+dn.sheet.phname	a name worth remembering	имя, которое стоит запомнить
+dn.sheet.race	Race	Раса
+dn.sheet.class	Class	Класс
+dn.sheet.level	Level	Уровень
+dn.sheet.bg	Background	Предыстория
+dn.sheet.align	Alignment	Мировоззрение
+dn.sheet.abilities	Abilities	Характеристики
+dn.sheet.rule	rule	правило
+dn.sheet.abclue	The value rolls d20; the diamond marks a saving throw.	Щелчок по значению бросает d20; ромб — владение спасброском.
+dn.sheet.combat	Combat	Бой
+dn.sheet.hp	Hit points	Хиты
+dn.sheet.hpmax	Maximum	Максимум
+dn.sheet.ac	Armor class	КД
+dn.sheet.init	Initiative	Инициатива
+dn.sheet.speed	Speed	Скорость
+dn.sheet.hd	Hit dice	Кости хитов
+dn.sheet.pb	Proficiency	Мастерство
+dn.sheet.pp	Passive Perception	Пас. внимательность
+dn.sheet.attacks	Attacks	Атаки
+dn.sheet.atk	Attack	Атака
+dn.sheet.atkhit	To hit	Попадание
+dn.sheet.atkdmg	Damage	Урон
+dn.sheet.skills	Skills	Навыки
+dn.sheet.prof	proficient	владение
+dn.sheet.log	Rolls	Броски
+dn.sheet.clear	clear	очистить
+dn.sheet.last	last total	последний итог
+dn.sheet.norolls	No rolls yet.	Бросков пока нет.
+dn.sheet.notesblock	Records	Записи
+dn.sheet.equip	Equipment	Снаряжение
+dn.sheet.feats	Features and traits	Умения и особенности
+dn.sheet.spells	Spells	Заклинания
+dn.sheet.notes	Notes	Заметки
+dn.sheet.newchar	New character	Новый персонаж
+dn.sheet.clearsheet	Clear the sheet	Очистить лист
+dn.sheet.clearhint	Erases the name, the scores, the marks and the notes. The roll log stays.	Стирает имя, характеристики, отметки и записи. Журнал бросков остаётся.
+dn.sheet.confirm	Erase everything written in the sheet?	Стереть всё, что вписано в лист?
+dn.map.terrain	Ground	Место
+dn.map.grid	Grid	Сетка
+dn.map.clear	Clear	Очистить
+dn.map.players	Players	Игроки
+dn.map.monsters	Monsters	Чудовища
+dn.map.npcs	NPCs	NPC
+dn.map.objects	Objects	Предметы
+dn.map.hint	Pick a token, then click the field to place it. Drag to move, double-click to remove. Click a monster to see its stat block.	Выберите фишку и щёлкните по полю — она встанет на клетку. Тащите, чтобы переставить, двойной щелчок — убрать. Щелчок по чудовищу открывает статблок.
+dn.map.onfield	On the field	На поле
+dn.map.pick	Nothing placed yet.	Пока ничего не поставлено.
+dn.map.remove	Remove	Убрать
+dn.map.selected	Selected	Выбрано
+dn.map.cell	cell	клетка
+dn.map.stat	Stat block	Статблок
+dn.map.bestiary	Bestiary	Бестиарий
+dn.map.confirm	Clear the field?	Очистить поле?
+dn.rules.search	Search the rules…	Поиск по правилам…
+dn.rules.see	See also	Смотрите также
+dn.rules.used	Opened from	Открывается из
+dn.rules.sheet	character sheet	лист персонажа
+dn.rules.map	the map	карта
+dn.rules.src	Source	Источник
+dn.rules.none	Nothing found.	Ничего не найдено.
+dn.rules.note	Short retellings of the 5th edition mechanics, in Russian. The official texts live in the books.	Краткие пересказы механики 5-й редакции по-русски. Официальные тексты — в книгах.
+dn.stat.ac	Armor class	КД
+dn.stat.hp	Hit points	Хиты
+dn.stat.speed	Speed	Скорость
+dn.stat.skills	Skills	Навыки
+dn.stat.senses	Senses	Чувства
+dn.stat.lang	Languages	Языки
+dn.stat.cr	Challenge	Опасность
+dn.stat.traits	Traits	Умения
+dn.stat.actions	Actions	Действия

@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title data-i18n="dn.title.sheet">Character sheet — D&amp;D table</title>
+<meta name="theme-color" content="#14110c">
+<link rel="icon" href="icon.png">
+<link rel="apple-touch-icon" href="icon.png">
+<!-- общий шаблон: шапка (логотип-домой, язык, аккаунт), тема и подвал — один файл на весь сайт -->
+<script src="/ui/ui.js" data-i18n="strings.tsv"></script>
+<link rel="stylesheet" href="app.css">
+</head>
+<body data-page="sheet">
+<div class="wrap">
+
+  <header class="bar">
+    <h1 data-i18n="dn.name">D&amp;D table</h1>
+    <div class="uibar" data-ui="bar"></div>
+  </header>
+
+  <p class="sub" data-i18n="dn.sub.sheet">Scores, saves, skills and rolls. Everything written here stays in this browser.</p>
+
+  <nav class="tabs">
+    <a class="tab on" href="index.html" aria-current="page"><span class="seal"></span><span data-i18n="dn.tab.sheet">Character sheet</span></a>
+    <a class="tab" href="map.html"><span class="seal"></span><span data-i18n="dn.tab.map">Map</span></a>
+    <a class="tab" href="rules.html"><span class="seal"></span><span data-i18n="dn.tab.rules">Rules</span></a>
+  </nav>
+
+  <main id="sheet"></main>
+
+  <div data-ui="foot"></div>
+</div>
+
+<!-- база правил и код: обычные скрипты, поэтому страница работает и с диска (file://) -->
+<script src="data/srd.js"></script>
+<script src="app.js"></script>
+<script src="sheet.js"></script>
+</body>
+</html>

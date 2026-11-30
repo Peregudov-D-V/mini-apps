@@ -1,6 +1,17 @@
 {
-  "updated": "2026-11-29",
+  "updated": "2026-11-30",
   "apps": [
+    {
+      "id": "dnd",
+      "name": "D&D table",
+      "nameRu": "D&D: стол мастера",
+      "description": "Character sheet, a squared map with six kinds of ground, and the 5e rules as a wiki — one database for all three sections",
+      "descriptionRu": "Лист персонажа, клетчатая карта с шестью видами местности и правила 5-й редакции как вики — одна база для трёх разделов",
+      "path": "apps/dnd/",
+      "icon": "apps/dnd/icon.png",
+      "tags": ["game", "tabletop", "rules", "map"],
+      "created": "2026-11-30"
+    },
     {
       "id": "journal",
       "name": "Change journal",

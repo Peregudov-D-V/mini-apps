@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title data-i18n="dn.title.map">Map — D&amp;D table</title>
+<meta name="theme-color" content="#14110c">
+<link rel="icon" href="icon.png">
+<link rel="apple-touch-icon" href="icon.png">
+<!-- общий шаблон: шапка (логотип-домой, язык, аккаунт), тема и подвал — один файл на весь сайт -->
+<script src="/ui/ui.js" data-i18n="strings.tsv"></script>
+<link rel="stylesheet" href="app.css">
+</head>
+<body data-page="map">
+<div class="wrap">
+
+  <header class="bar">
+    <h1 data-i18n="dn.name">D&amp;D table</h1>
+    <div class="uibar" data-ui="bar"></div>
+  </header>
+
+  <p class="sub" data-i18n="dn.sub.map">A squared field of any place: pick the ground, place the tokens, drag them around.</p>
+
+  <nav class="tabs">
+    <a class="tab" href="index.html"><span class="seal"></span><span data-i18n="dn.tab.sheet">Character sheet</span></a>
+    <a class="tab on" href="map.html" aria-current="page"><span class="seal"></span><span data-i18n="dn.tab.map">Map</span></a>
+    <a class="tab" href="rules.html"><span class="seal"></span><span data-i18n="dn.tab.rules">Rules</span></a>
+  </nav>
+
+  <main>
+    <div class="mapbar" id="mapbar"></div>
+    <div class="mapwrap">
+      <div>
+        <div class="board"><canvas id="field" width="800" height="560"></canvas></div>
+        <div id="palette"></div>
+        <p class="hint" data-i18n="dn.map.hint">Pick a token, then click the field to place it. Drag to move, double-click to remove. Click a monster to see its stat block.</p>
+      </div>
+      <aside>
+        <div class="leaf">
+          <p class="cap" data-i18n="dn.map.onfield">On the field</p>
+          <ul class="toklist" id="toklist"></ul>
+        </div>
+        <div class="leaf" id="selCard" hidden></div>
+      </aside>
+    </div>
+  </main>
+
+  <div data-ui="foot"></div>
+</div>
+
+<script src="data/srd.js"></script>
+<script src="app.js"></script>
+<script src="map.js"></script>
+</body>
+</html>
