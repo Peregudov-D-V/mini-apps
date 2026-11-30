@@ -125,88 +125,13 @@
   var STATUS_LOCAL = (location.protocol === 'http:' || location.protocol === 'https:')
     ? location.origin + '/status.json' : '';
 
-  function b64ToText(b64) {
-    var bin = atob(String(b64).replace(/\s/g, ''));
-    var n = bin.length, bytes = new Uint8Array(n), i;
-    for (i = 0; i < n; i++) bytes[i] = bin.charCodeAt(i);
-    if (window.TextDecoder) return new TextDecoder('utf-8').decode(bytes);
-    var s = '';
-    for (i = 0; i < n; i++) s += String.fromCharCode(bytes[i]);
-    return decodeURIComponent(escape(s));
-  }
-  function statusFrom(r) {
-    if (!r || !r.ok) return null;
-    var j = r.json || {};
-    if (typeof j.content === 'string' && j.encoding === 'base64') {
-      try { j = JSON.parse(b64ToText(j.content)); } catch (e) { return null; }
-    }
-    return (j && (typeof j.url === 'string' || j.connections)) ? j : null;
-  }
-  function connsOf(j) {
-    var out = [], arr = j && j.connections, i;
-    if (Object.prototype.toString.call(arr) === '[object Array]') {
-      for (i = 0; i < arr.length; i++) {
-        var c = arr[i] || {};
-        if (typeof c.url !== 'string' || !c.url) continue;
-        out.push({ url: c.url.replace(/\/+$/, ''), updated: Date.parse(c.created || '') || 0 });
-      }
-    }
-    if (!out.length && j && typeof j.url === 'string' && j.url)
-      out.push({ url: j.url.replace(/\/+$/, ''), updated: Date.parse(j.updated || '') || 0 });
-    return out;
-  }
+  // адреса мостов и выбор самого быстрого — общий код шаблона (/ui/ui.js, UI.bridges)
+  var BR = UI.bridges({ repo: REPO, memKey: 'door.url', local: STATUS_LOCAL });
   function statusList() {
-    var bust = '?v=' + Date.now();
-    var reqs = [fetchJSON(STATUS_API, { headers: { Accept: 'application/vnd.github+json' } }, 8000)];
-    if (STATUS_LOCAL) reqs.push(fetchJSON(STATUS_LOCAL + bust, null, 6000));
-    reqs.push(fetchJSON(STATUS_RAW + bust, null, 8000));
-    return Promise.all(reqs).then(function (res) {
-      var seen = {}, out = [], i, k;
-      for (i = 0; i < res.length; i++) {
-        var list = connsOf(statusFrom(res[i]));
-        for (k = 0; k < list.length; k++) {
-          var u = list[k].url;
-          if (seen[u]) { if (list[k].updated > seen[u].updated) seen[u].updated = list[k].updated; continue; }
-          seen[u] = list[k];
-        }
-      }
-      for (var key in seen) if (Object.prototype.hasOwnProperty.call(seen, key)) out.push(seen[key]);
-      var mem = ls('door.url');
-      if (mem && !seen[mem]) out.push({ url: mem, updated: 0 });
-      out.sort(function (a, b) { return b.updated - a.updated; });
-      var urls = [], j;
-      for (j = 0; j < out.length; j++) urls.push(out[j].url);
-      return urls;
-    });
+    return BR.list().then(function (l) { var i, a = []; for (i = 0; i < l.length; i++) a.push(l[i].url); return a; });
   }
-  function ping(base) {
-    if (!base) return Promise.resolve(false);
-    return fetchJSON(base + '/__door/hi', null, 6000).then(function (r) {
-      return !!(r.ok && r.json && r.json.ok === true);
-    });
-  }
-  function firstLive(urls) {
-    return new Promise(function (resolve) {
-      if (!urls.length) { resolve(''); return; }
-      var left = urls.length, done = false;
-      urls.forEach(function (u) {
-        ping(u).then(function (alive) {
-          left--;
-          if (alive && !done) { done = true; resolve(u); }
-          else if (left === 0 && !done) { done = true; resolve(''); }
-        });
-      });
-    });
-  }
-  // адрес живого сервера: помним последний, иначе смотрим список мостов
-  function findServer() {
-    var mem = ls('door.url');
-    var fast = mem ? ping(mem).then(function (ok) { return ok ? mem : ''; }) : Promise.resolve('');
-    return fast.then(function (u) {
-      if (u) return u;
-      return statusList().then(function (list) { return firstLive(list); });
-    });
-  }
+  function ping(base) { return BR.ping(base).then(function (ms) { return ms > 0; }); }
+  function findServer() { return BR.fastest().then(function (b) { return b.url; }); }
 
   function api(path, body) {
     var opt = { method: body ? 'POST' : 'GET', headers: { Authorization: 'Bearer ' + srv.token } };
