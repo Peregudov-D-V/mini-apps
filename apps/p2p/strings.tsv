@@ -1,0 +1,53 @@
+key	en	ru
+p2p.title	Direct room — Mini Apps	Прямая комната — Mini Apps
+p2p.name	Direct room	Прямая комната
+p2p.intro	Two browsers talk straight to each other — no server in the middle. The handshake code is passed by hand: messenger, QR or in person.	Два браузера говорят напрямую, без сервера посередине. Код рукопожатия передаётся вручную: мессенджер, QR или из рук в руки.
+p2p.you	Your name	Ваше имя
+p2p.you.ph	Your name	Ваше имя
+p2p.host.btn	Create a room	Создать комнату
+p2p.join.btn	Join by code	Войти по коду
+p2p.join.ph	Invitation code or link	Код приглашения или ссылка
+p2p.join.go	Join	Войти
+p2p.state	State	Состояние
+p2p.state.host	waiting for guests	ждём гостей
+p2p.state.guest	give the answer code back	отдайте код-ответ хозяину
+p2p.state.online	connected	соединены
+p2p.state.off	closed	закрыто
+p2p.state.n	guests	гостей
+p2p.invite.btn	Invite a guest	Пригласить гостя
+p2p.invite.title	Invitation code — give it to the guest	Код приглашения — отдайте его гостю
+p2p.copy	Copy code	Копировать код
+p2p.copyLink	Copy link	Копировать ссылку
+p2p.copied	Copied	Скопировано
+p2p.copyfail	Select and copy	Выделите и скопируйте
+p2p.answer.title	Guest answer — paste it here	Ответ гостя — вставьте сюда
+p2p.answer.ph	Answer code from the guest	Код-ответ от гостя
+p2p.answer.btn	Accept answer	Принять ответ
+p2p.answer2.title	Your answer code — give it back to the host	Ваш код-ответ — отдайте его хозяину
+p2p.wait.hint	As soon as the host pastes it, the room opens by itself.	Как только хозяин его вставит, комната откроется сама.
+p2p.members	Members	Участники
+p2p.chat.title	Messages	Сообщения
+p2p.chat.ph	Message	Сообщение
+p2p.chat.send	Send	Отправить
+p2p.diag	Connection check	Проверка связи
+p2p.close	Close	Закрыть
+p2p.hostword	host	хозяин
+p2p.meword	you	вы
+p2p.size	Code size	Размер кода
+p2p.size.big	too big for a QR	слишком много для QR
+p2p.joined	joined	вошёл
+p2p.connected	connected	соединение установлено
+p2p.err.not-code	This is not a handshake code	Это не код рукопожатия
+p2p.err.bad-code	The code is broken — copy it whole	Код повреждён — скопируйте его целиком
+p2p.err.not-offer	A guest joins with the host's invitation code	Гость входит по коду приглашения от хозяина
+p2p.err.not-answer	The host accepts the guest's answer code	Хозяин принимает код-ответ гостя
+p2p.err.no-invites	No invitation is waiting — ask for a new one	Нет ожидающих приглашений — попросите новое
+p2p.err.many-invites	Several invitations are open — unclear which one this answer belongs to	Открыто несколько приглашений — непонятно, к какому этот ответ
+p2p.err.timeout	The channel did not open: the network blocks a direct path (mobile CGNAT) — a relay (TURN) is needed	Канал не открылся: сеть не пропускает прямой путь (мобильный CGNAT) — нужен ретранслятор (TURN)
+p2p.err.no-rtc	This browser has no WebRTC	В этом браузере нет WebRTC
+p2p.err.no-unzip	This browser cannot unpack such codes	Этот браузер не умеет распаковывать такие коды
+p2p.hint.ok	A direct path works	Прямой путь есть
+p2p.hint.cgnat	Both sides sit behind NAT and no pair came up: mobile carrier (CGNAT) or a strict firewall — a relay (TURN) is needed	Обе стороны за NAT, пары не сложились: мобильный оператор (CGNAT) или строгий фаервол — нужен TURN
+p2p.hint.no-stun	We did not reach the internet: STUN did not answer (UDP blocked)	В интернет мы не вышли: STUN не ответил (UDP закрыт)
+p2p.hint.turn-failed	Traffic goes through TURN but no pair came up — check the relay settings	Идём через TURN, но пары не сложились — проверьте настройки ретранслятора
+p2p.hint.no-addresses	Addresses have not been collected yet	Адреса ещё не собраны

@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title data-i18n="p2p.title">Direct room — Mini Apps</title>
+<meta name="theme-color" content="#070d18">
+<link rel="icon" href="icon.png">
+<!-- общий шаблон: тема, язык и шапка (логотип, тема, язык, аккаунт) — один файл на весь сайт -->
+<script src="/ui/ui.js" data-i18n="strings.tsv"></script>
+<!-- прямой канал между браузерами: общий модуль сайта, сервер не нужен -->
+<script src="/ui/p2p.js"></script>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="bar">
+    <h1 data-i18n="p2p.name">Direct room</h1>
+    <div class="uibar" data-ui="bar"></div>
+  </header>
+
+  <main class="app">
+    <p class="intro" data-i18n="p2p.intro">Two browsers talk straight to each other — no server in the middle. Hand the code over by any means: messenger, QR, in person.</p>
+
+    <!-- 1. кто я и что делаю -->
+    <section id="start">
+      <label class="field">
+        <span data-i18n="p2p.you">Your name</span>
+        <input id="myname" maxlength="24" data-i18n-ph="p2p.you.ph" placeholder="Your name">
+      </label>
+      <div class="btns">
+        <button id="makeHost" data-i18n="p2p.host.btn">Create a room</button>
+        <button id="makeGuest" class="ghost" data-i18n="p2p.join.btn">Join by code</button>
+      </div>
+      <div id="joinbox" hidden>
+        <textarea id="joincode" rows="3" spellcheck="false" data-i18n-ph="p2p.join.ph" placeholder="Invitation code or link"></textarea>
+        <button id="doJoin" data-i18n="p2p.join.go">Join</button>
+      </div>
+    </section>
+
+    <!-- 2. хозяин: приглашение и приём ответа -->
+    <section id="hostpane" hidden>
+      <p class="state"><span data-i18n="p2p.state">State</span>: <b id="hstate" data-i18n="p2p.state.host">waiting for guests</b></p>
+      <button id="invite" data-i18n="p2p.invite.btn">Invite a guest</button>
+      <div id="invbox" hidden>
+        <h2 data-i18n="p2p.invite.title">Invitation code — give it to the guest</h2>
+        <textarea id="invcode" class="code" rows="4" readonly spellcheck="false"></textarea>
+        <div class="btns">
+          <button id="copyInv" data-i18n="p2p.copy">Copy code</button>
+          <button id="copyLink" class="ghost" data-i18n="p2p.copyLink">Copy link</button>
+        </div>
+        <p class="hint" id="invsize"></p>
+      </div>
+      <h2 data-i18n="p2p.answer.title">Guest answer — paste it here</h2>
+      <textarea id="anscode" rows="3" spellcheck="false" data-i18n-ph="p2p.answer.ph" placeholder="Answer code from the guest"></textarea>
+      <button id="doAccept" data-i18n="p2p.answer.btn">Accept answer</button>
+    </section>
+
+    <!-- 3. гость: код-ответ для хозяина -->
+    <section id="guestpane" hidden>
+      <p class="state"><span data-i18n="p2p.state">State</span>: <b id="gstate" data-i18n="p2p.state.guest">give the answer code back</b></p>
+      <h2 data-i18n="p2p.answer2.title">Your answer code — give it back to the host</h2>
+      <textarea id="gcode" class="code" rows="4" readonly spellcheck="false"></textarea>
+      <div class="btns">
+        <button id="copyGuest" data-i18n="p2p.copy">Copy code</button>
+        <button id="copyGuestLink" class="ghost" data-i18n="p2p.copyLink">Copy link</button>
+      </div>
+      <p class="hint" id="gsize"></p>
+      <p class="hint" data-i18n="p2p.wait.hint">As soon as the host pastes it, the room opens by itself.</p>
+    </section>
+
+    <!-- 4. комната: люди и переписка -->
+    <section id="roompane" hidden>
+      <div class="state"><span data-i18n="p2p.state">State</span>: <b id="roomstate" data-i18n="p2p.state.online">connected</b>
+        <span class="you" id="whoami"></span></div>
+      <h2 data-i18n="p2p.members">Members</h2>
+      <ul id="members" class="people"></ul>
+      <h2 data-i18n="p2p.chat.title">Messages</h2>
+      <div id="log" class="log"></div>
+      <div class="send">
+        <input id="msg" data-i18n-ph="p2p.chat.ph" placeholder="Message">
+        <button id="send" data-i18n="p2p.chat.send">Send</button>
+      </div>
+      <div class="btns">
+        <button id="diag" class="ghost" data-i18n="p2p.diag">Connection check</button>
+        <button id="stop" class="ghost" data-i18n="p2p.close">Close</button>
+      </div>
+      <pre id="diagout" class="code" hidden></pre>
+    </section>
+
+    <p id="err" class="err" hidden></p>
+  </main>
+</div>
+<script src="app.js"></script>
+</body>
+</html>
