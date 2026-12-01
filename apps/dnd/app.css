@@ -18,6 +18,9 @@
   --seal2:#d0715f;
   --map-ink:rgba(236,224,196,.20);
   --map-ink2:rgba(236,224,196,.38);
+  --wall:#3a3024; --wall2:#6d5a3d;
+  --pit:#0a0806; --pit2:#1d170f;
+  --gas:#7fae74; --door:#b06a30;
   --shade:rgba(0,0,0,.45);
   --glow:rgba(216,161,58,.10);
   --fibre1:rgba(240,196,105,.022);
@@ -51,6 +54,9 @@ html[data-theme="light"]{
   --seal2:#b6483a;
   --map-ink:rgba(46,36,23,.22);
   --map-ink2:rgba(46,36,23,.42);
+  --wall:#9d8a68; --wall2:#6f5c3c;
+  --pit:#4a4232; --pit2:#6d6349;
+  --gas:#8fb37a; --door:#a5652d;
   --shade:rgba(90,66,32,.18);
   --glow:rgba(255,250,232,.55);
   --fibre1:rgba(120,90,45,.035);
@@ -268,6 +274,10 @@ textarea.inp{
 .pch.mo .dot{background:var(--tok-m)}
 .pch.np .dot{background:var(--tok-n)}
 .pch.ob .dot{background:var(--tok-o)}
+.pch.pc .dot{background:var(--tok-p)}
+.pch.mon .dot{background:var(--tok-m)}
+.pch.npc .dot{background:var(--tok-n)}
+.pch.furn .dot{background:var(--tok-o);border-radius:3px}
 
 .toklist{list-style:none;margin:0;padding:0;font-size:13px;max-height:210px;overflow:auto}
 .toklist li{display:flex;align-items:center;gap:7px;padding:3px 0;border-bottom:1px dotted var(--line)}
@@ -358,3 +368,137 @@ textarea.inp{
 .txb{display:flex;flex-direction:column;gap:3px}
 .toklist .dot{width:12px;height:12px;border-radius:50%;display:inline-block;flex:0 0 auto;border:1px solid var(--shade)}
 .toklist li.empty{display:block;border:0}
+
+/* ---------- комната: панели, инструменты, карточка объекта ---------- */
+.mapbar{flex-direction:column;align-items:stretch;gap:0}
+.barline{display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin:0 0 8px}
+.barline > .lbl{align-self:center}
+.barline > .btn{align-self:flex-end}
+.sel{
+  width:auto;min-width:110px;background:var(--panel3);border:1px solid var(--line);
+  border-radius:3px;padding:5px 7px;color:var(--ink);font-size:13px;
+}
+.sel:focus{outline:0;border-color:var(--gold)}
+.idfield.sm{width:74px}
+.toolsbar{margin:0 0 10px}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.mapwrap{grid-template-columns:minmax(0,1fr) 300px}
+@media (max-width:960px){.mapwrap{grid-template-columns:1fr}}
+.icrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0 0 10px}
+.icprev{
+  width:46px;height:46px;flex:0 0 auto;display:flex;align-items:center;justify-content:center;
+  border:1px solid var(--line2);border-radius:50%;overflow:hidden;background:var(--panel3);
+  font:600 17px/1 Georgia,serif;color:var(--gold2);
+}
+.icprev img{width:100%;height:100%;object-fit:cover;display:block}
+.filebtn{position:relative;overflow:hidden;display:inline-block;cursor:pointer}
+.mini2{margin:0;font-size:11.5px;line-height:1.35}
+.rows{display:flex;flex-direction:column;gap:4px;margin:0 0 10px}
+.rowhead{display:flex;align-items:center;gap:6px;margin:10px 0 4px}
+.mini{
+  cursor:pointer;border:1px solid var(--line);background:var(--panel3);color:var(--ink2);
+  border-radius:3px;font:inherit;font-size:12px;line-height:1;padding:3px 6px;min-width:20px;
+}
+.mini:hover{border-color:var(--gold);color:var(--gold2)}
+.prow{display:grid;grid-template-columns:1fr 1fr 22px;gap:5px;align-items:center}
+.prow .pk{color:var(--ink2)}
+.arow{display:grid;grid-template-columns:1fr 22px;gap:5px;align-items:start;padding:4px 0 2px;border-top:1px dotted var(--line)}
+.arow .ad{grid-column:1/-1;min-height:40px;margin-top:2px;font-size:12.5px}
+.arow .mini{margin-top:2px}
+.grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:0 0 6px}
+.lnk2{text-decoration:none;font-size:11.5px;padding:4px 6px}
+.delx{color:var(--seal2);border-color:var(--seal)}
+.oname{font-variant:small-caps;letter-spacing:.04em;font-size:15px}
+#field{cursor:default}
+
+/* ---------- шапка: кнопка комнаты и меню ---------- */
+.roombox{position:relative;flex:0 0 auto}
+.roombtn{
+  cursor:pointer;display:inline-flex;align-items:center;gap:8px;max-width:46vw;
+  padding:7px 12px;border-radius:4px;border:1px solid var(--line2);
+  background:linear-gradient(180deg,var(--panel3),var(--panel2));
+  color:var(--gold2);font:600 14px/1.1 "Palatino Linotype",Georgia,serif;
+  font-variant:small-caps;letter-spacing:.06em;
+}
+.roombtn:hover{border-color:var(--gold)}
+.roombtn span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.roombtn .caret{width:0;height:0;border-left:4px solid transparent;border-right:4px solid transparent;border-top:5px solid var(--gold)}
+.roommenu{
+  position:absolute;top:calc(100% + 6px);right:0;z-index:50;width:min(340px,92vw);
+  padding:12px 13px 14px;border:1px solid var(--line2);border-radius:5px;
+  background:linear-gradient(180deg,var(--panel),var(--panel2));
+  box-shadow:0 16px 36px -18px var(--shade),0 0 0 1px var(--shade) inset;
+}
+.roommenu[hidden]{display:none}
+.roommenu .cap{margin-top:12px}
+.roommenu .cap:first-child{margin-top:0}
+.mrow{display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap}
+.mfield{display:flex;flex-direction:column;gap:2px;min-width:0}
+.mfield.grow{flex:1;min-width:110px}
+.mfield.sm{width:68px}
+.mbtns{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:6px 0 0}
+.mrooms{display:flex;flex-direction:column;gap:3px;max-height:170px;overflow:auto}
+.rrow{
+  cursor:pointer;display:flex;gap:8px;align-items:baseline;width:100%;text-align:left;
+  padding:4px 8px;border-radius:3px;border:1px solid transparent;background:transparent;
+  color:var(--ink2);font:inherit;font-size:13px;
+}
+.rrow:hover{background:var(--panel3);color:var(--ink)}
+.rrow.on{background:var(--panel3);color:var(--gold2);box-shadow:2px 0 0 var(--seal) inset}
+.rrow .rnm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* ---------- список существ ---------- */
+.rosterbox{margin-top:14px}
+.roster{display:flex;gap:8px;overflow-x:auto;padding:2px 0 6px;min-height:64px}
+.cre{
+  cursor:grab;flex:0 0 auto;display:flex;flex-direction:column;align-items:center;gap:4px;
+  width:76px;padding:6px 4px;border-radius:4px;border:1px solid var(--line);
+  background:var(--panel3);color:var(--ink2);font:inherit;font-size:11px;line-height:1.15;
+  text-align:center;touch-action:none;
+}
+.cre:hover{border-color:var(--line2);color:var(--ink)}
+.cre.on{border-color:var(--gold);color:var(--gold2);box-shadow:0 0 0 1px var(--gold) inset}
+.creic{
+  width:34px;height:34px;border-radius:50%;overflow:hidden;display:flex;align-items:center;justify-content:center;
+  font:600 13px/1 Georgia,serif;color:#fff;border:1px solid var(--shade);flex:0 0 auto;
+}
+.creic img{width:100%;height:100%;object-fit:cover;display:block}
+.crenm{max-width:68px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.creact{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px}
+.addcre{font-size:18px;line-height:1;padding:4px 14px;color:var(--gold2);border-color:var(--gold)}
+.ghost{position:fixed;z-index:120;pointer-events:none;opacity:.85;transform:translate(-50%,-50%)}
+.ghost .creic{width:40px;height:40px;box-shadow:0 6px 16px rgba(0,0,0,.5)}
+
+/* ---------- накладка: лист и присесты ---------- */
+.ovl{
+  position:fixed;inset:0;z-index:100;overflow:auto;padding:22px 12px 40px;
+  background:rgba(0,0,0,.55);display:flex;align-items:flex-start;justify-content:center;
+}
+.ovl[hidden]{display:none}
+.ovlcard{
+  width:100%;max-width:760px;padding:16px 18px 18px;border-radius:6px;
+  border:1px solid var(--line2);background:linear-gradient(180deg,var(--panel),var(--panel2));
+  box-shadow:0 24px 60px -24px var(--shade),0 0 0 1px var(--shade) inset;
+}
+.ovlhead{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 12px}
+.ovlhead b{font:600 18px/1.2 "Palatino Linotype",Georgia,serif;font-variant:small-caps;letter-spacing:.05em;color:var(--gold2)}
+.ovlfoot{display:flex;gap:8px;align-items:center;margin-top:16px;padding-top:12px;border-top:1px solid var(--line)}
+.ovlcard .barline,.ovlcard .mrow{gap:8px}
+.szrow{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:0 0 12px}
+.szrow .lbl{margin-right:4px}
+.sminput{display:flex;flex-direction:column;gap:1px;width:56px}
+.sminput .inp{text-align:center}
+.ab .modv{display:block;font-size:12px;color:var(--gold);font-weight:600}
+.pbo{font-size:18px;font-weight:600;text-align:center;color:var(--gold)}
+.catgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px;margin:0 0 10px}
+.catbtn{
+  cursor:pointer;display:flex;gap:8px;align-items:center;text-align:left;width:100%;
+  padding:7px 9px;border-radius:4px;border:1px solid var(--line);background:var(--panel3);
+  color:var(--ink);font:inherit;font-size:13px;
+}
+.catbtn:hover{border-color:var(--gold);color:var(--gold2)}
+.catbtn b{font-variant:small-caps;letter-spacing:.05em}
+.catbtn .creic{width:26px;height:26px;font-size:11px}
+.catbtn .hint{display:block;margin:0}
+.ovlcard .leaf{background:none;border:0;box-shadow:none;padding:0}
+

@@ -16,10 +16,14 @@
 
   <header class="bar">
     <h1 data-i18n="dn.name">D&amp;D table</h1>
+    <div class="roombox">
+      <button class="roombtn" id="roomBtn" type="button" aria-expanded="false">
+        <span id="roomName">—</span><span class="caret"></span>
+      </button>
+      <div class="roommenu" id="roomMenu" hidden></div>
+    </div>
     <div class="uibar" data-ui="bar"></div>
   </header>
-
-  <p class="sub" data-i18n="dn.sub.map">A squared field of any place: pick the ground, place the tokens, drag them around.</p>
 
   <nav class="tabs">
     <a class="tab" href="index.html"><span class="seal"></span><span data-i18n="dn.tab.sheet">Character sheet</span></a>
@@ -28,27 +32,34 @@
   </nav>
 
   <main>
-    <div class="mapbar" id="mapbar"></div>
+    <div class="toolsbar" id="tools"></div>
     <div class="mapwrap">
       <div>
         <div class="board"><canvas id="field" width="800" height="560"></canvas></div>
-        <div id="palette"></div>
-        <p class="hint" data-i18n="dn.map.hint">Pick a token, then click the field to place it. Drag to move, double-click to remove. Click a monster to see its stat block.</p>
+        <p class="hint" data-i18n="dn.map.hint2">Drag a creature from the list below onto the field. Cells hold one normal creature; the small ones (¼) share a cell. The tools above paint walls, pits, gas and the thin edges of cells; the room itself is set up in the header.</p>
       </div>
       <aside>
         <div class="leaf">
           <p class="cap" data-i18n="dn.map.onfield">On the field</p>
           <ul class="toklist" id="toklist"></ul>
         </div>
-        <div class="leaf" id="selCard" hidden></div>
       </aside>
     </div>
+
+    <div class="leaf rosterbox">
+      <p class="cap" data-i18n="dn.map.roster">Creatures</p>
+      <div class="roster" id="roster"></div>
+      <div class="creact" id="creact"></div>
+    </div>
   </main>
+
+  <div class="ovl" id="ovl" hidden><div class="ovlcard" id="ovlcard"></div></div>
 
   <div data-ui="foot"></div>
 </div>
 
 <script src="data/srd.js"></script>
+<script src="data/catalog.js"></script>
 <script src="app.js"></script>
 <script src="map.js"></script>
 </body>

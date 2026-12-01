@@ -4,7 +4,7 @@ dn.title.sheet	Character sheet — D&D table	Лист персонажа — D&D
 dn.title.map	Map — D&D table	Карта — D&D: стол мастера
 dn.title.rules	Rules — D&D table	Правила — D&D: стол мастера
 dn.sub.sheet	Scores, saves, skills and rolls. Everything written here stays in this browser.	Характеристики, спасброски, навыки и броски. Всё, что вписано, остаётся в этом браузере.
-dn.sub.map	A squared field of any place: pick the ground, place the tokens, drag them around.	Клетчатое поле любого места: выберите землю, расставьте фишки, перетаскивайте их.
+dn.sub.map	A room: any ground, a field of cells of any size, thin walls and doors between the cells, furniture and creatures with their own sheets.	Комната: любое место, поле клеток любого размера, тонкие стены и двери между клетками, мебель и существа с собственными листами.
 dn.sub.rules	The rules of the 5th edition as a wiki: sections, search, tables and stat blocks. The sheet and the map open the very same articles.	Правила 5-й редакции как вики: разделы, поиск, таблицы и статблоки. Лист персонажа и карта открывают те же статьи.
 dn.tab.sheet	Character sheet	Лист персонажа
 dn.tab.map	Map	Карта
@@ -81,3 +81,67 @@ dn.stat.lang	Languages	Языки
 dn.stat.cr	Challenge	Опасность
 dn.stat.traits	Traits	Умения
 dn.stat.actions	Actions	Действия
+dn.map.room	Room	Комната
+dn.map.newroom	New room	Новая комната
+dn.map.newroombtn	Room	Комната
+dn.map.delroom	Delete	Удалить
+dn.map.delroom.confirm	Delete this room?	Удалить эту комнату?
+dn.map.export	Export file	Выгрузить файл
+dn.map.exportall	All rooms	Все комнаты
+dn.map.exportall.hint	every room in one file	все комнаты одним файлом
+dn.map.import	Load file	Загрузить файл
+dn.map.rname	Name	Название
+dn.map.rtype	Place	Место
+dn.map.cols	Cols	Столбцы
+dn.map.rows	Rows	Строки
+dn.map.fit	Fit	Ужать
+dn.map.fit.hint	cut the field down to the outermost objects	обрезать поле по крайним объектам
+dn.map.tool.select	Select	Выбор
+dn.map.tool.erase	Erase	Стереть
+dn.map.terr.wall	Wall	Стена
+dn.map.terr.pit	Pit	Яма
+dn.map.terr.gas	Gas	Газ
+dn.map.edge.wall	Thin wall	Тонкая стена
+dn.map.edge.door	Door	Дверь
+dn.map.races	Races	Расы
+dn.map.furn	Furniture	Мебель
+dn.map.objname	Name	Имя
+dn.map.loc	Location	Локация
+dn.map.x	X	X
+dn.map.y	Y	Y
+dn.map.w	W	Ш
+dn.map.h	H	В
+dn.map.icon	Sprite	Спрайт
+dn.map.iconclear	Remove sprite	Убрать спрайт
+dn.map.iconhint	Your own picture: shrunk to 128 px and kept with the creature.	Своя картинка: ужимается до 128 px и остаётся у существа.
+dn.map.sheet	Character sheet	Лист персонажа
+dn.map.props	Properties	Свойства
+dn.map.propkey	kind	тип
+dn.map.abil	Abilities	Способности
+dn.map.abname	name	название
+dn.map.abdesc	what it does	что делает
+dn.map.items	Items	Предметы
+dn.map.item	item	предмет
+dn.map.qty	qty	кол-во
+dn.map.hp	HP	Хиты
+dn.map.badfile	This is not a room file.	Это не файл комнаты.
+dn.map.hint2	Drag a creature from the list below onto the field. A cell holds one normal creature; the small ones (¼) share a cell. The tools above paint walls, pits, gas and the thin edges of cells; the room itself is set up in the header.	Перетащите существо из списка под картой на поле. В клетке стоит одно обычное существо, маленькие (¼) стекаются. Инструменты выше рисуют стены, ямы, газ и тонкие рёбра клеток; сама комната настраивается в шапке.
+dn.map.roster	Creatures	Существа
+dn.map.create	Create	Создать
+dn.map.edit	Edit	Редактировать
+dn.map.copy	Copy	Копировать
+dn.map.place	Put on field	Поставить на поле
+dn.map.done	Done	Готово
+dn.map.close	Close	Закрыть
+dn.map.nocreatures	Nothing created yet — press +.	Пока никого нет — нажмите +.
+dn.map.blank	A sheet of one’s own	Свой лист
+dn.map.blankhint	An empty sheet: fill it in yourself.	Пустой лист: заполнить самому.
+dn.map.rooms	Rooms	Комнаты
+dn.map.file	File	Файл
+dn.map.size	Size	Размер
+dn.map.delcre.confirm	Remove this creature and all its tokens?	Убрать это существо и все его фишки?
+dn.map.hero	Player	Игрок
+dn.kind.pc	Player	Игрок
+dn.kind.npc	NPC	NPC
+dn.kind.mon	Monster	Чудовище
+dn.kind.furn	Furniture	Мебель

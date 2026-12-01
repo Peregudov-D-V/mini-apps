@@ -16,11 +16,11 @@
       "id": "dnd",
       "name": "D&D table",
       "nameRu": "D&D: стол мастера",
-      "description": "Character sheet, a squared map with six kinds of ground, and the 5e rules as a wiki — one database for all three sections",
-      "descriptionRu": "Лист персонажа, клетчатая карта с шестью видами местности и правила 5-й редакции как вики — одна база для трёх разделов",
+      "description": "Character sheet, room editor (cells, thin walls and doors, furniture, a list of creatures with their own sheets and sprites, export to a file) and the 5e rules as a wiki — one database for all three sections",
+      "descriptionRu": "Лист персонажа, редактор комнаты (клетки, тонкие стены и двери, мебель, список существ с собственными листами и спрайтами, выгрузка в файл) и правила 5-й редакции как вики — одна база для трёх разделов",
       "path": "apps/dnd/",
       "icon": "apps/dnd/icon.png",
-      "tags": ["game", "tabletop", "rules", "map"],
+      "tags": ["game", "tabletop", "rules", "map", "editor"],
       "created": "2026-11-30"
     },
     {
