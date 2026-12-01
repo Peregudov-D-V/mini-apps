@@ -960,9 +960,11 @@ D.head = function () {
 
 D.init = function () {
   PAGE = (document.body && document.body.getAttribute('data-page')) || 'sheet';
+  var saved = null;
+  try { saved = localStorage.getItem(KEY); } catch (e) { saved = null; }
   D.state = patch(defaults(), load());
   D.ensure();
-  D.save();
+  if (!saved) D.save();      /* первый заход: комната и списки ложатся в память сразу */
   D.head();
   D.render();
   if (window.UI) {
