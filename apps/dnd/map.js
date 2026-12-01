@@ -48,6 +48,7 @@ var W = TILE, H = TILE;        /* нужны узорам: на время пл�
 var VW = 0, VH = 0;            /* окно поля в пикселях страницы */
 var cam = { x: 0, y: 0, z: 1 };/* левый верхний угол окна в мировых пикселях */
 var camRoom = '';              /* комната, под которую настроен вид */
+var fitTry = 0;                /* попытки настроить вид, пока окно скрыто */
 var tex = null, texSig = '', pat = null, patSig = '';
 var drag = null, paint = null, pan = null, pinch = null, bound = false, editing = '';
 var ptrs = {};                 /* пальцы и указатели на поле */
@@ -868,8 +869,18 @@ function layout() {
   if (!rm) return;
 
   dpr = Math.min(2, window.devicePixelRatio || 1);
-  VW = Math.max(240, Math.round(cv.clientWidth || 320));
-  VH = Math.max(200, Math.round(cv.clientHeight || 320));
+  var w = Math.round(cv.clientWidth || 0), h = Math.round(cv.clientHeight || 0);
+  if (w < 40 || h < 40) {
+    /* окно ещё не показано (вкладка в фоне) — попробуем через мгновение */
+    camRoom = '';
+    if (fitTry < 60) {
+      fitTry++;
+      setTimeout(function () { if (document.getElementById('field')) layout(); }, 250);
+    }
+    return;
+  }
+  fitTry = 0;
+  VW = w; VH = h;
   cv.width = Math.round(VW * dpr);
   cv.height = Math.round(VH * dpr);
   cell = Math.max(6, Math.round(BASE * cam.z));
