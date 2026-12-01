@@ -16,12 +16,7 @@
 
   <header class="bar">
     <h1 data-i18n="dn.name">D&amp;D table</h1>
-    <div class="roombox">
-      <button class="roombtn" id="roomBtn" type="button" aria-expanded="false">
-        <span id="roomName">—</span><span class="caret"></span>
-      </button>
-      <div class="roommenu" id="roomMenu" hidden></div>
-    </div>
+    <div class="dndhead" id="dndhead"></div>
     <div class="uibar" data-ui="bar"></div>
   </header>
 
@@ -36,7 +31,7 @@
     <div class="mapwrap">
       <div>
         <div class="board"><canvas id="field" width="800" height="560"></canvas></div>
-        <p class="hint" data-i18n="dn.map.hint2">The field is endless: drag the empty space to move it, the wheel or two fingers to zoom, and the square button to see the whole room. Drag a creature from the list below onto the field — a creature already standing there moves, it is not doubled. Turn on editing to move furniture, walls and pits and to paint cells.</p>
+        <p class="hint" data-i18n="dn.map.hint2">The field is endless: drag the empty space to move it, the wheel or two fingers to zoom. The room has no fixed frame: its extent follows what stands and is drawn in it. Drag a creature from the list below onto the field — a creature already standing there moves, it is not doubled. Turn on editing to move furniture, walls and pits and to paint cells; the ↻ button turns furniture and monsters.</p>
       </div>
       <aside>
         <div class="leaf">

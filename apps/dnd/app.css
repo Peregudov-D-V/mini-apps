@@ -29,6 +29,7 @@
   --tok-p:#3f7d5a;
   --tok-m:#8e3a30;
   --tok-n:#3a5f8a;
+  --tok-u:#5b4180;
   --tok-o:#6b5b3f;
   --f1:#1e3222; --f2:#2c4a33; --f3:#4f6f3f;
   --k1:#232019; --k2:#332e25; --k3:#514a3b;
@@ -65,6 +66,7 @@ html[data-theme="light"]{
   --tok-p:#2f6b47;
   --tok-m:#8d2f24;
   --tok-n:#2d5580;
+  --tok-u:#5b4180;
   --tok-o:#6f5a35;
   --f1:#7d8c58; --f2:#9caf74; --f3:#cbd8a6;
   --k1:#7c7466; --k2:#9d9483; --k3:#c8bfab;
@@ -418,7 +420,35 @@ textarea.inp{
 .oname{font-variant:small-caps;letter-spacing:.04em;font-size:15px}
 #field{cursor:grab}
 
-/* ---------- шапка: кнопка комнаты и меню ---------- */
+/* ---------- шапка: кнопка комнаты и значок своего персонажа ---------- */
+.dndhead{display:flex;align-items:center;gap:8px;flex:0 0 auto;min-width:0;max-width:64%}
+.dndhead .roombox{position:relative;flex:0 0 auto;min-width:0}
+.dndhead .roombtn{max-width:30vw}
+.mebox{position:relative;flex:0 0 auto;min-width:0}
+.mebtn{
+  cursor:pointer;display:inline-flex;align-items:center;gap:6px;max-width:32vw;
+  padding:4px 9px 4px 4px;border-radius:20px;border:1px solid var(--line2);
+  background:linear-gradient(180deg,var(--panel3),var(--panel2));
+  color:var(--ink2);font:600 13px/1.1 "Palatino Linotype",Georgia,serif;
+}
+.mebtn:hover{border-color:var(--gold);color:var(--gold2)}
+.mebtn .caret{width:0;height:0;border-left:4px solid transparent;border-right:4px solid transparent;border-top:5px solid var(--gold);flex:0 0 auto}
+.meic{
+  width:26px;height:26px;border-radius:50%;overflow:hidden;display:flex;align-items:center;justify-content:center;
+  font:600 12px/1 Georgia,serif;color:#fff;border:1px solid var(--shade);flex:0 0 auto;background:var(--panel3);
+}
+.meic img{width:100%;height:100%;object-fit:cover;display:block}
+.menm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.roommenu .rrow .creic{width:24px;height:24px;font-size:10px;margin-right:2px}
+.creic.sm{width:24px;height:24px;font-size:10px}
+@media (max-width:620px){
+  .menm{display:none}
+  .dndhead{max-width:52%}
+  .dndhead .roombtn{max-width:36vw}
+  .mebtn{max-width:none;padding:4px}
+  h1{font-size:16px;letter-spacing:.03em}
+}
+
 .roombox{position:relative;flex:0 0 auto}
 .roombtn{
   cursor:pointer;display:inline-flex;align-items:center;gap:8px;max-width:46vw;
@@ -508,4 +538,40 @@ textarea.inp{
 .catbtn .creic{width:26px;height:26px;font-size:11px}
 .catbtn .hint{display:block;margin:0}
 .ovlcard .leaf{background:none;border:0;box-shadow:none;padding:0}
+
+/* ---------- подпись расы, поворот, значки ---------- */
+.crerace{font-size:9.5px;line-height:1.1;color:var(--ink3);max-width:68px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rotv{min-width:38px;text-align:center;font-size:13px;color:var(--gold2);font-variant-numeric:tabular-nums}
+.lbl.badge{border:1px solid var(--seal2);color:var(--seal2);border-radius:20px;padding:1px 7px;letter-spacing:.08em}
+.icopts{display:flex;flex-direction:column;gap:6px;min-width:0;flex:1}
+.syms{display:flex;gap:4px;flex-wrap:wrap}
+.sym{font-size:14px;padding:2px 6px;line-height:1.2}
+.sym.on{border-color:var(--gold);color:var(--gold2);box-shadow:0 0 0 1px var(--gold) inset}
+
+/* ---------- лист: кто играет и выбор персонажа ---------- */
+.whorow{display:flex;align-items:center;gap:12px;margin:0 0 12px;flex-wrap:wrap}
+.meicon{
+  width:64px;height:64px;border-radius:50%;overflow:hidden;display:flex;align-items:center;justify-content:center;
+  font:600 24px/1 Georgia,serif;color:#fff;border:2px solid var(--shade);flex:0 0 auto;
+}
+.meicon img{width:100%;height:100%;object-fit:cover;display:block}
+.whoname{flex:1;min-width:140px;display:flex;flex-direction:column;gap:2px}
+.inp.big{font:600 22px/1.25 "Palatino Linotype",Georgia,serif;font-variant:small-caps;letter-spacing:.03em}
+.pickbtns{margin:10px 0 4px}
+.btn.gold{color:var(--gold2);border-color:var(--gold);background:var(--panel3)}
+.btn.gold:hover{background:var(--gold);color:var(--bg)}
+.pickgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin:0 0 10px}
+.pick{
+  cursor:pointer;display:grid;grid-template-columns:34px 1fr;gap:1px 9px;align-items:center;
+  padding:8px 10px;border-radius:5px;border:1px solid var(--line);background:var(--panel3);
+  color:var(--ink);font:inherit;font-size:13px;text-align:left;min-width:0;
+}
+.pick:hover{border-color:var(--gold)}
+.pick .creic{grid-row:1 / span 2;width:34px;height:34px}
+.pick .pnm{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pick .prc{font-size:11px;color:var(--ink3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media (max-width:520px){
+  .pickgrid{grid-template-columns:1fr 1fr}
+  .meicon{width:52px;height:52px;font-size:19px}
+}
 

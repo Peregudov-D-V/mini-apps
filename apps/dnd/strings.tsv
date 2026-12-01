@@ -46,7 +46,7 @@ dn.sheet.spells	Spells	Заклинания
 dn.sheet.notes	Notes	Заметки
 dn.sheet.newchar	New character	Новый персонаж
 dn.sheet.clearsheet	Clear the sheet	Очистить лист
-dn.sheet.clearhint	Erases the name, the scores, the marks and the notes. The roll log stays.	Стирает имя, характеристики, отметки и записи. Журнал бросков остаётся.
+dn.sheet.clearhint	Erases the scores, the marks and the notes. The name stays. The roll log stays.	Стирает характеристики, отметки и записи. Имя остаётся. Журнал бросков остаётся.
 dn.sheet.confirm	Erase everything written in the sheet?	Стереть всё, что вписано в лист?
 dn.map.terrain	Ground	Место
 dn.map.grid	Grid	Сетка
@@ -125,7 +125,7 @@ dn.map.item	item	предмет
 dn.map.qty	qty	кол-во
 dn.map.hp	HP	Хиты
 dn.map.badfile	This is not a room file.	Это не файл комнаты.
-dn.map.hint2	The field is endless: drag the empty space to move it, the wheel or two fingers to zoom, and the square button to see the whole room. Drag a creature from the list below onto the field — a creature already standing there moves, it is not doubled. Turn on editing to move furniture, walls and pits and to paint cells.	Поле условно бесконечно: тащите пустое место, чтобы сдвинуть карту, колесо или два пальца — масштаб, квадратная кнопка — показать комнату целиком. Перетащите существо из списка под картой: уже стоящее на поле меняет место, а не двоится. Режим правки двигает мебель, стены и ямы и рисует клетки.
+dn.map.hint2	The field is endless: drag the empty space to move it, the wheel or two fingers to zoom. The room has no fixed frame: its extent follows what stands and is drawn in it. Drag a creature from the list below onto the field — a creature already standing there moves, it is not doubled. Turn on editing to move furniture, walls and pits and to paint cells; the ↻ button turns furniture and monsters.	Поле условно бесконечно: тащите пустое место, чтобы сдвинуть карту, колесо или два пальца — масштаб. У комнаты нет заданной рамки: её размер следует за тем, что в ней стоит и нарисовано. Перетащите существо из списка под картой: уже стоящее на поле меняет место, а не двоится. Режим правки двигает мебель, стены и ямы и рисует клетки; кнопка ↻ поворачивает мебель и чудовищ.
 dn.map.editon	Editing	Редактирование
 dn.map.edithint	Edit mode: furniture, walls, pits and thin edges move; creatures stay where they are.	Режим правки: двигаются мебель, стены, ямы и тонкие рёбра; существа стоят на месте.
 dn.map.zoomout	Zoom out	Отдалить
@@ -155,3 +155,20 @@ dn.kind.pc	Player	Игрок
 dn.kind.npc	NPC	NPC
 dn.kind.mon	Monster	Чудовище
 dn.kind.furn	Furniture	Мебель
+dn.kind.und	Undead	Нежить
+dn.map.undead	Undead	Нежить
+dn.undead	Undead	Нежить
+dn.prop.type	Type	Тип
+dn.map.rotate	Rotate	Поворот
+dn.map.rotl	Turn left	Влево
+dn.map.rotr	Turn right	Вправо
+dn.sheet.mine	My character	Мой персонаж
+dn.sheet.nobody	No creatures yet.	Существ пока нет.
+dn.head.map	Open the map	Открыть карту
+dn.sheet.pick	Choose a character	Выберите персонажа
+dn.sheet.pickhint	You play one of the creatures: choose it here, or make a new one from the presets.	Вы играете одним из существ: выберите его здесь или создайте новое из присестов.
+dn.sheet.frompresets	From presets	Из присестов
+dn.sheet.inroom	In this room	В этой комнате
+dn.sheet.all	All creatures	Все существа
+dn.sheet.change	Change character	Сменить персонажа
+dn.sheet.icon	The sign	Значок

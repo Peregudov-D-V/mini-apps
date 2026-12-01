@@ -16,6 +16,7 @@
 
   <header class="bar">
     <h1 data-i18n="dn.name">D&amp;D table</h1>
+    <div class="dndhead" id="dndhead"></div>
     <div class="uibar" data-ui="bar"></div>
   </header>
 
@@ -29,11 +30,15 @@
 
   <main id="sheet"></main>
 
+  <div class="ovl" id="ovl" hidden><div class="ovlcard" id="ovlcard"></div></div>
+
   <div data-ui="foot"></div>
 </div>
 
 <!-- база правил и код: обычные скрипты, поэтому страница работает и с диска (file://) -->
 <script src="data/srd.js"></script>
+<script src="data/catalog.js"></script>
+<script src="data/names.js"></script>
 <script src="app.js"></script>
 <script src="sheet.js"></script>
 </body>

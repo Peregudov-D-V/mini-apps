@@ -1,18 +1,23 @@
-/* catalog.js — присесты (каталоги) для комнаты: существа и мебель.
+/* catalog.js — присесты (каталоги) для комнаты: существа, нежить и мебель.
  *
  * Существа не переписываются руками: расы берутся из статьи «Расы», чудовища —
  * из статблоков бестиария той же базы data/srd.js. Поэтому каталог всегда
  * совпадает с правилами, а не расходится с ними.
  *
- * Мебель — отдельный список: у каждой вещи размер в клетках (w, h) и заготовка
- * свойств (props), которую мастер правит уже на поле.
+ * Нежить — отдельный подкласс чудовищ: существо с расой и именем и со свойством
+ * «Нежить». Раса такого существа пишется двумя словами: «Эльф зомби», имя —
+ * из базы той расы, какой мертвец был при жизни.
+ *
+ * Мебель — отдельный список: у каждой вещи размер в клетках (w, h). Никаких
+ * характеристик у мебели нет: только место, размер и поворот.
  *
  * Запись каталога:
  *   id, t, tEn   — ключ и названия
  *   mark         — знак на фишке, если нет своей картинки
- *   size         — сторона в клетках (существа), w/h — у мебели
+ *   size / w, h  — сторона или стороны в клетках
+ *   raceKey      — английское имя расы, по нему берётся имя из data/names.js
  *   ref          — статья правил (статблок)
- *   props        — [{ k: 'ключ', v: 'значение' }]
+ *   props        — [{ k: 'ключ', v: 'значение' }] (у чудовищ и мебели-ловушек)
  */
 window.CAT = (function () {
 'use strict';
@@ -31,8 +36,6 @@ function mark(t) {
   var s = String(t || '?').replace(/^\s+/, '');
   return s.charAt(0).toUpperCase() || '?';
 }
-
-function num(v) { var n = parseFloat(String(v).replace(',', '.')); return isNaN(n) ? '' : n; }
 
 /* ---------- расы: из таблицы статьи «Расы» ---------- */
 
@@ -70,11 +73,22 @@ var races = [];
 
 /* ---------- чудовища: из статблоков бестиария ---------- */
 
+/* чьё имя носит чудовище: гоблин — гоблинское, волк — звериное, бандит — людское */
+var MON_RACE = {
+  goblin: 'Goblin', orc: 'Orc', drow: 'Drow', bandit: 'Human', ogre: 'Goliath',
+  wolf: 'Beast', spider: 'Beast', dragon: 'Dragonborn'
+};
+
+/* скелет и зомби ушли в подкласс «Нежить» — здесь их больше нет */
+var UNDEAD_IDS = { skeleton: 1, zombie: 1 };
+
 var monsters = [];
 (function () {
   var list = (SRD.tokens && SRD.tokens.monsters) || [];
   for (var i = 0; i < list.length; i++) {
-    var tok = list[i], a = art(tok.ref), s = (a && a.stat) || {};
+    var tok = list[i];
+    if (UNDEAD_IDS[tok.id]) continue;
+    var a = art(tok.ref), s = (a && a.stat) || {};
     var props = [];
     if (s.cr) props.push({ k: 'Опасность', v: s.cr });
     if (s.senses) props.push({ k: 'Чувства', v: s.senses });
@@ -92,6 +106,7 @@ var monsters = [];
       mark: tok.mark || mark(tok.t),
       size: SIZES[s.size] || (tok.big ? 2 : 1),
       monster: true,
+      raceKey: MON_RACE[tok.id] || 'Human',
       ref: tok.ref,
       ac: s.ac,
       hp: s.hp,
@@ -102,56 +117,65 @@ var monsters = [];
   }
 })();
 
+/* ---------- нежить: отдельный подкласс ---------- */
+/* Вид нежити — второе слово расы: «Эльф зомби», «Дварф скелет». Первое слово
+   выбирается случайно из народов — мертвец помнит, кем был при жизни. */
+var undead = [
+  { id: 'zombie', t: 'Зомби', tEn: 'Zombie', mark: 'З', size: 1, ref: 'monster-zombie' },
+  { id: 'skeleton', t: 'Скелет', tEn: 'Skeleton', mark: 'С', size: 1, ref: 'monster-skeleton' },
+  { id: 'ghost', t: 'Призрак', tEn: 'Ghost', mark: 'П', size: 1 },
+  { id: 'ghoul', t: 'Упырь', tEn: 'Ghoul', mark: 'У', size: 1 },
+  { id: 'wight', t: 'Умертвие', tEn: 'Wight', mark: 'Ум', size: 1 },
+  { id: 'mummy', t: 'Мумия', tEn: 'Mummy', mark: 'М', size: 1 },
+  { id: 'wraith', t: 'Тень', tEn: 'Wraith', mark: 'Т', size: 1 },
+  { id: 'vampire', t: 'Вампир', tEn: 'Vampire', mark: 'В', size: 1 },
+  { id: 'lich', t: 'Лич', tEn: 'Lich', mark: 'Л', size: 1 },
+  { id: 'revenant', t: 'Ревенант', tEn: 'Revenant', mark: 'Р', size: 1 }
+];
+(function () {
+  for (var i = 0; i < undead.length; i++) undead[i].undead = true;
+})();
+
+/* ---------- NPC: люди, у них людские имена ---------- */
+
+var npcs = [];
+(function () {
+  var list = (SRD.tokens && SRD.tokens.npcs) || [];
+  for (var i = 0; i < list.length; i++) {
+    var tok = list[i];
+    npcs.push({
+      id: tok.id,
+      t: tok.t,
+      tEn: tok.tEn || tok.t,
+      mark: tok.mark || mark(tok.t),
+      size: 1,
+      npc: true,
+      raceKey: 'Human'
+    });
+  }
+})();
+
 /* ---------- мебель ---------- */
+/* у мебели нет ни листа, ни характеристик: только размер в клетках */
 
 var furniture = [
-  {
-    id: 'table', t: 'Стол', tEn: 'Table', mark: '▤', w: 2, h: 1,
-    props: [{ k: 'Укрытие', v: 'половина' }, { k: 'Прочность', v: '5' }]
-  },
-  {
-    id: 'spike-trap', t: 'Ловушка с шипами', tEn: 'Spike trap', mark: '✕', w: 1, h: 1,
-    props: [
-      { k: 'Урон', v: '1d6 колющего' }, { k: 'КС спасброска', v: '13 ЛОВ' },
-      { k: 'Обнаружение', v: 'КС 15 МДР' }, { k: 'Состояние', v: 'взведена' }
-    ]
-  },
-  {
-    id: 'magic-circle', t: 'Магический круг', tEn: 'Magic circle', mark: '◎', w: 2, h: 2,
-    props: [{ k: 'Школа', v: 'огораживание' }, { k: 'Тип', v: 'призыв' }, { k: 'Заряды', v: '1' }]
-  },
-  {
-    id: 'chest', t: 'Сундук', tEn: 'Chest', mark: '▭', w: 1, h: 1,
-    props: [{ k: 'Замок', v: 'КС 15' }]
-  },
-  {
-    id: 'barrel', t: 'Бочка', tEn: 'Barrel', mark: '◔', w: 1, h: 1,
-    props: [{ k: 'Укрытие', v: 'половина' }]
-  },
-  {
-    id: 'crate', t: 'Ящик', tEn: 'Crate', mark: '▢', w: 1, h: 1, props: []
-  },
-  {
-    id: 'campfire', t: 'Костёр', tEn: 'Campfire', mark: '✳', w: 1, h: 1,
-    props: [{ k: 'Урон', v: '1 огнём' }, { k: 'Свет', v: 'яркий 20 фт' }]
-  },
-  {
-    id: 'altar', t: 'Алтарь', tEn: 'Altar', mark: '⛨', w: 2, h: 1,
-    props: [{ k: 'Освящение', v: '—' }]
-  },
-  {
-    id: 'shelf', t: 'Стеллаж', tEn: 'Shelf', mark: '▥', w: 1, h: 2,
-    props: [{ k: 'Укрытие', v: 'три четверти' }]
-  },
-  {
-    id: 'bed', t: 'Кровать', tEn: 'Bed', mark: '▬', w: 1, h: 2,
-    props: [{ k: 'Отдых', v: 'долгий' }]
-  }
+  { id: 'table', t: 'Стол', tEn: 'Table', mark: '▤', w: 2, h: 1 },
+  { id: 'spike-trap', t: 'Ловушка с шипами', tEn: 'Spike trap', mark: '✕', w: 1, h: 1 },
+  { id: 'magic-circle', t: 'Магический круг', tEn: 'Magic circle', mark: '◎', w: 2, h: 2 },
+  { id: 'chest', t: 'Сундук', tEn: 'Chest', mark: '▭', w: 1, h: 1 },
+  { id: 'barrel', t: 'Бочка', tEn: 'Barrel', mark: '◔', w: 1, h: 1 },
+  { id: 'crate', t: 'Ящик', tEn: 'Crate', mark: '▢', w: 1, h: 1 },
+  { id: 'campfire', t: 'Костёр', tEn: 'Campfire', mark: '✳', w: 1, h: 1 },
+  { id: 'altar', t: 'Алтарь', tEn: 'Altar', mark: '⛨', w: 2, h: 1 },
+  { id: 'shelf', t: 'Стеллаж', tEn: 'Shelf', mark: '▥', w: 1, h: 2 },
+  { id: 'bed', t: 'Кровать', tEn: 'Bed', mark: '▬', w: 1, h: 2 }
 ];
 
 return {
   races: races,
   monsters: monsters,
+  undead: undead,
+  npcs: npcs,
   furniture: furniture,
   sizes: SIZES
 };

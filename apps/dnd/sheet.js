@@ -1,6 +1,10 @@
-/* Лист персонажа: характеристики, спасброски, навыки, бой, заметки и бросок d20.
+/* Лист персонажа: у каждого существа свой лист.
  *
- * Логика: числа не хранятся готовыми — они считаются из значения характеристики,
+ * При заходе на вкладку человек сначала выбирает, кем играет: существа этой
+ * комнаты, все прочие или новый персонаж из присестов. Выбранный запоминается
+ * (state.me) и виден значком в шапке на всех трёх страницах.
+ *
+ * Числа не хранятся готовыми — они считаются из значения характеристики,
  * уровня и отметок владения. Меняется характеристика или уровень — пересчитываются
  * модификаторы, спасброски, навыки, пассивная Внимательность.
  *
@@ -14,10 +18,16 @@ var SRD = window.SRD;
 
 var AB = ['str', 'dex', 'con', 'int', 'wis', 'cha'];
 
-function st() { return D.state.sheet; }
-function tb() { return D.state.sheet.tx; }
+var choosing = false;     /* открыт выбор персонажа поверх листа */
+
+function me() { return D.me(); }
+function st() { var c = me(); return c ? c.sheet : D.blankSheet(); }
+function tb() { return st().tx; }
 function pb() { return D.pb(st().level); }
 function ab(id) { return D.mod(st().ab[id]); }
+
+function t(k, fb) { return D.t(k, fb); }
+function esc(s) { return D.esc(s); }
 
 function skillVal(sk) {
   var p = st().prof[sk.id] || 0;
@@ -37,13 +47,91 @@ function skill(id) {
   return null;
 }
 
+function chipInner(c) {
+  if (!c) return '?';
+  return c.icon ? '<img src="' + c.icon + '" alt="">' : esc(D.markOf(c));
+}
+
+/* ---------- выбор персонажа ---------- */
+
+function pickGrid(list) {
+  var out = '<div class="pickgrid">';
+  for (var i = 0; i < list.length; i++) {
+    var c = list[i], sub = D.creSub(c);
+    out += '<button class="pick" type="button" data-pickone="' + esc(c.id) + '">' +
+      '<span class="creic" style="background:var(' + (D.KIND_VAR[c.kind] || '--tok-p') + ')">' + chipInner(c) + '</span>' +
+      '<span class="pnm">' + esc(D.creName(c)) + '</span>' +
+      (sub ? '<span class="prc">' + esc(sub) + '</span>' : '') + '</button>';
+  }
+  return out + '</div>';
+}
+
+function pickerHtml() {
+  var chars = [], list = D.roster(), i;
+  for (i = 0; i < list.length; i++) if (list[i] && list[i].kind !== 'furn') chars.push(list[i]);
+
+  var rm = D.curRoom(), placed = {};
+  if (rm) for (i = 0; i < rm.objs.length; i++) placed[rm.objs[i].c] = 1;
+
+  var here = [], other = [];
+  for (i = 0; i < chars.length; i++) (placed[chars[i].id] ? here : other).push(chars[i]);
+
+  var out = '<div class="leaf"><p class="cap">' + esc(t('dn.sheet.pick', 'Choose a character')) + '</p>' +
+    '<p class="hint">' + esc(t('dn.sheet.pickhint', 'You play one of the creatures: choose it here, or make a new one from the presets.')) + '</p>' +
+    '<div class="mbtns pickbtns">' +
+      '<button class="btn gold" type="button" data-cnew="1">+ ' + esc(t('dn.sheet.frompresets', 'From presets')) + '</button>' +
+      '<button class="btn" type="button" data-newblank="1">+ ' + esc(t('dn.map.blank', 'A sheet of one\u2019s own')) + '</button>' +
+    '</div>';
+  if (here.length) out += '<p class="cap">' + esc(t('dn.sheet.inroom', 'In this room')) + '</p>' + pickGrid(here);
+  if (other.length) out += '<p class="cap">' + esc(t('dn.sheet.all', 'All creatures')) + '</p>' + pickGrid(other);
+  if (!chars.length) out += '<p class="empty">' + esc(t('dn.sheet.nobody', 'No creatures yet.')) + '</p>';
+  return out + '</div>';
+}
+
+/* ---------- кто это ---------- */
+
+function whoHtml(c) {
+  var s = c.sheet, out = '';
+  out += '<div class="leaf who"><p class="cap">' + esc(t('dn.sheet.who', 'The character')) + '</p>';
+  out += '<div class="whorow">' +
+    '<div class="meicon" style="background:var(' + (D.KIND_VAR[c.kind] || '--tok-p') + ')">' + chipInner(c) + '</div>' +
+    '<div class="whoname"><input class="inp big" data-set="name" value="' + esc(c.name) + '" placeholder="' + esc(t('dn.sheet.phname', 'a name worth remembering')) + '">' +
+      '<span class="hint">' + esc(D.creSub(c) || t(D.KIND_T[c.kind] || 'dn.map.hero', 'Creature')) + '</span></div>' +
+    '<span class="grow"></span>' +
+    '<button class="btn" type="button" data-pick="1">' + esc(t('dn.sheet.change', 'Change character')) + '</button>' +
+  '</div>';
+
+  out += '<div class="idline">' +
+    '<label class="idfield"><span class="lbl">' + esc(t('dn.sheet.race', 'Race')) +
+      ' <button class="mini" type="button" data-rollname="1" title="' + esc(t('dn.map.rollname', 'A name from the race')) + '">\u21bb</button></span>' +
+      '<input class="inp" data-set="race" value="' + esc(s.race) + '"></label>' +
+    '<label class="idfield"><span class="lbl">' + esc(t('dn.sheet.sex', 'Sex')) + '</span>' +
+      '<select class="sel" data-set="sex">' +
+        '<option value=""' + (!s.sex ? ' selected' : '') + '>\u2014</option>' +
+        '<option value="m"' + (s.sex === 'm' ? ' selected' : '') + '>' + esc(t('dn.sex.m', 'Male')) + '</option>' +
+        '<option value="f"' + (s.sex === 'f' ? ' selected' : '') + '>' + esc(t('dn.sex.f', 'Female')) + '</option>' +
+      '</select></label>' +
+    '<label class="idfield"><span class="lbl">' + esc(t('dn.sheet.class', 'Class')) + '</span>' +
+      '<input class="inp" data-set="cls" value="' + esc(s.cls) + '"></label>' +
+    '<label class="idfield"><span class="lbl">' + esc(t('dn.sheet.level', 'Level')) + '</span>' +
+      '<input class="inp" type="number" min="1" max="20" data-set="level" value="' + esc(s.level) + '"></label>' +
+    '<label class="idfield"><span class="lbl">' + esc(t('dn.sheet.bg', 'Background')) + '</span>' +
+      '<input class="inp" data-set="bg" value="' + esc(s.bg) + '"></label>' +
+    '<label class="idfield"><span class="lbl">' + esc(t('dn.sheet.align', 'Alignment')) + '</span>' +
+      '<input class="inp" data-set="align" value="' + esc(s.align) + '"></label>' +
+  '</div>';
+
+  out += '<p class="cap">' + esc(t('dn.sheet.icon', 'The sign')) + '</p><div class="icrow">' + D.iconBox(c) + '</div>';
+  return out + '</div>';
+}
+
 /* ---------- разметка ---------- */
 
 function abilityBox(a) {
   var v = st().ab[a.id], m = D.mod(v);
   return '<div class="ab">' +
-    '<a class="nm" href="' + D.articleUrl(a.rules) + '">' + D.esc(abShort(a)) + '</a>' +
-    '<input class="val" type="number" min="1" max="30" value="' + D.esc(v) + '" data-abval="' + a.id + '" aria-label="' + D.esc(abName(a)) + '">' +
+    '<a class="nm" href="' + D.articleUrl(a.rules) + '">' + esc(abShort(a)) + '</a>' +
+    '<input class="val" type="number" min="1" max="30" value="' + esc(v) + '" data-abval="' + a.id + '" aria-label="' + esc(abName(a)) + '">' +
     '<button class="mod" type="button" data-roll="' + a.id + '" title="d20">' +
       '<span data-modout="' + a.id + '">' + D.sgn(m) + '</span></button>' +
     '<label class="save"><input class="diam" type="checkbox" data-save="' + a.id + '"' +
@@ -56,91 +144,71 @@ function skillRow(sk) {
   var p = st().prof[sk.id] || 0;
   return '<div class="sk">' +
     '<input class="diam' + (p === 2 ? ' ex' : '') + '" type="checkbox"' + (p ? ' checked' : '') +
-      ' data-sk="' + sk.id + '" aria-label="' + D.esc(D.t('dn.sheet.prof', 'proficient')) + '">' +
-    '<a class="nm" href="' + D.articleUrl(sk.rules) + '">' + D.esc(D.tx(sk)) + '</a>' +
-    '<a class="ab" href="' + D.articleUrl('abilities') + '">' + D.esc(abShort(ability(sk.ab))) + '</a>' +
+      ' data-sk="' + sk.id + '" aria-label="' + esc(t('dn.sheet.prof', 'proficient')) + '">' +
+    '<a class="nm" href="' + D.articleUrl(sk.rules) + '">' + esc(D.tx(sk)) + '</a>' +
+    '<a class="ab" href="' + D.articleUrl('abilities') + '">' + esc(abShort(ability(sk.ab))) + '</a>' +
     '<button class="rollx vv" type="button" data-skl="' + sk.id + '">' + D.sgn(skillVal(sk)) + '</button>' +
   '</div>';
 }
 
 function attackRow(i, a) {
   return '<tr>' +
-    '<td><input class="inp" data-atk="' + i + '.n" value="' + D.esc(a.n) + '" placeholder="' + D.esc(D.t('dn.sheet.atk', 'Attack')) + '"></td>' +
-    '<td><input class="inp" data-atk="' + i + '.m" value="' + D.esc(a.m) + '" placeholder="+5" inputmode="numeric"></td>' +
-    '<td><input class="inp" data-atk="' + i + '.d" value="' + D.esc(a.d) + '" placeholder="1d8+3"></td>' +
+    '<td><input class="inp" data-atk="' + i + '.n" value="' + esc(a.n) + '" placeholder="' + esc(t('dn.sheet.atk', 'Attack')) + '"></td>' +
+    '<td><input class="inp" data-atk="' + i + '.m" value="' + esc(a.m) + '" placeholder="+5" inputmode="numeric"></td>' +
+    '<td><input class="inp" data-atk="' + i + '.d" value="' + esc(a.d) + '" placeholder="1d8+3"></td>' +
     '<td><button class="rollx" type="button" data-atkr="' + i + '">d20</button></td>' +
   '</tr>';
 }
 
 function logHtml() {
   var log = D.state.log;
-  if (!log.length) return '<p class="empty">' + D.esc(D.t('dn.sheet.norolls', 'No rolls yet.')) + '</p>';
+  if (!log.length) return '<p class="empty">' + esc(t('dn.sheet.norolls', 'No rolls yet.')) + '</p>';
   var out = '<ul class="log">';
   for (var i = 0; i < log.length; i++) {
     var e = log[i];
-    out += '<li><span>' + D.esc(e.n) + '</span><b>' + e.t + '</b>' +
+    out += '<li><span>' + esc(e.n) + '</span><b>' + e.t + '</b>' +
       '<span class="d">d20 ' + e.d + ' ' + D.sgn(e.m) + '</span></li>';
   }
   return out + '</ul>';
 }
 
 function html() {
-  var s = st(), last = D.last();
-  var out = '';
+  var c = me();
+  if (!c || choosing) return pickerHtml();
 
-  /* кто это */
-  out += '<div class="leaf"><p class="cap">' + D.esc(D.t('dn.sheet.who', 'The character')) + '</p>' +
-    '<div class="idline">' +
-      '<label class="idfield idfull"><span class="lbl">' + D.esc(D.t('dn.sheet.name', 'Name')) + '</span>' +
-        '<input class="inp" data-set="name" value="' + D.esc(s.name) + '" placeholder="' + D.esc(D.t('dn.sheet.phname', 'a name worth remembering')) + '"></label>' +
-      '<label class="idfield"><span class="lbl">' + D.esc(D.t('dn.sheet.race', 'Race')) + '</span>' +
-        '<input class="inp" data-set="race" value="' + D.esc(s.race) + '"></label>' +
-      '<label class="idfield"><span class="lbl">' + D.esc(D.t('dn.sheet.sex', 'Sex')) + '</span>' +
-        '<select class="sel" data-set="sex">' +
-          '<option value=""' + (!s.sex ? ' selected' : '') + '>\u2014</option>' +
-          '<option value="m"' + (s.sex === 'm' ? ' selected' : '') + '>' + D.esc(D.t('dn.sex.m', 'Male')) + '</option>' +
-          '<option value="f"' + (s.sex === 'f' ? ' selected' : '') + '>' + D.esc(D.t('dn.sex.f', 'Female')) + '</option>' +
-        '</select></label>' +
-      '<label class="idfield"><span class="lbl">' + D.esc(D.t('dn.sheet.class', 'Class')) + '</span>' +
-        '<input class="inp" data-set="cls" value="' + D.esc(s.cls) + '"></label>' +
-      '<label class="idfield"><span class="lbl">' + D.esc(D.t('dn.sheet.level', 'Level')) + '</span>' +
-        '<input class="inp" type="number" min="1" max="20" data-set="level" value="' + D.esc(s.level) + '"></label>' +
-      '<label class="idfield idwide"><span class="lbl">' + D.esc(D.t('dn.sheet.bg', 'Background')) + '</span>' +
-        '<input class="inp" data-set="bg" value="' + D.esc(s.bg) + '"></label>' +
-      '<label class="idfield"><span class="lbl">' + D.esc(D.t('dn.sheet.align', 'Alignment')) + '</span>' +
-        '<input class="inp" data-set="align" value="' + D.esc(s.align) + '"></label>' +
-    '</div></div>';
+  var s = c.sheet, last = D.last();
+  var out = whoHtml(c);
 
   /* две колонки */
   out += '<div class="sheet-grid"><div>';
 
   /* характеристики */
-  out += '<div class="leaf"><p class="cap">' + D.esc(D.t('dn.sheet.abilities', 'Abilities')) +
-    ' <a class="lnk" href="' + D.articleUrl('abilities') + '">' + D.esc(D.t('dn.sheet.rule', 'rule')) + '</a></p>' +
+  out += '<div class="leaf"><p class="cap">' + esc(t('dn.sheet.abilities', 'Abilities')) +
+    ' <a class="lnk" href="' + D.articleUrl('abilities') + '">' + esc(t('dn.sheet.rule', 'rule')) + '</a></p>' +
     '<div class="abgrid">';
   for (var i = 0; i < SRD.abilities.length; i++) out += abilityBox(SRD.abilities[i]);
-  out += '</div><p class="hint">' + D.esc(D.t('dn.sheet.abclue', 'd20 rolls the check; the diamond marks a saving throw.')) + '</p></div>';
+  out += '</div><p class="hint">' + esc(t('dn.sheet.abclue', 'd20 rolls the check; the diamond marks a saving throw.')) + '</p></div>';
 
   /* бой */
-  out += '<div class="leaf"><p class="cap">' + D.esc(D.t('dn.sheet.combat', 'Combat')) +
-    ' <a class="lnk" href="' + D.articleUrl('attack') + '">' + D.esc(D.t('dn.sheet.rule', 'rule')) + '</a></p>' +
+  out += '<div class="leaf"><p class="cap">' + esc(t('dn.sheet.combat', 'Combat')) +
+    ' <a class="lnk" href="' + D.articleUrl('attack') + '">' + esc(t('dn.sheet.rule', 'rule')) + '</a></p>' +
     '<div class="stats">' +
-      statBox('hp', D.t('dn.sheet.hp', 'Hit points'), 'hp', 'number') +
-      statBox('hpmax', D.t('dn.sheet.hpmax', 'Maximum'), 'hpmax', 'number') +
-      statBox('ac', D.t('dn.sheet.ac', 'Armor class'), 'ac', 'number') +
-      statBox('init', D.t('dn.sheet.init', 'Initiative'), 'init', 'number') +
-      statBox('speed', D.t('dn.sheet.speed', 'Speed'), 'speed', 'text') +
-      statBox('hd', D.t('dn.sheet.hd', 'Hit dice'), 'hd', 'text') +
-      '<div class="stat2"><span class="lbl">' + D.esc(D.t('dn.sheet.pb', 'Proficiency')) + '</span>' +
+      statBox('hp', t('dn.sheet.hp', 'Hit points'), 'number') +
+      statBox('hpmax', t('dn.sheet.hpmax', 'Maximum'), 'number') +
+      statBox('ac', t('dn.sheet.ac', 'Armor class'), 'number') +
+      statBox('init', t('dn.sheet.init', 'Initiative'), 'number') +
+      statBox('speed', t('dn.sheet.speed', 'Speed'), 'text') +
+      statBox('hd', t('dn.sheet.hd', 'Hit dice'), 'text') +
+      '<div class="stat2"><span class="lbl">' + esc(t('dn.sheet.pb', 'Proficiency')) + '</span>' +
         '<div id="pbout">' + D.sgn(pb()) + '</div></div>' +
-      '<div class="stat2"><span class="lbl">' + D.esc(D.t('dn.sheet.pp', 'Passive Perception')) + '</span>' +
+      '<div class="stat2"><span class="lbl">' + esc(t('dn.sheet.pp', 'Passive Perception')) + '</span>' +
         '<div id="ppout">' + (10 + skillVal(skill('percept'))) + '</div></div>' +
     '</div>' +
-    '<p class="cap" style="margin-top:14px">' + D.esc(D.t('dn.sheet.attacks', 'Attacks')) + '</p>' +
+    '<p class="cap" style="margin-top:14px">' + esc(t('dn.sheet.attacks', 'Attacks')) + '</p>' +
     '<table class="attacks"><thead><tr>' +
-      '<th>' + D.esc(D.t('dn.sheet.atk', 'Attack')) + '</th>' +
-      '<th>' + D.esc(D.t('dn.sheet.atkhit', 'To hit')) + '</th>' +
-      '<th>' + D.esc(D.t('dn.sheet.atkdmg', 'Damage')) + '</th><th></th>' +
+      '<th>' + esc(t('dn.sheet.atk', 'Attack')) + '</th>' +
+      '<th>' + esc(t('dn.sheet.atkhit', 'To hit')) + '</th>' +
+      '<th>' + esc(t('dn.sheet.atkdmg', 'Damage')) + '</th><th></th>' +
     '</tr></thead><tbody>';
   for (var j = 0; j < s.attacks.length; j++) out += attackRow(j, s.attacks[j]);
   out += '</tbody></table></div>';
@@ -148,17 +216,17 @@ function html() {
   out += '</div><div>';
 
   /* навыки */
-  out += '<div class="leaf"><p class="cap">' + D.esc(D.t('dn.sheet.skills', 'Skills')) +
-    ' <a class="lnk" href="' + D.articleUrl('skills') + '">' + D.esc(D.t('dn.sheet.rule', 'rule')) + '</a></p><div class="skills">';
+  out += '<div class="leaf"><p class="cap">' + esc(t('dn.sheet.skills', 'Skills')) +
+    ' <a class="lnk" href="' + D.articleUrl('skills') + '">' + esc(t('dn.sheet.rule', 'rule')) + '</a></p><div class="skills">';
   for (var k = 0; k < SRD.skills.length; k++) out += skillRow(SRD.skills[k]);
   out += '</div></div>';
 
   /* броски */
-  out += '<div class="leaf"><p class="cap">' + D.esc(D.t('dn.sheet.log', 'Rolls')) +
-    '<button class="btn" type="button" data-clearlog="1">' + D.esc(D.t('dn.sheet.clear', 'clear')) + '</button></p>' +
+  out += '<div class="leaf"><p class="cap">' + esc(t('dn.sheet.log', 'Rolls')) +
+    '<button class="btn" type="button" data-clearlog="1">' + esc(t('dn.sheet.clear', 'clear')) + '</button></p>' +
     '<div class="rowline" style="margin-bottom:8px">' +
       '<span class="lognum" id="lognum">' + (last ? last.t : '\u2014') + '</span>' +
-      '<span class="hint">' + D.esc(D.t('dn.sheet.last', 'last total')) + '</span>' +
+      '<span class="hint">' + esc(t('dn.sheet.last', 'last total')) + '</span>' +
       '<span class="grow"></span>' +
       '<button class="btn" type="button" data-roll="plain">d20</button>' +
     '</div>' + logHtml() + '</div>';
@@ -166,31 +234,32 @@ function html() {
   out += '</div></div>';
 
   /* заметки */
-  out += '<div class="leaf"><p class="cap">' + D.esc(D.t('dn.sheet.notesblock', 'Records')) + '</p>' +
+  out += '<div class="leaf"><p class="cap">' + esc(t('dn.sheet.notesblock', 'Records')) + '</p>' +
     '<div class="txgrid">' +
-      txBox('equip', D.t('dn.sheet.equip', 'Equipment')) +
-      txBox('feats', D.t('dn.sheet.feats', 'Features and traits')) +
-      txBox('spells', D.t('dn.sheet.spells', 'Spells')) +
-      txBox('notes', D.t('dn.sheet.notes', 'Notes')) +
+      txBox('equip', t('dn.sheet.equip', 'Equipment')) +
+      txBox('feats', t('dn.sheet.feats', 'Features and traits')) +
+      txBox('spells', t('dn.sheet.spells', 'Spells')) +
+      '<label class="txb"><span class="lbl">' + esc(t('dn.sheet.notes', 'Notes')) + '</span>' +
+        '<textarea class="inp" data-notes="1">' + esc(s.notes) + '</textarea></label>' +
     '</div></div>';
 
   /* очистка листа — в конце, чтобы случайно не нажать */
-  out += '<div class="leaf"><p class="cap">' + D.esc(D.t('dn.sheet.newchar', 'New character')) + '</p>' +
+  out += '<div class="leaf"><p class="cap">' + esc(t('dn.sheet.newchar', 'New character')) + '</p>' +
     '<button class="btn seal" type="button" data-clearsheet="1">' +
-      D.esc(D.t('dn.sheet.clearsheet', 'Clear the sheet')) + '</button>' +
-    '<p class="hint">' + D.esc(D.t('dn.sheet.clearhint', 'Erases the name, the scores, the marks and the notes. The roll log stays.')) + '</p></div>';
+      esc(t('dn.sheet.clearsheet', 'Clear the sheet')) + '</button>' +
+    '<p class="hint">' + esc(t('dn.sheet.clearhint', 'Erases the name, the scores, the marks and the notes. The roll log stays.')) + '</p></div>';
 
   return out;
 }
 
-function statBox(key, label, field, type) {
-  return '<div class="stat2"><span class="lbl">' + D.esc(label) + '</span>' +
-    '<input class="inp" type="' + type + '" data-st="' + field + '" value="' + D.esc(st().st[field]) + '"></div>';
+function statBox(key, label, type) {
+  return '<div class="stat2"><span class="lbl">' + esc(label) + '</span>' +
+    '<input class="inp" type="' + type + '" data-st="' + key + '" value="' + esc(st()[key]) + '"></div>';
 }
 
 function txBox(key, label) {
-  return '<label class="txb"><span class="lbl">' + D.esc(label) + '</span>' +
-    '<textarea class="inp" data-tx="' + key + '">' + D.esc(tb()[key]) + '</textarea></label>';
+  return '<label class="txb"><span class="lbl">' + esc(label) + '</span>' +
+    '<textarea class="inp" data-tx="' + key + '">' + esc(tb()[key]) + '</textarea></label>';
 }
 
 /* ---------- пересчёт без перерисовки ---------- */
@@ -215,6 +284,24 @@ function refresh() {
   if (ppe) ppe.textContent = 10 + skillVal(skill('percept'));
 }
 
+/* ---------- накладка с присестами ---------- */
+
+function ovl() { return document.getElementById('ovl'); }
+function card() { return document.getElementById('ovlcard'); }
+
+function openCatalog() {
+  var o = ovl(), k = card();
+  if (!o || !k) return;
+  k.innerHTML = D.catalogHtml(true);
+  o.hidden = false;
+}
+
+function closeOvl() {
+  var o = ovl(), k = card();
+  if (o) o.hidden = true;
+  if (k) k.innerHTML = '';
+}
+
 /* ---------- события ---------- */
 
 /* ищет атрибут на элементе и выше (кнопки-значки содержат вложенные span) */
@@ -236,65 +323,76 @@ function bind() {
   if (!el || bound) return;
   bound = true;
 
-  el.addEventListener('input', function (ev) {
-    var t = ev.target, s = st();
-    var key = t.getAttribute && t.getAttribute('data-set');
-    if (key) {
-      s[key] = key === 'level' ? (Math.max(1, Math.min(20, +t.value || 1))) : t.value;
-      refresh();
-      D.save();
-      return;
-    }
-    var a = t.getAttribute && t.getAttribute('data-abval');
-    if (a) { s.ab[a] = +t.value || 1; refresh(); D.save(); return; }
-    var f = t.getAttribute && t.getAttribute('data-st');
-    if (f) { s.st[f] = t.value; D.save(); return; }
-    var at = t.getAttribute && t.getAttribute('data-atk');
-    if (at) {
-      var parts = at.split('.'), row = s.attacks[+parts[0]];
-      if (row) row[parts[1]] = t.value;
-      D.save();
-      return;
-    }
-    var tx = t.getAttribute && t.getAttribute('data-tx');
-    if (tx) { tb()[tx] = t.value; D.save(); }
-  });
-
-  el.addEventListener('change', function (ev) {
-    var t = ev.target, s = st();
-    var sk = t.getAttribute && t.getAttribute('data-sk');
-    if (sk) {
-      if (!t.checked) delete s.prof[sk];
-      else s.prof[sk] = s.prof[sk] === 2 ? 2 : 1;
-      D.save(); refresh(); return;
-    }
-    var sv = t.getAttribute && t.getAttribute('data-save');
-    if (sv) { s.saveProf[sv] = !!t.checked; if (!t.checked) delete s.saveProf[sv]; D.save(); refresh(); }
-  });
-
-  /* компетентность: второй щелчок по ромбу делает владение двойным */
-  el.addEventListener('dblclick', function (ev) {
-    var t = ev.target;
-    var sk = t.getAttribute && t.getAttribute('data-sk');
-    if (!sk) return;
-    ev.preventDefault();
-    var s = st();
-    s.prof[sk] = s.prof[sk] === 2 ? 1 : 2;
-    D.save();
-    render();
-  });
+  /* ---- накладка: создать персонажа ---- */
+  var o = ovl();
+  if (o) {
+    o.addEventListener('click', function (ev) {
+      var target = ev.target;
+      if (target === o) { closeOvl(); return; }
+      if (attr(target, 'data-close') !== null) { closeOvl(); return; }
+      var nw = attr(target, 'data-new');
+      if (nw) {
+        var cut = nw.indexOf('|');
+        var c = D.createFrom(nw.slice(0, cut), nw.slice(cut + 1));
+        D.setMe(c.id);
+        choosing = false;
+        closeOvl();
+        D.save();
+        render();
+        return;
+      }
+      if (attr(target, 'data-newblank') !== null) {
+        var nb = D.createBlank();
+        D.setMe(nb.id);
+        choosing = false;
+        closeOvl();
+        D.save();
+        render();
+      }
+    });
+  }
 
   el.addEventListener('click', function (ev) {
-    var t = ev.target;
-    var r = attr(t, 'data-roll') || attr(t, 'data-skl');
-    var ar = attr(t, 'data-atkr');
-    var cl = attr(t, 'data-clearlog');
-    var label = '';
+    var target = ev.target, c = me();
 
-    if (r === 'plain') {
-      D.roll('d20', 0);
+    /* выбор персонажа */
+    var one = attr(target, 'data-pickone');
+    if (one !== null) {
+      D.setMe(one);
+      choosing = false;
+      D.save();
+      render();
       return;
     }
+    if (attr(target, 'data-pick') !== null) { choosing = true; render(); return; }
+    if (attr(target, 'data-cnew') !== null) { openCatalog(); return; }
+    if (attr(target, 'data-newblank') !== null) {
+      var nb = D.createBlank();
+      D.setMe(nb.id);
+      choosing = false;
+      D.save();
+      render();
+      return;
+    }
+
+    if (!c) return;
+
+    /* значок */
+    var sym = attr(target, 'data-sym');
+    if (sym !== null) { c.mark = sym; c.icon = null; D.save(); D.head(); render(); return; }
+    if (attr(target, 'data-iconclear') !== null) { c.icon = null; D.save(); D.head(); render(); return; }
+    if (attr(target, 'data-rollname') !== null) {
+      D.newName(c);
+      D.save(); D.head(); render();
+      return;
+    }
+
+    var r = attr(target, 'data-roll') || attr(target, 'data-skl');
+    var ar = attr(target, 'data-atkr');
+    var cl = attr(target, 'data-clearlog');
+    var label = '';
+
+    if (r === 'plain') { D.roll('d20', 0); return; }
     if (r) {
       var a = ability(r);
       if (SRD.abilities.some(function (x) { return x.id === r; })) {
@@ -310,20 +408,91 @@ function bind() {
       return;
     }
     if (ar !== null) {
-      var row = st().attacks[+ar] || { n: '', m: '' };
+      var row = c.sheet.attacks[+ar] || { n: '', m: '' };
       var m = parseInt(String(row.m).replace(/[^0-9+-]/g, ''), 10);
       if (isNaN(m)) m = 0;
-      D.roll(row.n || D.t('dn.sheet.atk', 'Attack'), m);
+      D.roll(row.n || t('dn.sheet.atk', 'Attack'), m);
       return;
     }
-    if (attr(t, 'data-clearsheet') !== null) {
-      if (!window.confirm(D.t('dn.sheet.confirm', 'Erase everything written in the sheet?'))) return;
-      D.state.sheet = D.defaults().sheet;
+    if (attr(target, 'data-clearsheet') !== null) {
+      if (!window.confirm(t('dn.sheet.confirm', 'Erase everything written in the sheet?'))) return;
+      c.sheet = D.blankSheet();
       D.save();
       render();
       return;
     }
     if (cl) { D.state.log = []; D.save(); render(); }
+  });
+
+  el.addEventListener('input', function (ev) {
+    var target = ev.target, s = st(), c = me();
+    if (!c) return;
+    var key = target.getAttribute && target.getAttribute('data-set');
+    if (key) {
+      if (key === 'name') {
+        c.name = target.value;
+        D.save();
+        D.head();
+        return;
+      }
+      s[key] = key === 'level' ? (Math.max(1, Math.min(20, +target.value || 1))) : target.value;
+      if (key === 'race') {
+        var it = D.raceItem(target.value);
+        s.raceEn = it ? (it.tEn || '') : '';
+      }
+      refresh();
+      D.save();
+      return;
+    }
+    var a = target.getAttribute && target.getAttribute('data-abval');
+    if (a) { s.ab[a] = +target.value || 1; refresh(); D.save(); return; }
+    var f = target.getAttribute && target.getAttribute('data-st');
+    if (f) { s[f] = target.value; D.save(); return; }
+    if (target.getAttribute && target.getAttribute('data-notes') !== null) { s.notes = target.value; D.save(); return; }
+    var at = target.getAttribute && target.getAttribute('data-atk');
+    if (at) {
+      var parts = at.split('.'), row = s.attacks[+parts[0]];
+      if (row) row[parts[1]] = target.value;
+      D.save();
+      return;
+    }
+    var tx = target.getAttribute && target.getAttribute('data-tx');
+    if (tx) { tb()[tx] = target.value; D.save(); }
+  });
+
+  el.addEventListener('change', function (ev) {
+    var target = ev.target, s = st(), c = me();
+    if (target.getAttribute && target.getAttribute('data-icon') !== null) {
+      if (c && target.files && target.files[0]) {
+        D.setIcon(target.files[0], function (url) {
+          c.icon = url;
+          D.save(); D.head(); render();
+        });
+      }
+      target.value = '';
+      return;
+    }
+    if (!c) return;
+    var sk = target.getAttribute && target.getAttribute('data-sk');
+    if (sk) {
+      if (!target.checked) delete s.prof[sk];
+      else s.prof[sk] = s.prof[sk] === 2 ? 2 : 1;
+      D.save(); refresh(); return;
+    }
+    var sv = target.getAttribute && target.getAttribute('data-save');
+    if (sv) { s.saveProf[sv] = !!target.checked; if (!target.checked) delete s.saveProf[sv]; D.save(); refresh(); }
+  });
+
+  /* компетентность: второй щелчок по ромбу делает владение двойным */
+  el.addEventListener('dblclick', function (ev) {
+    var target = ev.target;
+    var sk = target.getAttribute && target.getAttribute('data-sk');
+    if (!sk) return;
+    ev.preventDefault();
+    var s = st();
+    s.prof[sk] = s.prof[sk] === 2 ? 1 : 2;
+    D.save();
+    render();
   });
 }
 

@@ -37,7 +37,7 @@ var CAT = window.CAT || { races: [], monsters: [], furniture: [] };
 var MIN = 4, MAX = 120;
 var STEP = 0.25;
 var SIZES = [0.25, 1, 2, 3];
-var V = 3;
+var V = 4;
 
 var BASE = 40;                 /* пикселей на клетку при масштабе 100% */
 var ZMIN = 0.3, ZMAX = 3;      /* пределы масштаба */
@@ -55,8 +55,7 @@ var ptrs = {};                 /* пальцы и указатели на пол
 var ghost = null, press = null;
 var imgs = {};
 
-var KIND_VAR = { pc: '--tok-p', npc: '--tok-n', mon: '--tok-m', furn: '--tok-o' };
-var KIND_T = { pc: 'dn.kind.pc', npc: 'dn.kind.npc', mon: 'dn.kind.mon', furn: 'dn.kind.furn' };
+var KIND_VAR = D.KIND_VAR, KIND_T = D.KIND_T;
 
 var TOOLS = [
   { id: 'select', k: 'dn.map.tool.select' },
@@ -77,26 +76,12 @@ function rooms() { if (!Array.isArray(st().rooms)) st().rooms = []; return st().
 function cur() { return rooms()[st().sel] || null; }
 function roster() { if (!Array.isArray(st().roster)) st().roster = []; return st().roster; }
 
-function uid(p) {
-  return (p || 'x') + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36);
-}
-
-function clamp(v, a, b) { v = +v || 0; return v < a ? a : (v > b ? b : v); }
-function sizeCell(v) {
-  v = +v || 1;
-  for (var i = 0; i < SIZES.length; i++) if (Math.abs(SIZES[i] - v) < 0.01) return SIZES[i];
-  if (v < 0.5) return 0.25;
-  if (v < 1.5) return 1;
-  if (v < 2.5) return 2;
-  return 3;
-}
-
-function newRoom(name, type) {
-  return {
-    id: uid('r'), name: name || t('dn.map.newroom', 'New room'), type: type || 'cave',
-    cols: 20, rows: 14, cells: {}, edges: [], objs: [], sel: -1
-  };
-}
+/* существа, комнаты и листы живут в ядре (app.js) — здесь только их имена */
+var uid = D.uid, clamp = D.clamp, sizeCell = D.sizeCell, newRoom = D.newRoom;
+var creById = D.creById, ensure = D.ensure, blankSheet = D.blankSheet;
+var creatureFrom = D.creatureFrom, cloneCreature = D.cloneCreature, delCreature = D.delCreature;
+var catItem = D.catItem, groups = D.groups, oldSheet = D.oldSheet, BACK = D.BACK;
+var raceItem = D.raceItem, pickName = D.pickName, nameFor = D.nameFor, markOf = D.markOf;
 
 /* размер поля: клетки заводятся сами, когда их рисуют или ставят на них существо */
 function growTo(i, j) {
@@ -106,252 +91,22 @@ function growTo(i, j) {
   if (j + 1 > rm.rows) rm.rows = Math.min(MAX, j + 1);
 }
 
-function creById(id) {
-  var list = roster();
-  for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
-  return null;
-}
-
 function selCre() { return creById(roster()[st().csel] && roster()[st().csel].id) || null; }
-
-function ensure() {
-  var fresh = false;
-  if (!rooms().length) { rooms().push(newRoom()); st().sel = 0; fresh = true; }
-  if (!(st().sel >= 0 && st().sel < rooms().length)) st().sel = 0;
-  var rm = cur();
-  if (!rm.cells || typeof rm.cells !== 'object') rm.cells = {};
-  if (!Array.isArray(rm.edges)) rm.edges = [];
-  if (!Array.isArray(rm.objs)) rm.objs = [];
-  if (typeof rm.cols !== 'number') rm.cols = 20;
-  if (typeof rm.rows !== 'number') rm.rows = 14;
-  if (!Array.isArray(st().roster)) st().roster = [];
-  if (typeof st().csel !== 'number') st().csel = -1;
-  if (typeof st().edit !== 'boolean') st().edit = false;
-  if (!st().tool) st().tool = 'select';
-  if (fresh || needsMigrate()) migrate(rm);
-  st().v = V;
-  return rm;
-}
-
-/* старые данные: фишки простой карты и объекты с листами прямо в комнате */
-function needsMigrate() {
-  if (Array.isArray(st().tokens) && st().tokens.length) return true;
-  for (var r = 0; r < rooms().length; r++) {
-    var list = rooms()[r].objs || [];
-    for (var i = 0; i < list.length; i++) {
-      var o = list[i];
-      if (!o) continue;
-      if (!o.c || o.sheet) return true;
-    }
-  }
-  return false;
-}
-
-/* ---------- перенос старых данных (v1: фишки прямо в комнате) ---------- */
-
-var BACK = { pl: 'pc', np: 'npc', mo: 'mon', ob: 'furn', pc: 'pc', npc: 'npc', mon: 'mon', furn: 'furn' };
-
-function paintOld(k, id) {
-  var g = { pl: 'players', np: 'npcs', mo: 'monsters', ob: 'objects', pc: 'players', npc: 'npcs', mon: 'monsters', furn: 'objects' }[k];
-  var list = (SRD.tokens && SRD.tokens[g]) || [];
-  for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
-  return null;
-}
-
-function oldSheet(s) {
-  var out = blankSheet(), i;
-  if (!s || typeof s !== 'object') return out;
-  if (Array.isArray(s.props)) for (i = 0; i < s.props.length; i++) out.props.push({ k: String(s.props[i].k || ''), v: String(s.props[i].v || '') });
-  if (Array.isArray(s.abil)) for (i = 0; i < s.abil.length; i++) out.abil.push({ t: String(s.abil[i].t || ''), d: String(s.abil[i].d || '') });
-  if (Array.isArray(s.items)) for (i = 0; i < s.items.length; i++) out.items.push({ t: String(s.items[i].t || ''), q: String(s.items[i].q || '') });
-  return out;
-}
-
-function migrate(rm) {
-  var back = BACK, i, j;
-
-  /* совсем старые фишки простой карты */
-  var old = st().tokens;
-  if (Array.isArray(old) && old.length) {
-    for (i = 0; i < old.length; i++) {
-      var tk = old[i], k = back[tk.k] || 'pc';
-      var it = paintOld(tk.k, tk.p) || {};
-      var c = creatureFrom(k, it, true);
-      if (!c.name) c.name = D.tx(it) || it.t || '';
-      roster().push(c);
-      rm.objs.push({ id: uid('o'), c: c.id, x: clamp(Math.round(+tk.x || 0), 0, rm.cols - 1), y: clamp(Math.round(+tk.y || 0), 0, rm.rows - 1) });
-    }
-    st().tokens = [];
-  }
-
-  /* v1.1: объекты с листами лежали прямо в комнате */
-  for (var r = 0; r < rooms().length; r++) {
-    var room = rooms()[r], list = room.objs || [];
-    for (i = 0; i < list.length; i++) {
-      var o = list[i];
-      if (!o || o.c) continue;
-      var kind = back[o.k] || 'pc';
-      var cr = {
-        id: uid('c'), kind: kind, cat: String(o.cat || ''),
-        name: String(o.name || ''), mark: String(o.mark || '?'),
-        icon: typeof o.icon === 'string' && /^data:image\//.test(o.icon) ? o.icon : null,
-        loc: String(o.loc || ''), ref: String(o.ref || ''),
-        w: sizeCell(o.w), h: sizeCell(o.h),
-        sheet: oldSheet(o.sheet)
-      };
-      roster().push(cr);
-      var sx = Math.round((+o.x || 0) - cr.w / 2), sy = Math.round((+o.y || 0) - cr.h / 2);
-      room.objs[i] = {
-        id: uid('o'), c: cr.id,
-        x: clamp(sx, 0, Math.max(0, room.cols - 1)),
-        y: clamp(sy, 0, Math.max(0, room.rows - 1))
-      };
-    }
-  }
-  st().sel = clamp(st().sel, 0, rooms().length - 1);
-}
-
-/* ---------- каталоги ---------- */
-
-function catItem(k, id) {
-  var src;
-  if (k === 'furn') src = CAT.furniture;
-  else if (k === 'mon') src = CAT.monsters;
-  else if (k === 'npc') src = (SRD.tokens && SRD.tokens.npcs) || [];
-  else src = CAT.races.concat((SRD.tokens && SRD.tokens.players) || []);
-  for (var i = 0; i < src.length; i++) if (src[i].id === id) return src[i];
-  return null;
-}
-
-function groups() {
-  return [
-    { k: 'pc', t: 'dn.map.races', list: CAT.races },
-    { k: 'mon', t: 'dn.map.monsters', list: CAT.monsters },
-    { k: 'npc', t: 'dn.map.npcs', list: (SRD.tokens && SRD.tokens.npcs) || [] },
-    { k: 'furn', t: 'dn.map.furn', list: CAT.furniture }
-  ];
-}
 
 function hasArticle(id) {
   for (var i = 0; i < SRD.articles.length; i++) if (SRD.articles[i].id === id) return true;
   return false;
 }
 
-/* ---------- существа ---------- */
+/* ---------- существа: листы, имена и создание — в ядре ---------- */
 
-function blankSheet() {
-  return {
-    race: '', cls: '', level: 1, sex: '',
-    ab: { str: 10, dex: 10, con: 10, int: 10, wis: 10, cha: 10 },
-    ac: '', hp: '', hpmax: '', speed: '', init: '',
-    props: [], abil: [], items: [], notes: ''
-  };
-}
-
-/* ---------- имена из базы рас (data/names.js) ---------- */
-
-function raceItem(race) {
-  var list = CAT.races || [];
-  for (var i = 0; i < list.length; i++) {
-    if (list[i].t === race || list[i].tEn === race || list[i].id === race) return list[i];
-  }
-  return null;
-}
-
-/* имя из базы: раса — по-английски, пол — 'm' или 'f' (пусто — любой) */
-function pickName(raceEn, sex) {
-  var base = (window.NAMES || {})[raceEn];
-  if (!base) return '';
-  var sx = sex === 'f' ? 'f' : (sex === 'm' ? 'm' : (Math.random() < 0.5 ? 'm' : 'f'));
-  var list = base[sx] || base.m || [], i;
-  if (!list.length) return '';
-  i = Math.floor(Math.random() * list.length);
-  var pair = String(list[i]).split('|');
-  return D.ru() ? (pair[0] || pair[1] || '') : (pair[1] || pair[0] || '');
-}
-
-function nameFor(it, sex) {
-  var en = it.tEn || '';
-  var nm = pickName(en, sex);
-  return nm || pickName('Human', sex) || D.tx(it) || it.t || '';
-}
-
-/* новое имя по расе и полу существа (кнопка рядом с именем) */
+/* новое имя по расе и полу существа (кнопка ↻ рядом с именем) */
 function rollName(c) {
-  var it = raceItem(c.sheet.race) || {};
-  var sex = c.sheet.sex === 'm' || c.sheet.sex === 'f' ? c.sheet.sex : (Math.random() < 0.5 ? 'm' : 'f');
-  c.sheet.sex = sex;
-  c.name = nameFor(it, sex) || c.name;
+  D.newName(c);
   save();
   openSheet(c.id);
   renderRoster();
   draw();
-}
-
-function creatureFrom(kind, it, blank) {
-  it = it || {};
-  var c = {
-    id: uid('c'), kind: kind, cat: it.id || '',
-    name: D.tx(it) || it.t || '', mark: it.mark || '?', icon: null,
-    loc: '', ref: it.ref || '', w: 1, h: 1,
-    sheet: blankSheet()
-  };
-  if (it.w) { c.w = sizeCell(it.w); c.h = sizeCell(it.h || it.w); }
-  else if (it.size) { c.w = c.h = sizeCell(it.size); }
-
-  if (it.race) {
-    c.sheet.race = it.t || '';
-    /* раса даёт имя из своей базы и случайный пол, знак — первая буква имени */
-    var sx = Math.random() < 0.5 ? 'm' : 'f';
-    c.sheet.sex = sx;
-    c.mark = '?';
-    c.name = nameFor(it, sx);
-  }
-  if (it.speed) c.sheet.speed = String(it.speed);
-  if (it.ac !== undefined && it.ac !== null) c.sheet.ac = String(it.ac);
-  if (it.hp !== undefined && it.hp !== null) { c.sheet.hp = String(it.hp); c.sheet.hpmax = String(it.hp); }
-
-  var i, pr = it.props || [];
-  for (i = 0; i < pr.length; i++) c.sheet.props.push({ k: String(pr[i].k), v: String(pr[i].v) });
-  var ab = it.abil || [];
-  for (i = 0; i < ab.length; i++) c.sheet.abil.push({ t: ab[i].t, d: ab[i].d });
-
-  if (blank && !c.name) c.name = t('dn.map.hero', 'Player') + ' ' + (roster().length + 1);
-  return c;
-}
-
-function cloneCreature(c) {
-  var copy = JSON.parse(JSON.stringify(c));
-  copy.id = uid('c');
-  copy.name = c.name ? c.name + ' 2' : t('dn.map.hero', 'Player');
-  /* номер копии: Иван 2, Иван 3 … */
-  if (c.name) {
-    var n = 2, base = c.name;
-    var m = /^(.*) (\d+)$/.exec(base);
-    if (m) { base = m[1]; n = +m[2] + 1; }
-    var used = {};
-    for (var i = 0; i < roster().length; i++) used[roster()[i].name] = 1;
-    while (used[base + ' ' + n]) n++;
-    copy.name = base + ' ' + n;
-  }
-  return copy;
-}
-
-function delCreature(c) {
-  var list = roster();
-  for (var i = 0; i < list.length; i++) {
-    if (list[i].id !== c.id) continue;
-    list.splice(i, 1);
-    break;
-  }
-  for (var r = 0; r < rooms().length; r++) {
-    var objs = rooms()[r].objs, j = 0;
-    while (j < objs.length) {
-      if (objs[j].c === c.id) objs.splice(j, 1); else j++;
-    }
-  }
-  st().csel = clamp(st().csel, -1, list.length - 1);
-  if (!list.length) st().csel = -1;
 }
 
 /* ---------- случайные числа с зерном ---------- */
@@ -617,15 +372,6 @@ function drawGrid(rm) {
     cx.moveTo(cam.x, Math.round(y * cell) + 0.5); cx.lineTo(cam.x + VW, Math.round(y * cell) + 0.5);
   }
   cx.stroke();
-
-  /* край комнаты: за ним поле тянется пустым, но клеток уже нет */
-  cx.save();
-  cx.setLineDash([Math.max(6, cell * 0.5), Math.max(4, cell * 0.35)]);
-  cx.strokeStyle = D.cssv('--gold');
-  cx.globalAlpha = 0.45;
-  cx.lineWidth = 1.5;
-  cx.strokeRect(0.5, 0.5, rm.cols * cell - 1, rm.rows * cell - 1);
-  cx.restore();
 }
 
 function drawTerrain(rm) {
@@ -719,14 +465,6 @@ var QUAD = [[0.3, 0.3], [0.7, 0.3], [0.3, 0.7], [0.7, 0.7]];
 
 function isSmall(c) { return c && c.w <= 0.25 && c.h <= 0.25; }
 
-/* знак на фишке: своя буква, иначе первая буква имени */
-function markOf(c) {
-  if (!c) return '?';
-  if (c.mark && c.mark !== '?') return c.mark;
-  var n = String(c.name || '').replace(/^\s+/, '');
-  return n ? n.charAt(0).toUpperCase() : '?';
-}
-
 function smallIndex(t) {
   var rm = cur(), n = 0;
   for (var i = 0; i < rm.objs.length; i++) {
@@ -740,8 +478,8 @@ function smallIndex(t) {
 
 function tokenGeom(t) {
   var c = creById(t.c);
-  var sw = c ? c.w : 1, sh = c ? c.h : 1;
-  var box = { x: t.x * cell, y: t.y * cell, w: sw * cell, h: sh * cell };
+  var d = D.effDims(c);                 /* повёрнутая мебель занимает другие клетки */
+  var box = { x: t.x * cell, y: t.y * cell, w: d.w * cell, h: d.h * cell };
   if (isSmall(c)) {
     var q = QUAD[smallIndex(t) % 4];
     return { c: c, box: box, x: (t.x + q[0]) * cell, y: (t.y + q[1]) * cell, r: cell * 0.16, small: true };
@@ -764,42 +502,80 @@ function drawToken(t, sel) {
   if (!c) return;
   var fill = D.cssv(KIND_VAR[c.kind] || '--tok-o');
   var ink = D.cssv('--ink'), paper = D.cssv('--panel');
-  var rr = Math.min(cell * 0.18, Math.min(g.box.w, g.box.h) * 0.3);
+
+  /* четверть клетки — маленькая круглая фишка в углу клетки */
+  if (g.small) {
+    cx.save();
+    cx.shadowColor = 'rgba(0,0,0,.45)';
+    cx.shadowBlur = Math.max(3, cell * 0.14);
+    cx.shadowOffsetY = Math.max(1, cell * 0.06);
+    cx.fillStyle = fill;
+    cx.beginPath(); cx.arc(g.x, g.y, g.r, 0, 6.2832); cx.fill();
+    cx.restore();
+    if (c.icon) {
+      var ims = imgFor(c.icon);
+      if (ims.complete && ims.naturalWidth) {
+        cx.save();
+        cx.beginPath(); cx.arc(g.x, g.y, g.r, 0, 6.2832); cx.clip();
+        cx.drawImage(ims, g.x - g.r, g.y - g.r, g.r * 2, g.r * 2);
+        cx.restore();
+      }
+    } else {
+      cx.fillStyle = paper;
+      cx.font = '600 ' + Math.round(Math.max(8, g.r * 1.4)) + 'px Georgia, "Times New Roman", serif';
+      cx.textAlign = 'center'; cx.textBaseline = 'middle';
+      cx.fillText(markOf(c), g.x, g.y + 1);
+    }
+    return;
+  }
+
+  var isF = c.kind === 'furn';
+  var cw = c.w * cell, ch = c.h * cell;      /* размер до поворота */
+  var rot = (((+c.rot || 0) % 360) + 360) % 360;
+  var rr = Math.min(cell * 0.18, Math.min(cw, ch) * 0.3);
+  var r = Math.min(cw, ch) / 2 * 0.94;
+  var hw = cw / 2, hh = ch / 2;
+
+  cx.save();
+  cx.translate(g.box.x + g.box.w / 2, g.box.y + g.box.h / 2);
+  if (rot) cx.rotate(rot * Math.PI / 180);
 
   cx.save();
   cx.shadowColor = 'rgba(0,0,0,.45)';
   cx.shadowBlur = Math.max(3, cell * 0.14);
   cx.shadowOffsetY = Math.max(1, cell * 0.06);
   cx.fillStyle = fill;
-  if (c.kind === 'furn') { roundRect(cx, g.box.x + 2, g.box.y + 2, g.box.w - 4, g.box.h - 4, rr); cx.fill(); }
-  else { cx.beginPath(); cx.arc(g.x, g.y, g.r, 0, 6.2832); cx.fill(); }
+  if (isF) { roundRect(cx, -hw + 2, -hh + 2, cw - 4, ch - 4, rr); cx.fill(); }
+  else { cx.beginPath(); cx.arc(0, 0, r, 0, 6.2832); cx.fill(); }
   cx.restore();
 
   if (c.icon) {
     cx.save();
-    if (c.kind === 'furn') roundRect(cx, g.box.x + 2, g.box.y + 2, g.box.w - 4, g.box.h - 4, rr);
-    else { cx.beginPath(); cx.arc(g.x, g.y, g.r, 0, 6.2832); }
+    if (isF) roundRect(cx, -hw + 2, -hh + 2, cw - 4, ch - 4, rr);
+    else { cx.beginPath(); cx.arc(0, 0, r, 0, 6.2832); }
     cx.clip();
     var im = imgFor(c.icon);
     if (im.complete && im.naturalWidth) {
-      if (c.kind === 'furn') cx.drawImage(im, g.box.x + 2, g.box.y + 2, g.box.w - 4, g.box.h - 4);
-      else cx.drawImage(im, g.x - g.r, g.y - g.r, g.r * 2, g.r * 2);
+      if (isF) cx.drawImage(im, -hw + 2, -hh + 2, cw - 4, ch - 4);
+      else cx.drawImage(im, -r, -r, r * 2, r * 2);
     }
     cx.restore();
   } else {
     cx.fillStyle = paper;
-    cx.font = '600 ' + Math.round(Math.max(9, Math.min(g.box.w, g.box.h) * 0.5)) + 'px Georgia, "Times New Roman", serif';
+    cx.font = '600 ' + Math.round(Math.max(9, Math.min(cw, ch) * 0.5)) + 'px Georgia, "Times New Roman", serif';
     cx.textAlign = 'center';
     cx.textBaseline = 'middle';
-    cx.fillText(markOf(c), g.x, g.y + Math.max(0, Math.min(g.box.w, g.box.h) * 0.02));
+    cx.fillText(markOf(c), 0, Math.max(0, Math.min(cw, ch) * 0.02));
   }
 
   cx.lineWidth = Math.max(1, cell * 0.045);
   cx.strokeStyle = ink;
   cx.globalAlpha = 0.55;
-  if (c.kind === 'furn') { roundRect(cx, g.box.x + 2, g.box.y + 2, g.box.w - 4, g.box.h - 4, rr); cx.stroke(); }
-  else { cx.beginPath(); cx.arc(g.x, g.y, g.r, 0, 6.2832); cx.stroke(); }
+  if (isF) { roundRect(cx, -hw + 2, -hh + 2, cw - 4, ch - 4, rr); cx.stroke(); }
+  else { cx.beginPath(); cx.arc(0, 0, r, 0, 6.2832); cx.stroke(); }
   cx.globalAlpha = 1;
+
+  cx.restore();
 
   if (sel) {
     var b = g.box;
@@ -848,15 +624,19 @@ function syncZoom() {
   if (lab) lab.textContent = Math.round(cam.z * 100) + '%';
 }
 
-/* комната целиком в окно */
+/* комната целиком в окно: по её содержимому, но не ближе 10×7 клеток */
 function fitView(redraw) {
   var rm = cur();
   if (!rm) return;
   if (!VW || !VH) { VW = 320; VH = 240; }
-  var z = Math.min(VW / (rm.cols * BASE), VH / (rm.rows * BASE)) * 0.96;
+  var b = D.bounds(rm) || { i0: 0, j0: 0, i1: rm.cols - 1, j1: rm.rows - 1 };
+  var bw = Math.max(1, b.i1 - b.i0 + 1), bh = Math.max(1, b.j1 - b.j0 + 1);
+  var cw = Math.max(bw + 2, 10), ch = Math.max(bh + 2, 7);
+  var i0 = b.i0 - Math.floor((cw - bw) / 2), j0 = b.j0 - Math.floor((ch - bh) / 2);
+  var z = Math.min(VW / (cw * BASE), VH / (ch * BASE)) * 0.92;
   setZoom(z);
-  cam.x = (rm.cols * cell - VW) / 2;
-  cam.y = (rm.rows * cell - VH) / 2;
+  cam.x = (i0 + cw / 2) * cell - VW / 2;
+  cam.y = (j0 + ch / 2) * cell - VH / 2;
   camRoom = rm.id;
   if (redraw !== false) { draw(); syncZoom(); }
 }
@@ -963,24 +743,19 @@ function roomMenuHtml() {
   var out = '<p class="cap">' + esc(t('dn.map.room', 'Room')) + '</p>';
   out += '<label class="mfield"><span class="lbl">' + esc(t('dn.map.rname', 'Name')) + '</span>' +
     '<input class="inp" data-rm="name" value="' + esc(rm.name) + '"></label>';
-  out += '<div class="mrow">';
-  out += '<label class="mfield grow"><span class="lbl">' + esc(t('dn.map.rtype', 'Place')) + '</span>' +
+  out += '<label class="mfield"><span class="lbl">' + esc(t('dn.map.rtype', 'Place')) + '</span>' +
     '<select class="sel" data-rm="type">' + themeOptions(rm.type) + '</select></label>';
-  out += '<label class="mfield sm"><span class="lbl">' + esc(t('dn.map.cols', 'Cols')) + '</span>' +
-    '<input class="inp" type="number" min="' + MIN + '" max="' + MAX + '" data-rm="cols" value="' + rm.cols + '"></label>';
-  out += '<label class="mfield sm"><span class="lbl">' + esc(t('dn.map.rows', 'Rows')) + '</span>' +
-    '<input class="inp" type="number" min="' + MIN + '" max="' + MAX + '" data-rm="rows" value="' + rm.rows + '"></label>';
-  out += '</div>';
-  out += '<div class="mbtns"><button class="btn" type="button" data-fit="1">' + esc(t('dn.map.fit', 'Fit')) + '</button>' +
-    '<label class="chk"><input type="checkbox" id="gridOn"' + (st().grid !== false ? ' checked' : '') + '>' +
-    '<span>' + esc(t('dn.map.grid', 'Grid')) + '</span></label></div>';
+  out += '<div class="mbtns"><label class="chk"><input type="checkbox" id="gridOn"' + (st().grid !== false ? ' checked' : '') + '>' +
+    '<span>' + esc(t('dn.map.grid', 'Grid')) + '</span></label>' +
+    '<span class="grow"></span>' +
+    '<button class="btn" type="button" data-fit="1">' + esc(t('dn.map.zoomfit', 'Fit the room')) + '</button></div>';
 
   out += '<p class="cap">' + esc(t('dn.map.rooms', 'Rooms')) + '</p><div class="mrooms">';
   var list = rooms();
   for (i = 0; i < list.length; i++) {
     out += '<button class="rrow' + (i === st().sel ? ' on' : '') + '" type="button" data-room="' + i + '">' +
       '<span class="rnm">' + esc(list[i].name || t('dn.map.newroom', 'New room')) + '</span>' +
-      '<span class="xy">' + list[i].cols + '×' + list[i].rows + '</span></button>';
+      '<span class="xy">' + (list[i].objs || []).length + ' \u00b7 ' + list[i].cols + '\u00d7' + list[i].rows + '</span></button>';
   }
   out += '</div>';
   out += '<div class="mbtns"><button class="btn" type="button" data-newroom="1">+ ' + esc(t('dn.map.newroombtn', 'Room')) + '</button>' +
@@ -1006,6 +781,7 @@ function menuOpen(force) {
   menu.hidden = !show;
   var btn = document.getElementById('roomBtn');
   if (btn) btn.setAttribute('aria-expanded', show ? 'true' : 'false');
+  if (show) D.menuAt(menu, btn);   /* меню всегда целиком в окне, и на телефоне */
 }
 
 /* ---------- инструменты ---------- */
@@ -1040,11 +816,12 @@ function toolsHtml() {
 function rosterHtml() {
   var list = roster(), out = '';
   for (var i = 0; i < list.length; i++) {
-    var c = list[i];
-    out += '<button class="cre' + (c.kind ? ' k-' + c.kind : '') + (i === st().csel ? ' on' : '') + '" type="button" data-cre="' + i + '" title="' + esc(c.name || '?') + '">' +
+    var c = list[i], sub = D.creSub(c);
+    out += '<button class="cre' + (c.kind ? ' k-' + c.kind : '') + (i === st().csel ? ' on' : '') + '" type="button" data-cre="' + i + '" title="' + esc(D.creName(c) + (sub ? ' · ' + sub : '')) + '">' +
       '<span class="creic" style="background:var(' + (KIND_VAR[c.kind] || '--tok-o') + ')">' +
         (c.icon ? '<img src="' + c.icon + '" alt="">' : esc(markOf(c))) + '</span>' +
-      '<span class="crenm">' + esc(c.name || t('dn.map.hero', 'Player')) + '</span></button>';
+      '<span class="crenm">' + esc(D.creName(c)) + '</span>' +
+      (sub ? '<span class="crerace">' + esc(sub) + '</span>' : '') + '</button>';
   }
   if (!list.length) out = '<p class="empty">' + esc(t('dn.map.nocreatures', 'Nothing created yet — press +.')) + '</p>';
   return out;
@@ -1055,6 +832,7 @@ function creactHtml() {
   if (c) {
     out += '<button class="btn" type="button" data-cedit="1">' + esc(t('dn.map.edit', 'Edit')) + '</button>';
     out += '<button class="btn" type="button" data-cplace="1">' + esc(t('dn.map.place', 'Put on field')) + '</button>';
+    if (c.kind !== 'pc') out += '<button class="btn" type="button" data-crot="90" title="' + esc(t('dn.map.rotate', 'Rotate')) + '">\u21bb</button>';
     out += '<button class="btn" type="button" data-ccopy="1">' + esc(t('dn.map.copy', 'Copy')) + '</button>';
     out += '<button class="btn seal" type="button" data-cdel="1">' + esc(t('dn.map.remove', 'Remove')) + '</button>';
   }
@@ -1070,7 +848,7 @@ function listHtml(rm) {
   for (var i = 0; i < list.length; i++) {
     var p = list[i], c = creById(p.c);
     out += '<li><span class="dot" style="background:var(' + (KIND_VAR[c ? c.kind : 'pc'] || '--tok-p') + ')"></span>' +
-      '<button class="nm2" type="button" data-goto="' + i + '">' + esc(c ? (c.name || '?') : '?') + '</button>' +
+      '<button class="nm2" type="button" data-goto="' + i + '">' + esc(c ? D.creName(c) : '?') + '</button>' +
       '<span class="xy">' + p.x + ':' + p.y + '</span>' +
       '<button type="button" data-del="' + i + '" aria-label="' + esc(t('dn.map.remove', 'Remove')) + '">\u2715</button></li>';
   }
@@ -1114,6 +892,31 @@ function abilityBox(c, id) {
     '<span class="modv" data-sfmod="' + id + '">' + D.sgn(D.mod(v)) + '</span></div>';
 }
 
+function rotRow(c) {
+  var r = (((+c.rot || 0) % 360) + 360) % 360;
+  return '<div class="szrow"><span class="lbl">' + esc(t('dn.map.rotate', 'Rotate')) + '</span>' +
+    '<button class="chip mini" type="button" data-rot="-90" title="' + esc(t('dn.map.rotl', 'Turn left')) + '">\u21ba</button>' +
+    '<span class="rotv">' + r + '\u00b0</span>' +
+    '<button class="chip mini" type="button" data-rot="90" title="' + esc(t('dn.map.rotr', 'Turn right')) + '">\u21bb</button></div>';
+}
+
+/* мебель — отдельный род: ни имени, ни листа, ни характеристик */
+function furnHtml(c) {
+  var out = '<div class="ovlhead"><b class="oname">' + esc(D.creName(c)) + '</b>' +
+    '<span class="lbl">' + esc(t('dn.kind.furn', 'Furniture')) + '</span><span class="grow"></span>' +
+    '<button class="mini" type="button" data-close="1" aria-label="' + esc(t('dn.map.close', 'Close')) + '">\u2715</button></div>';
+  out += '<div class="icrow">' + D.iconBox(c) + '</div>';
+  out += '<div class="szrow"><span class="lbl">' + esc(t('dn.map.size', 'Size')) + '</span>' + sizeChips(c) +
+    '<label class="sminput"><span class="lbl">' + esc(t('dn.map.w', 'W')) + '</span>' +
+      '<input class="inp" type="number" min="0.25" max="3" step="0.25" data-sw="1" value="' + c.w + '"></label>' +
+    '<label class="sminput"><span class="lbl">' + esc(t('dn.map.h', 'H')) + '</span>' +
+      '<input class="inp" type="number" min="0.25" max="3" step="0.25" data-sh="1" value="' + c.h + '"></label></div>';
+  out += rotRow(c);
+  out += '<div class="ovlfoot"><button class="btn seal" type="button" data-cdel="1">' + esc(t('dn.map.remove', 'Remove')) + '</button>' +
+    '<span class="grow"></span><button class="btn" type="button" data-close="1">' + esc(t('dn.map.done', 'Done')) + '</button></div>';
+  return out;
+}
+
 function sheetHtml(c) {
   var s = c.sheet, i, out = '';
   out += '<div class="ovlhead"><b class="oname">' + esc(c.name || t('dn.map.hero', 'Player')) + '</b>' +
@@ -1122,13 +925,15 @@ function sheetHtml(c) {
     (c.ref && hasArticle(c.ref) ? '<a class="mini lnk2" href="' + D.articleUrl(c.ref) + '">' + esc(t('dn.map.stat', 'Stat block')) + '</a>' : '') +
     '<button class="mini" type="button" data-close="1" aria-label="' + esc(t('dn.map.close', 'Close')) + '">\u2715</button></div>';
 
-  out += '<div class="icrow">' + iconBox(c) + '</div>';
+  out += '<div class="icrow">' + D.iconBox(c) + '</div>';
 
   out += '<div class="szrow"><span class="lbl">' + esc(t('dn.map.size', 'Size')) + '</span>' + sizeChips(c) +
     '<label class="sminput"><span class="lbl">' + esc(t('dn.map.w', 'W')) + '</span>' +
       '<input class="inp" type="number" min="0.25" max="3" step="0.25" data-sw="1" value="' + c.w + '"></label>' +
     '<label class="sminput"><span class="lbl">' + esc(t('dn.map.h', 'H')) + '</span>' +
       '<input class="inp" type="number" min="0.25" max="3" step="0.25" data-sh="1" value="' + c.h + '"></label></div>';
+
+  if (c.kind === 'mon' || c.kind === 'und') out += rotRow(c);
 
   out += '<div class="idline">' +
     '<label class="idfield idfull"><span class="lbl">' + esc(t('dn.map.objname', 'Name')) +
@@ -1192,54 +997,20 @@ function sheetHtml(c) {
   return out;
 }
 
-function iconBox(c) {
-  var out = '<div class="icprev">' + (c.icon ? '<img src="' + c.icon + '" alt="">' : esc(markOf(c))) + '</div>';
-  out += '<label class="btn filebtn">' + esc(t('dn.map.icon', 'Sprite')) +
-    '<input type="file" accept="image/*" data-icon="1" hidden></label>';
-  if (c.icon) out += '<button class="btn" type="button" data-iconclear="1">\u2715</button>';
-  out += '<span class="hint mini2">' + esc(t('dn.map.iconhint', 'Your own picture: shrunk to 128 px and kept with the creature.')) + '</span>';
-  return out;
-}
-
 /* ---------- присесты: создать существо ---------- */
-
-function catalogHtml() {
-  var out = '<div class="ovlhead"><b>' + esc(t('dn.map.create', 'Create')) + '</b><span class="grow"></span>' +
-    '<button class="mini" type="button" data-close="1">\u2715</button></div>';
-  out += '<button class="catbtn" type="button" data-newblank="1">' +
-    '<b>' + esc(t('dn.map.blank', 'A sheet of one\u2019s own')) + '</b>' +
-    '<span class="hint mini2">' + esc(t('dn.map.blankhint', 'An empty sheet: fill it in yourself.')) + '</span></button>';
-
-  var gs = groups();
-  for (var g = 0; g < gs.length; g++) {
-    var gr = gs[g], list = gr.list || [];
-    if (!list.length) continue;
-    out += '<p class="cap">' + esc(t(gr.t, gr.k)) + '</p><div class="catgrid">';
-    for (var i = 0; i < list.length; i++) {
-      var it = list[i];
-      out += '<button class="catbtn sm" type="button" data-new="' + gr.k + '|' + esc(it.id) + '">' +
-        '<span class="creic" style="background:var(' + (KIND_VAR[gr.k] || '--tok-o') + ')">' + esc(it.mark || '?') + '</span>' +
-        '<span>' + esc(D.tx(it) || it.t || it.id) + '</span></button>';
-    }
-    out += '</div>';
-  }
-  return out;
-}
-
-/* ---------- накладка ---------- */
 
 function openSheet(id) {
   var c = creById(id);
   if (!c) return;
   editing = id;
   var ovl = document.getElementById('ovl'), top = ovl ? ovl.scrollTop : 0;
-  showOvl(sheetHtml(c));
+  showOvl(c.kind === 'furn' ? furnHtml(c) : sheetHtml(c));
   if (ovl) ovl.scrollTop = top;
 }
 
 function openCatalog() {
   editing = '';
-  showOvl(catalogHtml());
+  showOvl(D.catalogHtml());
 }
 
 function showOvl(html) {
@@ -1258,7 +1029,7 @@ function closeOvl() {
 
 /* ---------- действия ---------- */
 
-function save() { D.save(); }
+function save() { var rm = cur(); if (rm) D.fitRoom(rm); D.save(); }
 
 function selectToken(i) {
   var rm = cur();
@@ -1278,7 +1049,8 @@ function placeOrMove(c, i, j) {
   for (k = 0; k < rm.objs.length; k++) if (rm.objs[k].c === c.id) { t = rm.objs[k]; break; }
   i = clamp(i, 0, MAX - 1);
   j = clamp(j, 0, MAX - 1);
-  growTo(i + Math.ceil(c.w) - 1, j + Math.ceil(c.h) - 1);
+  var d = D.effDims(c);
+  growTo(i + Math.ceil(d.w) - 1, j + Math.ceil(d.h) - 1);
   if (!t) {
     t = { id: uid('o'), c: c.id, x: i, y: j };
     rm.objs.push(t);
@@ -1305,9 +1077,9 @@ function freeCell(c) {
     for (i = 0; i < rm.cols; i++) {
       var busy = false;
       for (k = 0; k < rm.objs.length; k++) {
-        var t = rm.objs[k], tc = creById(t.c);
+        var t = rm.objs[k], tc = creById(t.c), td = D.effDims(tc);
         if (!tc) continue;
-        if (i >= t.x && i < t.x + Math.ceil(tc.w) && j >= t.y && j < t.y + Math.ceil(tc.h)) { busy = true; break; }
+        if (i >= t.x && i < t.x + Math.ceil(td.w) && j >= t.y && j < t.y + Math.ceil(td.h)) { busy = true; break; }
       }
       if (!busy) return { i: i, j: j };
     }
@@ -1360,25 +1132,13 @@ function syncSize(c) {
 /* ---------- картинка ---------- */
 
 function setIcon(file, c) {
-  var fr = new FileReader();
-  fr.onload = function () {
-    var im = new Image();
-    im.onload = function () {
-      var s = 128, cnv = document.createElement('canvas');
-      cnv.width = s; cnv.height = s;
-      var g = cnv.getContext('2d');
-      var k = Math.min(s / im.width, s / im.height);
-      var w = im.width * k, h = im.height * k;
-      g.drawImage(im, (s - w) / 2, (s - h) / 2, w, h);
-      c.icon = cnv.toDataURL('image/png');
-      save();
-      renderRoster();
-      draw();
-      openSheet(c.id);
-    };
-    im.src = String(fr.result);
-  };
-  fr.readAsDataURL(file);
+  D.setIcon(file, function (url) {
+    c.icon = url;
+    save();
+    renderRoster();
+    draw();
+    openSheet(c.id);
+  });
 }
 
 /* ---------- архив ---------- */
@@ -1403,37 +1163,14 @@ function exportJson(all) {
   setTimeout(function () { URL.revokeObjectURL(url); if (a.parentNode) a.parentNode.removeChild(a); }, 1500);
 }
 
-function normSheet(s) {
-  s = s || {};
-  var out = blankSheet(), k, i;
-  out.race = String(s.race || '');
-  out.cls = String(s.cls || '');
-  out.sex = s.sex === 'm' || s.sex === 'f' ? s.sex : '';
-  out.level = clamp(Math.round(+s.level || 1), 1, 20);
-  for (k in out.ab) {
-    if (!Object.prototype.hasOwnProperty.call(out.ab, k)) continue;
-    if (s.ab && s.ab[k] !== undefined) out.ab[k] = clamp(Math.round(+s.ab[k] || 10), 1, 30);
-  }
-  out.ac = String(s.ac === undefined || s.ac === null ? '' : s.ac);
-  out.hp = String(s.hp === undefined || s.hp === null ? '' : s.hp);
-  out.hpmax = String(s.hpmax === undefined || s.hpmax === null ? '' : s.hpmax);
-  out.speed = String(s.speed === undefined || s.speed === null ? '' : s.speed);
-  out.init = String(s.init === undefined || s.init === null ? '' : s.init);
-  out.notes = String(s.notes || '');
-  if (Array.isArray(s.props)) for (i = 0; i < s.props.length; i++)
-    out.props.push({ k: String(s.props[i].k || ''), v: String(s.props[i].v === undefined ? '' : s.props[i].v) });
-  if (Array.isArray(s.abil)) for (i = 0; i < s.abil.length; i++)
-    out.abil.push({ t: String(s.abil[i].t || ''), d: String(s.abil[i].d || '') });
-  if (Array.isArray(s.items)) for (i = 0; i < s.items.length; i++)
-    out.items.push({ t: String(s.items[i].t || ''), q: String(s.items[i].q || '') });
-  return out;
-}
+var normSheet = D.normSheet;
 
 function normCreature(raw) {
   raw = raw || {};
   return {
     id: uid('c'),
-    kind: ['pc', 'npc', 'mon', 'furn'].indexOf(raw.kind) >= 0 ? raw.kind : 'pc',
+    v: V,
+    kind: D.KINDS.indexOf(raw.kind) >= 0 ? raw.kind : 'pc',
     cat: String(raw.cat || ''),
     name: String(raw.name || ''),
     mark: String(raw.mark || '?'),
@@ -1441,6 +1178,7 @@ function normCreature(raw) {
     loc: String(raw.loc || ''),
     ref: String(raw.ref || ''),
     w: sizeCell(raw.w), h: sizeCell(raw.h),
+    rot: (((Math.round(+raw.rot || 0) % 360) + 360) % 360),
     sheet: normSheet(raw.sheet)
   };
 }
@@ -1620,27 +1358,8 @@ function eraseAt(ev) {
   if (rm.cells[key]) { delete rm.cells[key]; save(); draw(); }
 }
 
-function fit(rm) {
-  var maxX = MIN, maxY = MIN, key, p, i;
-  for (key in rm.cells) {
-    if (!Object.prototype.hasOwnProperty.call(rm.cells, key)) continue;
-    p = key.split(',');
-    maxX = Math.max(maxX, (+p[0] || 0) + 1);
-    maxY = Math.max(maxY, (+p[1] || 0) + 1);
-  }
-  for (i = 0; i < rm.edges.length; i++) {
-    maxX = Math.max(maxX, rm.edges[i].i + (rm.edges[i].s === 'n' ? 1 : 0));
-    maxY = Math.max(maxY, rm.edges[i].j + (rm.edges[i].s === 'e' ? 1 : 0));
-  }
-  for (i = 0; i < rm.objs.length; i++) {
-    var t = rm.objs[i], c = creById(t.c);
-    if (!c) continue;
-    maxX = Math.max(maxX, t.x + Math.ceil(c.w));
-    maxY = Math.max(maxY, t.y + Math.ceil(c.h));
-  }
-  rm.cols = clamp(Math.ceil(maxX), MIN, MAX);
-  rm.rows = clamp(Math.ceil(maxY), MIN, MAX);
-}
+/* размер поля считается сам: по крайним клеткам, стенам и существам */
+function fit(rm) { D.fitRoom(rm); }
 
 function bind() {
   if (bound) return;
@@ -1690,7 +1409,7 @@ function bind() {
       save(); tex = null; renderAll(); menuOpen(true);
       return;
     }
-    if (attr(el, 'data-fit') !== null) { fit(cur()); save(); tex = null; camRoom = ''; renderAll(); menuOpen(true); return; }
+    if (attr(el, 'data-fit') !== null) { camRoom = ''; fit(cur()); save(); tex = null; renderAll(); menuOpen(false); return; }
     if (attr(el, 'data-export') !== null) { exportJson(false); return; }
     if (attr(el, 'data-exportall') !== null) { exportJson(true); return; }
     if (attr(el, 'data-import') !== null) {
@@ -1721,11 +1440,6 @@ function bind() {
       rm.name = el.value;
       roomName();
       save();
-      return;
-    }
-    if (key === 'cols' || key === 'rows') {
-      rm[key] = clamp(Math.round(+el.value || 0), MIN, MAX);
-      save(); tex = null; camRoom = ''; renderAll();
     }
   });
 
@@ -1829,6 +1543,12 @@ function bind() {
       save(); renderRoster();
       return;
     }
+    if (attr(el, 'data-crot') !== null) {
+      if (!c) return;
+      c.rot = ((((+c.rot || 0) + (+attr(el, 'data-crot') || 90)) % 360) + 360) % 360;
+      save(); draw(); renderRoster();
+      return;
+    }
     if (attr(el, 'data-cdel') !== null) { if (c) askDel(c); }
   });
 
@@ -1858,6 +1578,20 @@ function bind() {
     if (attr(el, 'data-cdel') !== null) { askDel(c); return; }
     if (attr(el, 'data-rollname') !== null) { rollName(c); return; }
     if (attr(el, 'data-iconclear') !== null) { c.icon = null; save(); renderRoster(); draw(); openSheet(c.id); return; }
+
+    /* знак из набора или поворот */
+    var sym = attr(el, 'data-sym');
+    if (sym !== null) {
+      c.mark = sym; c.icon = null;
+      save(); renderRoster(); draw(); openSheet(c.id);
+      return;
+    }
+    var rt = attr(el, 'data-rot');
+    if (rt !== null) {
+      c.rot = ((((+c.rot || 0) + (+rt || 0)) % 360) + 360) % 360;
+      save(); draw(); openSheet(c.id);
+      return;
+    }
 
     var sz = attr(el, 'data-size');
     if (sz !== null) {

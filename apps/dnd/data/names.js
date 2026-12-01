@@ -103,5 +103,12 @@ window.NAMES = {
         'Зиз|Ziz', 'Тикк|Tikk', 'Врикс|Wrix', 'Крук|Krook', 'Скрит|Skrit'],
     f: ['Ника|Neeka', 'Сиси|Sissi', 'Тика|Tika', 'Ври|Vree', 'Клу|Kloo',
         'Исса|Issa', 'Рун|Roon', 'Таша|Tasha', 'Зизи|Zizi', 'Скви|Squeek']
+  },
+  /* звери: у волка, паука и прочей живности нет народа, но имя ей нужно */
+  'Beast': {
+    m: ['Клык|Fang', 'Серый|Grey', 'Рык|Snarl', 'Бурый|Brown', 'Вихрь|Gale',
+        'Коготь|Claw', 'Зуб|Tusk', 'Шрам|Scar', 'Дым|Smoke', 'Кремень|Flint'],
+    f: ['Лапа|Paw', 'Буря|Storm', 'Пыль|Dust', 'Луна|Moon', 'Заря|Dawn',
+        'Снежинка|Snow', 'Тень|Shadow', 'Звезда|Star', 'Река|River', 'Искра|Spark']
   }
 };
