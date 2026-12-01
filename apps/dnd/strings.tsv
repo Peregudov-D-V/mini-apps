@@ -125,7 +125,17 @@ dn.map.item	item	предмет
 dn.map.qty	qty	кол-во
 dn.map.hp	HP	Хиты
 dn.map.badfile	This is not a room file.	Это не файл комнаты.
-dn.map.hint2	Drag a creature from the list below onto the field. A cell holds one normal creature; the small ones (¼) share a cell. The tools above paint walls, pits, gas and the thin edges of cells; the room itself is set up in the header.	Перетащите существо из списка под картой на поле. В клетке стоит одно обычное существо, маленькие (¼) стекаются. Инструменты выше рисуют стены, ямы, газ и тонкие рёбра клеток; сама комната настраивается в шапке.
+dn.map.hint2	The field is endless: drag the empty space to move it, the wheel or two fingers to zoom, and the square button to see the whole room. Drag a creature from the list below onto the field — a creature already standing there moves, it is not doubled. Turn on editing to move furniture, walls and pits and to paint cells.	Поле условно бесконечно: тащите пустое место, чтобы сдвинуть карту, колесо или два пальца — масштаб, квадратная кнопка — показать комнату целиком. Перетащите существо из списка под картой: уже стоящее на поле меняет место, а не двоится. Режим правки двигает мебель, стены и ямы и рисует клетки.
+dn.map.editon	Editing	Редактирование
+dn.map.edithint	Edit mode: furniture, walls, pits and thin edges move; creatures stay where they are.	Режим правки: двигаются мебель, стены, ямы и тонкие рёбра; существа стоят на месте.
+dn.map.zoomout	Zoom out	Отдалить
+dn.map.zoomin	Zoom in	Приблизить
+dn.map.zoomreset	Original size	Исходный размер
+dn.map.zoomfit	Fit the room	Вписать комнату
+dn.map.rollname	A name from the race	Имя от расы
+dn.sheet.sex	Sex	Пол
+dn.sex.m	Male	Мужской
+dn.sex.f	Female	Женский
 dn.map.roster	Creatures	Существа
 dn.map.create	Create	Создать
 dn.map.edit	Edit	Редактировать

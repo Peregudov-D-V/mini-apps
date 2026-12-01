@@ -51,7 +51,7 @@ D.cssv = function (name) {
 function defaults() {
   return {
     sheet: {
-      name: '', race: '', cls: '', level: 1, bg: '', align: '',
+      name: '', race: '', cls: '', level: 1, bg: '', align: '', sex: '',
       ab: { str: 10, dex: 10, con: 10, int: 10, wis: 10, cha: 10 },
       prof: {},          /* навык -> 1 (владение) или 2 (компетентность) */
       saveProf: {},      /* характеристика -> true */
@@ -60,7 +60,7 @@ function defaults() {
       tx: { equip: '', feats: '', spells: '', notes: '' }
     },
     map: {
-      theme: 'forest', grid: true, tool: 'select',
+      theme: 'forest', grid: true, tool: 'select', edit: false,
       v: 2,
       rooms: [],         /* комнаты: поле, клетки, рёбра и расстановка существ (см. map.js) */
       sel: 0,            /* выбранная комната */

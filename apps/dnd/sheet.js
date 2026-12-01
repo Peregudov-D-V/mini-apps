@@ -95,6 +95,12 @@ function html() {
         '<input class="inp" data-set="name" value="' + D.esc(s.name) + '" placeholder="' + D.esc(D.t('dn.sheet.phname', 'a name worth remembering')) + '"></label>' +
       '<label class="idfield"><span class="lbl">' + D.esc(D.t('dn.sheet.race', 'Race')) + '</span>' +
         '<input class="inp" data-set="race" value="' + D.esc(s.race) + '"></label>' +
+      '<label class="idfield"><span class="lbl">' + D.esc(D.t('dn.sheet.sex', 'Sex')) + '</span>' +
+        '<select class="sel" data-set="sex">' +
+          '<option value=""' + (!s.sex ? ' selected' : '') + '>\u2014</option>' +
+          '<option value="m"' + (s.sex === 'm' ? ' selected' : '') + '>' + D.esc(D.t('dn.sex.m', 'Male')) + '</option>' +
+          '<option value="f"' + (s.sex === 'f' ? ' selected' : '') + '>' + D.esc(D.t('dn.sex.f', 'Female')) + '</option>' +
+        '</select></label>' +
       '<label class="idfield"><span class="lbl">' + D.esc(D.t('dn.sheet.class', 'Class')) + '</span>' +
         '<input class="inp" data-set="cls" value="' + D.esc(s.cls) + '"></label>' +
       '<label class="idfield"><span class="lbl">' + D.esc(D.t('dn.sheet.level', 'Level')) + '</span>' +

@@ -39,7 +39,9 @@ function num(v) { var n = parseFloat(String(v).replace(',', '.')); return isNaN(
 var RACE_EN = {
   'Человек': 'Human', 'Эльф': 'Elf', 'Дварф': 'Dwarf', 'Полурослик': 'Halfling',
   'Драконорождённый': 'Dragonborn', 'Гном': 'Gnome', 'Полуэльф': 'Half-elf',
-  'Полуорк': 'Half-orc', 'Тифлинг': 'Tiefling'
+  'Полуорк': 'Half-orc', 'Тифлинг': 'Tiefling',
+  'Гоблин': 'Goblin', 'Орк': 'Orc', 'Дроу': 'Drow', 'Аасимар': 'Aasimar',
+  'Голиаф': 'Goliath', 'Табакси': 'Tabaxi', 'Кобольд': 'Kobold'
 };
 
 var races = [];

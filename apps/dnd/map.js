@@ -10,6 +10,16 @@
  *               существо (c) и клетка (x, y), координаты целые.
  *   поле      — существа перетаскиваются на поле из списка под картой; маленькие
  *               (0.25) стекаются в одну клетку, обычное 1, большое 2×2, огромное 3×3.
+ *               Существо, уже стоящее на поле, при переносе из списка не двоится,
+ *               а меняет место.
+ *   вид       — поле условно бесконечно: камера (cam) хранит левый верхний угол окна
+ *               в мировых пикселях, масштаб — в cam.z. Узор земли повторяется
+ *               плиткой, сетка идёт во все стороны, край комнаты обведён пунктиром.
+ *               Мышь: колесо — масштаб, пустое место — сдвиг. Телефон: два пальца —
+ *               сдвиг и масштаб, палец по пустому месту — сдвиг.
+ *   правка    — выключаемый режим: в нём двигаются предметы (мебель, стены, ямы)
+ *               и открыты инструменты, существа стоят; выключен — двигаются только
+ *               существа.
  *
  * Настройка комнаты живёт в шапке: кнопка с названием открывает меню (имя, место,
  * размер поля, список комнат, создание/удаление, выгрузка/загрузка файла).
@@ -24,14 +34,23 @@ var D = window.DND = window.DND || {};
 var SRD = window.SRD || { themes: [], tokens: {}, articles: [] };
 var CAT = window.CAT || { races: [], monsters: [], furniture: [] };
 
-var MIN = 4, MAX = 60;
+var MIN = 4, MAX = 120;
 var STEP = 0.25;
 var SIZES = [0.25, 1, 2, 3];
-var V = 2;
+var V = 3;
 
-var cv, cx, W = 0, H = 0, cell = 40, dpr = 1;
-var tex = null, texSig = '';
-var drag = null, paint = null, bound = false, editing = '';
+var BASE = 40;                 /* пикселей на клетку при масштабе 100% */
+var ZMIN = 0.3, ZMAX = 3;      /* пределы масштаба */
+var TILE = 320;                /* сторона плитки узора земли, пикселей */
+
+var cv, cx, dpr = 1, cell = BASE;
+var W = TILE, H = TILE;        /* нужны узорам: на время плитки равны её стороне */
+var VW = 0, VH = 0;            /* окно поля в пикселях страницы */
+var cam = { x: 0, y: 0, z: 1 };/* левый верхний угол окна в мировых пикселях */
+var camRoom = '';              /* комната, под которую настроен вид */
+var tex = null, texSig = '', pat = null, patSig = '';
+var drag = null, paint = null, pan = null, pinch = null, bound = false, editing = '';
+var ptrs = {};                 /* пальцы и указатели на поле */
 var ghost = null, press = null;
 var imgs = {};
 
@@ -78,6 +97,14 @@ function newRoom(name, type) {
   };
 }
 
+/* размер поля: клетки заводятся сами, когда их рисуют или ставят на них существо */
+function growTo(i, j) {
+  var rm = cur();
+  if (!rm) return;
+  if (i + 1 > rm.cols) rm.cols = Math.min(MAX, i + 1);
+  if (j + 1 > rm.rows) rm.rows = Math.min(MAX, j + 1);
+}
+
 function creById(id) {
   var list = roster();
   for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
@@ -98,6 +125,8 @@ function ensure() {
   if (typeof rm.rows !== 'number') rm.rows = 14;
   if (!Array.isArray(st().roster)) st().roster = [];
   if (typeof st().csel !== 'number') st().csel = -1;
+  if (typeof st().edit !== 'boolean') st().edit = false;
+  if (!st().tool) st().tool = 'select';
   if (fresh || needsMigrate()) migrate(rm);
   st().v = V;
   return rm;
@@ -211,11 +240,51 @@ function hasArticle(id) {
 
 function blankSheet() {
   return {
-    race: '', cls: '', level: 1,
+    race: '', cls: '', level: 1, sex: '',
     ab: { str: 10, dex: 10, con: 10, int: 10, wis: 10, cha: 10 },
     ac: '', hp: '', hpmax: '', speed: '', init: '',
     props: [], abil: [], items: [], notes: ''
   };
+}
+
+/* ---------- имена из базы рас (data/names.js) ---------- */
+
+function raceItem(race) {
+  var list = CAT.races || [];
+  for (var i = 0; i < list.length; i++) {
+    if (list[i].t === race || list[i].tEn === race || list[i].id === race) return list[i];
+  }
+  return null;
+}
+
+/* имя из базы: раса — по-английски, пол — 'm' или 'f' (пусто — любой) */
+function pickName(raceEn, sex) {
+  var base = (window.NAMES || {})[raceEn];
+  if (!base) return '';
+  var sx = sex === 'f' ? 'f' : (sex === 'm' ? 'm' : (Math.random() < 0.5 ? 'm' : 'f'));
+  var list = base[sx] || base.m || [], i;
+  if (!list.length) return '';
+  i = Math.floor(Math.random() * list.length);
+  var pair = String(list[i]).split('|');
+  return D.ru() ? (pair[0] || pair[1] || '') : (pair[1] || pair[0] || '');
+}
+
+function nameFor(it, sex) {
+  var en = it.tEn || '';
+  var nm = pickName(en, sex);
+  return nm || pickName('Human', sex) || D.tx(it) || it.t || '';
+}
+
+/* новое имя по расе и полу существа (кнопка рядом с именем) */
+function rollName(c) {
+  var it = raceItem(c.sheet.race) || {};
+  var sex = c.sheet.sex === 'm' || c.sheet.sex === 'f' ? c.sheet.sex : (Math.random() < 0.5 ? 'm' : 'f');
+  c.sheet.sex = sex;
+  c.name = nameFor(it, sex) || c.name;
+  save();
+  openSheet(c.id);
+  renderRoster();
+  draw();
 }
 
 function creatureFrom(kind, it, blank) {
@@ -229,7 +298,14 @@ function creatureFrom(kind, it, blank) {
   if (it.w) { c.w = sizeCell(it.w); c.h = sizeCell(it.h || it.w); }
   else if (it.size) { c.w = c.h = sizeCell(it.size); }
 
-  if (it.race) c.sheet.race = it.t || '';
+  if (it.race) {
+    c.sheet.race = it.t || '';
+    /* раса даёт имя из своей базы и случайный пол, знак — первая буква имени */
+    var sx = Math.random() < 0.5 ? 'm' : 'f';
+    c.sheet.sex = sx;
+    c.mark = '?';
+    c.name = nameFor(it, sx);
+  }
   if (it.speed) c.sheet.speed = String(it.speed);
   if (it.ac !== undefined && it.ac !== null) c.sheet.ac = String(it.ac);
   if (it.hp !== undefined && it.hp !== null) { c.sheet.hp = String(it.hp); c.sheet.hpmax = String(it.hp); }
@@ -451,33 +527,61 @@ function themeOf(id) {
   return SRD.themes[0] || { id: 'cave', t: 'Cave', vars: ['k1', 'k2', 'k3'] };
 }
 
+/* Плитка узора земли: квадрат TILE×TILE при масштабе 100%. Такой плиткой
+   застилается всё видимое окно, куда бы ни увели карту. */
 function texture(rm) {
   var th = themeOf(rm.type);
   var v = th.vars;
   var c1 = D.cssv('--' + v[0]), c2 = D.cssv('--' + v[1]), c3 = D.cssv('--' + v[2]);
-  var sig = [W, H, cell, th.id, c1, c2, c3].join('|');
+  var sig = [th.id, c1, c2, c3].join('|');
   if (tex && texSig === sig) return tex;
 
-  var c = document.createElement('canvas');
-  c.width = W; c.height = H;
-  var g = c.getContext('2d');
-  var R = rng(seedOf(th.id + '|' + rm.cols + 'x' + rm.rows));
+  var savedW = W, savedH = H, savedCell = cell;
+  W = TILE; H = TILE; cell = BASE;
 
-  g.fillStyle = c2; g.fillRect(0, 0, W, H);
-  for (var y = 0; y < rm.rows; y++) {
-    for (var x = 0; x < rm.cols; x++) {
+  var c = document.createElement('canvas');
+  c.width = TILE; c.height = TILE;
+  var g = c.getContext('2d');
+  var R = rng(seedOf(th.id));
+
+  g.fillStyle = c2; g.fillRect(0, 0, TILE, TILE);
+  for (var y = 0; y < TILE; y += cell) {
+    for (var x = 0; x < TILE; x += cell) {
       var r = R();
       g.globalAlpha = 0.05 + r * 0.09;
       g.fillStyle = r < 0.4 ? c1 : (r < 0.75 ? c3 : c2);
-      g.fillRect(x * cell, y * cell, cell, cell);
+      g.fillRect(x, y, cell, cell);
     }
   }
   g.globalAlpha = 1;
 
   (TEX[th.id] || texCave)(g, c1, c2, c3, R);
 
-  tex = c; texSig = sig;
+  W = savedW; H = savedH; cell = savedCell;
+  tex = c; texSig = sig; pat = null; patSig = '';
   return c;
+}
+
+/* застелить всё окно плиткой: узор с повтором и сдвигом по камере */
+function backdrop(rm) {
+  var tile = texture(rm);
+  var k = cell / BASE;
+  if (patSig !== texSig + '|' + cell) {
+    pat = null;
+    try {
+      pat = cx.createPattern(tile, 'repeat');
+      if (pat && pat.setTransform && window.DOMMatrix) pat.setTransform(new DOMMatrix([k, 0, 0, k, 0, 0]));
+    } catch (e) { pat = null; }
+    patSig = texSig + '|' + cell;
+  }
+  if (pat) {
+    cx.fillStyle = pat;
+    cx.fillRect(cam.x - 1, cam.y - 1, VW + 2, VH + 2);
+    return;
+  }
+  var s = TILE * k, x0 = Math.floor(cam.x / s) * s, y0 = Math.floor(cam.y / s) * s;
+  for (var y = y0; y < cam.y + VH; y += s)
+    for (var x = x0; x < cam.x + VW; x += s) cx.drawImage(tile, x, y, s, s);
 }
 
 /* ---------- отрисовка поля ---------- */
@@ -485,16 +589,42 @@ function texture(rm) {
 function drawGrid(rm) {
   var ink = D.cssv('--map-ink'), ink2 = D.cssv('--map-ink2');
   var x, y;
-  cx.strokeStyle = ink; cx.lineWidth = 1;
+  var i0 = Math.floor(cam.x / cell), i1 = Math.ceil((cam.x + VW) / cell);
+  var j0 = Math.floor(cam.y / cell), j1 = Math.ceil((cam.y + VH) / cell);
+
+  if (cell >= 7) {
+    cx.strokeStyle = ink; cx.lineWidth = 1;
+    cx.beginPath();
+    for (x = i0; x <= i1; x++) {
+      if (x % 5 === 0) continue;
+      cx.moveTo(Math.round(x * cell) + 0.5, cam.y); cx.lineTo(Math.round(x * cell) + 0.5, cam.y + VH);
+    }
+    for (y = j0; y <= j1; y++) {
+      if (y % 5 === 0) continue;
+      cx.moveTo(cam.x, Math.round(y * cell) + 0.5); cx.lineTo(cam.x + VW, Math.round(y * cell) + 0.5);
+    }
+    cx.stroke();
+  }
+
+  if (cell * 5 < 14) return;
+  cx.strokeStyle = ink2;
   cx.beginPath();
-  for (x = 0; x <= rm.cols; x++) { cx.moveTo(Math.round(x * cell) + 0.5, 0); cx.lineTo(Math.round(x * cell) + 0.5, H); }
-  for (y = 0; y <= rm.rows; y++) { cx.moveTo(0, Math.round(y * cell) + 0.5); cx.lineTo(W, Math.round(y * cell) + 0.5); }
+  for (x = i0 - (((i0 % 5) + 5) % 5); x <= i1; x += 5) {
+    cx.moveTo(Math.round(x * cell) + 0.5, cam.y); cx.lineTo(Math.round(x * cell) + 0.5, cam.y + VH);
+  }
+  for (y = j0 - (((j0 % 5) + 5) % 5); y <= j1; y += 5) {
+    cx.moveTo(cam.x, Math.round(y * cell) + 0.5); cx.lineTo(cam.x + VW, Math.round(y * cell) + 0.5);
+  }
   cx.stroke();
 
-  cx.strokeStyle = ink2; cx.beginPath();
-  for (x = 0; x <= rm.cols; x += 5) { cx.moveTo(Math.round(x * cell) + 0.5, 0); cx.lineTo(Math.round(x * cell) + 0.5, H); }
-  for (y = 0; y <= rm.rows; y += 5) { cx.moveTo(0, Math.round(y * cell) + 0.5); cx.lineTo(W, Math.round(y * cell) + 0.5); }
-  cx.stroke();
+  /* край комнаты: за ним поле тянется пустым, но клеток уже нет */
+  cx.save();
+  cx.setLineDash([Math.max(6, cell * 0.5), Math.max(4, cell * 0.35)]);
+  cx.strokeStyle = D.cssv('--gold');
+  cx.globalAlpha = 0.45;
+  cx.lineWidth = 1.5;
+  cx.strokeRect(0.5, 0.5, rm.cols * cell - 1, rm.rows * cell - 1);
+  cx.restore();
 }
 
 function drawTerrain(rm) {
@@ -685,8 +815,9 @@ function draw() {
   if (!cx) return;
   var rm = cur();
   if (!rm) return;
-  cx.clearRect(0, 0, W, H);
-  cx.drawImage(texture(rm), 0, 0, W, H);
+  cx.setTransform(dpr, 0, 0, dpr, -cam.x * dpr, -cam.y * dpr);
+  cx.clearRect(cam.x, cam.y, VW, VH);
+  backdrop(rm);
   drawTerrain(rm);
   if (st().grid !== false) drawGrid(rm);
   drawEdges(rm);
@@ -696,6 +827,39 @@ function draw() {
   for (var i = 0; i < order.length; i++) drawToken(order[i], order[i] === rm.objs[rm.sel]);
 }
 
+/* ---------- вид: окно, масштаб, сдвиг ---------- */
+
+function setZoom(z) {
+  cam.z = clamp(z, ZMIN, ZMAX);
+  cell = Math.max(6, Math.round(BASE * cam.z));
+}
+
+/* масштаб вокруг точки окна (sx, sy — пиксели от левого верхнего угла) */
+function zoomAt(z, sx, sy) {
+  var wx = (sx + cam.x) / cell, wy = (sy + cam.y) / cell;
+  setZoom(z);
+  cam.x = wx * cell - sx;
+  cam.y = wy * cell - sy;
+}
+
+function syncZoom() {
+  var lab = document.getElementById('zoomLab');
+  if (lab) lab.textContent = Math.round(cam.z * 100) + '%';
+}
+
+/* комната целиком в окно */
+function fitView(redraw) {
+  var rm = cur();
+  if (!rm) return;
+  if (!VW || !VH) { VW = 320; VH = 240; }
+  var z = Math.min(VW / (rm.cols * BASE), VH / (rm.rows * BASE)) * 0.96;
+  setZoom(z);
+  cam.x = (rm.cols * cell - VW) / 2;
+  cam.y = (rm.rows * cell - VH) / 2;
+  camRoom = rm.id;
+  if (redraw !== false) { draw(); syncZoom(); }
+}
+
 function layout() {
   cv = document.getElementById('field');
   if (!cv) return;
@@ -703,34 +867,35 @@ function layout() {
   var rm = cur();
   if (!rm) return;
 
-  var box = cv.parentNode.clientWidth || 640;
-  var avail = Math.max(200, box - 18);
-  cell = Math.max(10, Math.min(58, Math.floor(avail / rm.cols)));
-  W = cell * rm.cols; H = cell * rm.rows;
   dpr = Math.min(2, window.devicePixelRatio || 1);
+  VW = Math.max(240, Math.round(cv.clientWidth || 320));
+  VH = Math.max(200, Math.round(cv.clientHeight || 320));
+  cv.width = Math.round(VW * dpr);
+  cv.height = Math.round(VH * dpr);
+  cell = Math.max(6, Math.round(BASE * cam.z));
 
-  cv.width = Math.round(W * dpr);
-  cv.height = Math.round(H * dpr);
-  cv.style.width = W + 'px';
-  cv.style.height = H + 'px';
-  cx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  tex = null;
+  if (camRoom !== rm.id) fitView(false);
   draw();
+  syncZoom();
 }
 
 /* ---------- попадание ---------- */
 
-function point(ev) {
+function screenPt(ev) {
   var r = cv.getBoundingClientRect();
-  return { x: (ev.clientX - r.left) * (W / r.width), y: (ev.clientY - r.top) * (H / r.height) };
+  return { x: ev.clientX - r.left, y: ev.clientY - r.top };
 }
 
-function cellOf(ev) {
-  var rm = cur(), p = point(ev);
-  return {
-    i: clamp(Math.floor(p.x / cell), 0, rm.cols - 1),
-    j: clamp(Math.floor(p.y / cell), 0, rm.rows - 1)
-  };
+/* точка в мировых пикселях */
+function point(ev) {
+  var p = screenPt(ev);
+  return { x: p.x + cam.x, y: p.y + cam.y };
+}
+
+/* клетка без обрезки: за левым или верхним краем поля индексы отрицательные */
+function cellAt(ev) {
+  var p = point(ev);
+  return { i: Math.floor(p.x / cell), j: Math.floor(p.y / cell) };
 }
 
 function objAt(ev) {
@@ -835,12 +1000,27 @@ function menuOpen(force) {
 /* ---------- инструменты ---------- */
 
 function toolsHtml() {
-  var out = '<div class="chips">';
-  for (var i = 0; i < TOOLS.length; i++) {
-    var x = TOOLS[i];
-    out += '<button class="chip' + ((st().tool || 'select') === x.id ? ' on' : '') + '" type="button" data-tool="' + x.id + '">' +
-      esc(t(x.k, x.id)) + '</button>';
+  var on = !!st().edit, out = '<div class="chips">', i, x;
+  out += '<button class="chip editbtn' + (on ? ' on' : '') + '" type="button" data-edit="1" aria-pressed="' +
+    (on ? 'true' : 'false') + '" title="' + esc(t('dn.map.edithint', '')) + '">\u270e ' +
+    esc(t('dn.map.editon', 'Editing')) + '</button>';
+
+  if (on) {
+    for (i = 0; i < TOOLS.length; i++) {
+      x = TOOLS[i];
+      out += '<button class="chip' + ((st().tool || 'select') === x.id ? ' on' : '') + '" type="button" data-tool="' + x.id + '">' +
+        esc(t(x.k, x.id)) + '</button>';
+    }
   }
+
+  out += '<span class="grow"></span>';
+  out += '<span class="zoom">' +
+    '<button class="mini" type="button" data-zoom="out" aria-label="' + esc(t('dn.map.zoomout', 'Zoom out')) + '">\u2212</button>' +
+    '<button class="mini zlab" type="button" data-zoom="reset" id="zoomLab" title="' + esc(t('dn.map.zoomreset', 'Original size')) + '">' +
+      Math.round(cam.z * 100) + '%</button>' +
+    '<button class="mini" type="button" data-zoom="in" aria-label="' + esc(t('dn.map.zoomin', 'Zoom in')) + '">+</button>' +
+    '<button class="mini" type="button" data-zoom="fit" title="' + esc(t('dn.map.zoomfit', 'Fit the room')) + '">\u26F6</button>' +
+    '</span>';
   return out + '</div>';
 }
 
@@ -888,6 +1068,13 @@ function listHtml(rm) {
 
 /* ---------- лист персонажа в накладке ---------- */
 
+/* пол: два и пустой выбор, если ещё не решено */
+function sexOpts(v) {
+  return '<option value=""' + (!v ? ' selected' : '') + '>\u2014</option>' +
+    '<option value="m"' + (v === 'm' ? ' selected' : '') + '>' + esc(t('dn.sex.m', 'Male')) + '</option>' +
+    '<option value="f"' + (v === 'f' ? ' selected' : '') + '>' + esc(t('dn.sex.f', 'Female')) + '</option>';
+}
+
 function sizeChips(c) {
   var out = '', i, s, on, name;
   for (i = 0; i < SIZES.length; i++) {
@@ -933,10 +1120,13 @@ function sheetHtml(c) {
       '<input class="inp" type="number" min="0.25" max="3" step="0.25" data-sh="1" value="' + c.h + '"></label></div>';
 
   out += '<div class="idline">' +
-    '<label class="idfield idfull"><span class="lbl">' + esc(t('dn.map.objname', 'Name')) + '</span>' +
+    '<label class="idfield idfull"><span class="lbl">' + esc(t('dn.map.objname', 'Name')) +
+      ' <button class="mini" type="button" data-rollname="1" title="' + esc(t('dn.map.rollname', 'A name from the race')) + '">\u21bb</button></span>' +
       '<input class="inp" data-cn="1" value="' + esc(c.name) + '" placeholder="' + esc(t('dn.sheet.phname', 'a name worth remembering')) + '"></label>' +
     '<label class="idfield"><span class="lbl">' + esc(t('dn.sheet.race', 'Race')) + '</span>' +
       '<input class="inp" data-sf="race" value="' + esc(s.race) + '"></label>' +
+    '<label class="idfield"><span class="lbl">' + esc(t('dn.sheet.sex', 'Sex')) + '</span>' +
+      '<select class="sel" data-sx="1">' + sexOpts(s.sex) + '</select></label>' +
     '<label class="idfield"><span class="lbl">' + esc(t('dn.sheet.class', 'Class')) + '</span>' +
       '<input class="inp" data-sf="cls" value="' + esc(s.cls) + '"></label>' +
     '<label class="idfield"><span class="lbl">' + esc(t('dn.sheet.level', 'Level')) + '</span>' +
@@ -1071,16 +1261,31 @@ function selectToken(i) {
   draw();
 }
 
-function placeCreature(c, i, j) {
-  var rm = cur();
-  var x = clamp(i, 0, Math.max(0, rm.cols - Math.ceil(c.w)));
-  var y = clamp(j, 0, Math.max(0, rm.rows - Math.ceil(c.h)));
-  rm.objs.push({ id: uid('o'), c: c.id, x: x, y: y });
-  rm.sel = rm.objs.length - 1;
+/* поставить существо на клетку; уже стоящее — передвинуть, а не двоить */
+function placeOrMove(c, i, j) {
+  var rm = cur(), t = null, k;
+  for (k = 0; k < rm.objs.length; k++) if (rm.objs[k].c === c.id) { t = rm.objs[k]; break; }
+  i = clamp(i, 0, MAX - 1);
+  j = clamp(j, 0, MAX - 1);
+  growTo(i + Math.ceil(c.w) - 1, j + Math.ceil(c.h) - 1);
+  if (!t) {
+    t = { id: uid('o'), c: c.id, x: i, y: j };
+    rm.objs.push(t);
+  } else {
+    t.x = i; t.y = j;
+  }
+  rm.sel = rm.objs.indexOf(t);
   save();
   var list = document.getElementById('toklist');
   if (list) list.innerHTML = listHtml(rm);
   draw();
+}
+
+/* где это существо стоит в комнате (индекс в objs) или -1 */
+function placedAt(c) {
+  var rm = cur();
+  for (var k = 0; k < rm.objs.length; k++) if (rm.objs[k].c === c.id) return k;
+  return -1;
 }
 
 function freeCell(c) {
@@ -1192,6 +1397,7 @@ function normSheet(s) {
   var out = blankSheet(), k, i;
   out.race = String(s.race || '');
   out.cls = String(s.cls || '');
+  out.sex = s.sex === 'm' || s.sex === 'f' ? s.sex : '';
   out.level = clamp(Math.round(+s.level || 1), 1, 20);
   for (k in out.ab) {
     if (!Object.prototype.hasOwnProperty.call(out.ab, k)) continue;
@@ -1328,6 +1534,8 @@ function renderAll() {
   var list = document.getElementById('toklist');
   if (list) list.innerHTML = listHtml(rm);
   layout();
+  syncZoom();
+  applyCursor();
   bind();
 }
 
@@ -1349,8 +1557,10 @@ function attr(el, name) {
 
 function applyCursor() {
   if (!cv) return;
+  if (pan) { cv.style.cursor = 'grabbing'; return; }
+  if (!st().edit) { cv.style.cursor = 'grab'; return; }
   var tool = st().tool || 'select';
-  cv.style.cursor = tool === 'select' ? 'default' : (tool === 'erase' ? 'not-allowed' : 'crosshair');
+  cv.style.cursor = tool === 'select' ? 'move' : (tool === 'erase' ? 'not-allowed' : 'crosshair');
 }
 
 function removeToken(i) {
@@ -1365,7 +1575,10 @@ function removeToken(i) {
 }
 
 function paintCell(ev, v) {
-  var rm = cur(), c = cellOf(ev), key = c.i + ',' + c.j;
+  var rm = cur(), c = cellAt(ev);
+  if (c.i < 0 || c.j < 0 || c.i >= MAX || c.j >= MAX) return;
+  growTo(c.i, c.j);
+  var key = c.i + ',' + c.j;
   if (rm.cells[key] === v) return;
   rm.cells[key] = v;
   save();
@@ -1392,7 +1605,7 @@ function eraseAt(ev) {
     var at = findEdge(e);
     if (at >= 0) { rm.edges.splice(at, 1); save(); draw(); return; }
   }
-  var c = cellOf(ev), key = c.i + ',' + c.j;
+  var c = cellAt(ev), key = c.i + ',' + c.j;
   if (rm.cells[key]) { delete rm.cells[key]; save(); draw(); }
 }
 
@@ -1466,7 +1679,7 @@ function bind() {
       save(); tex = null; renderAll(); menuOpen(true);
       return;
     }
-    if (attr(el, 'data-fit') !== null) { fit(cur()); save(); tex = null; layout(); menuOpen(true); return; }
+    if (attr(el, 'data-fit') !== null) { fit(cur()); save(); tex = null; camRoom = ''; renderAll(); menuOpen(true); return; }
     if (attr(el, 'data-export') !== null) { exportJson(false); return; }
     if (attr(el, 'data-exportall') !== null) { exportJson(true); return; }
     if (attr(el, 'data-import') !== null) {
@@ -1501,12 +1714,28 @@ function bind() {
     }
     if (key === 'cols' || key === 'rows') {
       rm[key] = clamp(Math.round(+el.value || 0), MIN, MAX);
-      save(); tex = null; layout();
+      save(); tex = null; camRoom = ''; renderAll();
     }
   });
 
-  /* ---- инструменты ---- */
+  /* ---- инструменты: режим правки и масштаб ---- */
   tb.addEventListener('click', function (ev) {
+    var z = attr(ev.target, 'data-zoom');
+    if (z !== null) {
+      if (z === 'in') { zoomAt(cam.z * 1.25, VW / 2, VH / 2); draw(); syncZoom(); }
+      else if (z === 'out') { zoomAt(cam.z / 1.25, VW / 2, VH / 2); draw(); syncZoom(); }
+      else if (z === 'reset') { zoomAt(1, VW / 2, VH / 2); draw(); syncZoom(); }
+      else fitView(true);
+      return;
+    }
+    if (attr(ev.target, 'data-edit') !== null) {
+      st().edit = !st().edit;
+      if (!st().edit) st().tool = 'select';
+      save();
+      tb.innerHTML = toolsHtml();
+      applyCursor();
+      return;
+    }
     var id = attr(ev.target, 'data-tool');
     if (!id) return;
     st().tool = id;
@@ -1558,9 +1787,9 @@ function bind() {
     }
     var r = cv.getBoundingClientRect();
     if (ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom) return;
-    var px = (ev.clientX - r.left) * (W / r.width), py = (ev.clientY - r.top) * (H / r.height);
+    var px = (ev.clientX - r.left) + cam.x, py = (ev.clientY - r.top) + cam.y;
     st().csel = p.idx;
-    placeCreature(c, Math.floor(px / cell), Math.floor(py / cell));
+    placeOrMove(c, Math.floor(px / cell), Math.floor(py / cell));
     renderRoster();
   });
 
@@ -1578,7 +1807,8 @@ function bind() {
     if (attr(el, 'data-cplace') !== null) {
       if (!c) return;
       var f = freeCell(c);
-      placeCreature(c, f.i, f.j);
+      placeOrMove(c, f.i, f.j);
+      renderRoster();
       return;
     }
     if (attr(el, 'data-ccopy') !== null) {
@@ -1615,6 +1845,7 @@ function bind() {
     if (!c) return;
     var s = c.sheet, i;
     if (attr(el, 'data-cdel') !== null) { askDel(c); return; }
+    if (attr(el, 'data-rollname') !== null) { rollName(c); return; }
     if (attr(el, 'data-iconclear') !== null) { c.icon = null; save(); renderRoster(); draw(); openSheet(c.id); return; }
 
     var sz = attr(el, 'data-size');
@@ -1635,8 +1866,13 @@ function bind() {
   ovl.addEventListener('change', function (ev) {
     var el = ev.target;
     if (!el || !el.getAttribute) return;
+    var c = creById(editing);
+    if (c && attr(el, 'data-sx') !== null) {
+      c.sheet.sex = el.value === 'm' || el.value === 'f' ? el.value : '';
+      save();
+      return;
+    }
     if (el.getAttribute('data-icon') !== null) {
-      var c = creById(editing);
       if (c && el.files && el.files[0]) setIcon(el.files[0], c);
       el.value = '';
     }
@@ -1688,30 +1924,105 @@ function bind() {
     i = attr(el, 'data-iq'); if (i !== null) { s.items[+i].q = el.value; save(); }
   });
 
-  /* ---- поле ---- */
-  cv.addEventListener('pointerdown', function (ev) {
-    ev.preventDefault();
-    var rm = cur(), tool = st().tool || 'select';
-    if (!rm) return;
+  /* ---- поле: сдвиг, масштаб, правка ---- */
+  function ptrCount() {
+    var n = 0;
+    for (var k in ptrs) if (Object.prototype.hasOwnProperty.call(ptrs, k)) n++;
+    return n;
+  }
 
-    if (tool === 'select') {
-      var oi = objAt(ev);
-      if (oi >= 0) {
-        var p = point(ev), g = tokenGeom(rm.objs[oi]);
-        drag = { i: oi, ox: p.x / cell - g.x / cell, oy: p.y / cell - g.y / cell };
+  function startPan(ev) {
+    pan = { x: ev.clientX, y: ev.clientY, cx: cam.x, cy: cam.y };
+    applyCursor();
+  }
+
+  function startDrag(ev, oi) {
+    var rm = cur(), g = tokenGeom(rm.objs[oi]), p = point(ev);
+    drag = { i: oi, ox: p.x / cell - g.box.x / cell, oy: p.y / cell - g.box.y / cell };
+    if (cv.setPointerCapture) { try { cv.setPointerCapture(ev.pointerId); } catch (e) {} }
+  }
+
+  /* два пальца: щипок — масштаб, вместе — сдвиг */
+  function startPinch() {
+    var ids = [], k;
+    for (k in ptrs) if (Object.prototype.hasOwnProperty.call(ptrs, k)) ids.push(k);
+    var a = ptrs[ids[0]], b = ptrs[ids[1]];
+    var dx = a.x - b.x, dy = a.y - b.y;
+    var d = Math.max(1, Math.sqrt(dx * dx + dy * dy));
+    var mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+    pinch = { d: d, z: cam.z, wx: (mx + cam.x) / cell, wy: (my + cam.y) / cell };
+    drag = null; paint = null; pan = null;
+    applyCursor();
+  }
+
+  function movePinch() {
+    var ids = [], k;
+    for (k in ptrs) if (Object.prototype.hasOwnProperty.call(ptrs, k)) ids.push(k);
+    var a = ptrs[ids[0]], b = ptrs[ids[1]];
+    var dx = a.x - b.x, dy = a.y - b.y;
+    var d = Math.max(1, Math.sqrt(dx * dx + dy * dy));
+    var mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+    setZoom(pinch.z * d / pinch.d);
+    cam.x = pinch.wx * cell - mx;
+    cam.y = pinch.wy * cell - my;
+    draw();
+    syncZoom();
+  }
+
+  function endPtr(ev) {
+    if (ptrs[ev.pointerId]) delete ptrs[ev.pointerId];
+    if (ptrCount() < 2) pinch = null;
+    if (ptrCount() > 0) return;
+    if (drag || paint || pan) {
+      drag = null; paint = null; pan = null;
+      save();
+      applyCursor();
+      var list = document.getElementById('toklist');
+      if (list) list.innerHTML = listHtml(cur());
+    }
+  }
+
+  cv.addEventListener('pointerdown', function (ev) {
+    var rm = cur();
+    if (!rm) return;
+    if (ev.button === 2) return;                 /* правая кнопка — своё меню */
+    ev.preventDefault();
+    ptrs[ev.pointerId] = screenPt(ev);
+    if (ptrCount() >= 2) { startPinch(); return; }
+
+    if (ev.button === 1) { startPan(ev); return; }
+
+    var tool = st().tool || 'select';
+    var edit = !!st().edit;
+    var oi = objAt(ev);
+    var o = oi >= 0 ? rm.objs[oi] : null;
+    var cr = o ? creById(o.c) : null;
+    var furn = !!(cr && cr.kind === 'furn');
+
+    if (!edit) {
+      /* без правки двигаются только существа, остальное тянет карту */
+      if (oi >= 0 && cr) {
         selectToken(oi);
-        if (cv.setPointerCapture) cv.setPointerCapture(ev.pointerId);
+        if (furn) startPan(ev); else startDrag(ev, oi);
         return;
       }
       selectToken(-1);
+      startPan(ev);
       return;
     }
 
-    if (tool === 'erase') {
-      paint = { erase: true };
-      eraseAt(ev);
+    if (tool === 'select') {
+      if (oi >= 0) {
+        selectToken(oi);
+        if (furn) startDrag(ev, oi);    /* существа в правке стоят на месте */
+        return;
+      }
+      selectToken(-1);
+      startPan(ev);
       return;
     }
+
+    if (tool === 'erase') { paint = { erase: true }; eraseAt(ev); return; }
 
     if (tool === 'ewall' || tool === 'edoor') {
       var e = edgeAt(ev);
@@ -1726,15 +2037,27 @@ function bind() {
   cv.addEventListener('pointermove', function (ev) {
     var rm = cur();
     if (!rm) return;
+    if (ptrs[ev.pointerId]) ptrs[ev.pointerId] = screenPt(ev);
+
+    if (pinch) {
+      if (ptrCount() >= 2) movePinch();
+      return;
+    }
+    if (pan) {
+      cam.x = pan.cx - (ev.clientX - pan.x);
+      cam.y = pan.cy - (ev.clientY - pan.y);
+      draw();
+      return;
+    }
     if (drag) {
       var t = rm.objs[drag.i];
       if (!t) { drag = null; return; }
       var c = creById(t.c);
       if (!c) { drag = null; return; }
       var p = point(ev);
-      var cxx = p.x / cell - drag.ox, cyy = p.y / cell - drag.oy;
-      t.x = clamp(Math.round(cxx - c.w / 2), 0, Math.max(0, rm.cols - Math.ceil(c.w)));
-      t.y = clamp(Math.round(cyy - c.h / 2), 0, Math.max(0, rm.rows - Math.ceil(c.h)));
+      growTo(Math.floor(p.x / cell), Math.floor(p.y / cell));
+      t.x = clamp(Math.round(p.x / cell - drag.ox), 0, MAX - 1);
+      t.y = clamp(Math.round(p.y / cell - drag.oy), 0, MAX - 1);
       draw();
       return;
     }
@@ -1744,26 +2067,30 @@ function bind() {
     }
   });
 
-  cv.addEventListener('pointerup', function () {
-    if (drag || paint) {
-      drag = null; paint = null;
-      save();
-      var list = document.getElementById('toklist');
-      if (list) list.innerHTML = listHtml(cur());
-    }
-  });
+  cv.addEventListener('pointerup', endPtr);
+  cv.addEventListener('pointercancel', endPtr);
 
-  cv.addEventListener('pointercancel', function () { drag = null; paint = null; });
+  /* колесо мыши и щипок на тачпаде — масштаб вокруг указателя */
+  cv.addEventListener('wheel', function (ev) {
+    ev.preventDefault();
+    var p = screenPt(ev);
+    var step = ev.deltaMode === 1 ? 0.06 : 0.0015;
+    zoomAt(cam.z * Math.exp(-ev.deltaY * step), p.x, p.y);
+    draw();
+    syncZoom();
+  }, { passive: false });
 
+  /* двойной щелчок по фишке открывает её лист */
   cv.addEventListener('dblclick', function (ev) {
     var oi = objAt(ev);
-    if (oi >= 0) { removeToken(oi); return; }
-    var e = edgeAt(ev);
-    if (e) toggleEdge(e, 'wall');
+    if (oi < 0) return;
+    var t = cur().objs[oi], c = t ? creById(t.c) : null;
+    if (c) { selectToken(oi); openSheet(c.id); }
   });
 
   cv.addEventListener('contextmenu', function (ev) {
     ev.preventDefault();
+    if (!st().edit) return;
     var oi = objAt(ev);
     if (oi >= 0) removeToken(oi);
   });
@@ -1789,5 +2116,8 @@ function bind() {
 
   applyCursor();
 }
+
+/* вид поля наружу — пригодится при отладке в консоли */
+D.mapView = function () { return { cam: cam, cell: cell, vw: VW, vh: VH }; };
 
 })();
