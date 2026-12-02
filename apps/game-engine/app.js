@@ -40,6 +40,7 @@
   var startSceneId = '';     // сцена, с которой начали (на неё же возвращаемся)
   var FAULT_KINDS = ['compile', 'pipeline', 'lost'];   // виды нарочной поломки (адрес ?crash=)
   var lastFailKind = '';     // вид последнего сбоя: от него зависит, как перезапускать
+  var clockReset = null;     // сброс часов кадра своего запуска (возврат на вкладку)
 
   var SCALE_MIN = 0.01;      // предел авто-масштаба: кадр в единицы пикселей
   var SCALE_MAX = 4;         // верхний предел: 4× — проверка за старое слабое устройство
@@ -367,6 +368,14 @@
 
     wireCacheButton();
 
+    // вернулись на вкладку — начинаем мерить заново и перерисовываем.
+    // Слушатель один на страницу: перезапуск движка не должен навешивать новые.
+    document.addEventListener('visibilitychange', function () {
+      if (clockReset) clockReset();    // часы кадра своего запуска: иначе скачок сцены
+      if (perf) perf.reset();
+      if (renderer) renderer.forceDraw();
+    });
+
     await startEngine(startSceneId);
 
     // нарочная поломка из адреса: ?crash=compile|pipeline|lost
@@ -400,6 +409,7 @@
     hud.clearFail();
 
     var last = performance.now();
+    clockReset = function () { last = performance.now(); };
     var lastBusy = 0;      // сколько последний кадр занимал видеоядро, мс (для панели)
     var lastInt = 16.7;    // интервал прошлого нарисованного кадра, мс
     var intScale = 1;      // на каком масштабе он был измерен
@@ -746,13 +756,6 @@
       // устройство потеряно или ждать нечего — цикл всё равно продолжаем
       queue.onSubmittedWorkDone().then(done, done);
     }
-
-    // вернулись на вкладку — начинаем мерить заново и перерисовываем
-    document.addEventListener('visibilitychange', function () {
-      last = performance.now();
-      perf.reset();
-      renderer.forceDraw();
-    });
 
     requestAnimationFrame(frame);
     // потерю устройства и незамеченные ошибки проверки ловит GE.watchDevice (gpu.js),
