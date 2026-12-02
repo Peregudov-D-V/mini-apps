@@ -107,6 +107,19 @@ button:active{transform:translateY(1px)}
 
 .err{margin:12px 0 0;padding:9px 12px;border-radius:10px;border:1px solid var(--err);color:var(--err);font-size:14px}
 
+/* короткий код комнаты: крупно и с разрядкой — его диктуют голосом и читают с экрана */
+.roomcode{
+  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  font-size:32px;
+  line-height:1.2;
+  letter-spacing:.18em;
+  margin:4px 0 10px;
+  color:var(--accent);
+  user-select:all;
+  -webkit-user-select:all;
+  word-break:break-all;
+}
+
 /* файлы: выбор, ход передачи */
 .filepick{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}
 .filepick input[type=file]{

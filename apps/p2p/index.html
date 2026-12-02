@@ -11,8 +11,8 @@
 <!-- прямой канал между браузерами: общий модуль сайта, сервер не нужен
      ?v= — версия: модуль и страница живут в разных репозиториях, и без неё
      браузер может взять из кеша старый p2p.js рядом с новой страницей -->
-<script src="/ui/p2p.js?v=1.2.0"></script>
-<link rel="stylesheet" href="app.css?v=1.1.0">
+<script src="/ui/p2p.js?v=1.3.0"></script>
+<link rel="stylesheet" href="app.css?v=1.2.0">
 </head>
 <body>
 <div class="wrap">
@@ -22,7 +22,7 @@
   </header>
 
   <main class="app">
-    <p class="intro" data-i18n="p2p.intro">Two browsers talk straight to each other — no server in the middle. Hand the code over by any means: messenger, QR, in person.</p>
+    <p class="intro" data-i18n="p2p.intro">Two browsers talk straight to each other — no server in the middle. When the project server is on, one short code is enough: only the handshake goes through it, the data never does.</p>
 
     <!-- 1. кто я и что делаю -->
     <section id="start">
@@ -44,6 +44,16 @@
     <section id="hostpane" hidden>
       <p class="state"><span data-i18n="p2p.state">State</span>: <b id="hstate" data-i18n="p2p.state.host">waiting for guests</b></p>
       <button id="invite" data-i18n="p2p.invite.btn">Invite a guest</button>
+      <!-- короткий код: сервер включён — рукопожатие через него, гость вводит 6 знаков -->
+      <div id="quickbox" hidden>
+        <h2 data-i18n="p2p.quick.title">Room code — say it to the guest</h2>
+        <p class="roomcode" id="roomcode"></p>
+        <div class="btns">
+          <button id="copyRoom" data-i18n="p2p.copy">Copy code</button>
+          <button id="copyRoomLink" class="ghost" data-i18n="p2p.copyLink">Copy link</button>
+        </div>
+        <p class="hint" data-i18n="p2p.quick.hint">The guest types this code on the same page: the handshake goes through the server, and the data still goes straight from browser to browser. The code works for one guest.</p>
+      </div>
       <div id="invbox" hidden>
         <h2 data-i18n="p2p.invite.title">Invitation code — give it to the guest</h2>
         <textarea id="invcode" class="code" rows="4" readonly spellcheck="false"></textarea>
@@ -53,22 +63,27 @@
         </div>
         <p class="hint" id="invsize"></p>
       </div>
-      <h2 data-i18n="p2p.answer.title">Guest answer — paste it here</h2>
-      <textarea id="anscode" rows="3" spellcheck="false" data-i18n-ph="p2p.answer.ph" placeholder="Answer code from the guest"></textarea>
-      <button id="doAccept" data-i18n="p2p.answer.btn">Accept answer</button>
+      <div id="ansbox">
+        <h2 data-i18n="p2p.answer.title">Guest answer — paste it here</h2>
+        <textarea id="anscode" rows="3" spellcheck="false" data-i18n-ph="p2p.answer.ph" placeholder="Answer code from the guest"></textarea>
+        <button id="doAccept" data-i18n="p2p.answer.btn">Accept answer</button>
+      </div>
     </section>
 
     <!-- 3. гость: код-ответ для хозяина -->
     <section id="guestpane" hidden>
       <p class="state"><span data-i18n="p2p.state">State</span>: <b id="gstate" data-i18n="p2p.state.guest">give the answer code back</b></p>
-      <h2 data-i18n="p2p.answer2.title">Your answer code — give it back to the host</h2>
-      <textarea id="gcode" class="code" rows="4" readonly spellcheck="false"></textarea>
-      <div class="btns">
-        <button id="copyGuest" data-i18n="p2p.copy">Copy code</button>
-        <button id="copyGuestLink" class="ghost" data-i18n="p2p.copyLink">Copy link</button>
+      <div id="ganswer">
+        <h2 data-i18n="p2p.answer2.title">Your answer code — give it back to the host</h2>
+        <textarea id="gcode" class="code" rows="4" readonly spellcheck="false"></textarea>
+        <div class="btns">
+          <button id="copyGuest" data-i18n="p2p.copy">Copy code</button>
+          <button id="copyGuestLink" class="ghost" data-i18n="p2p.copyLink">Copy link</button>
+        </div>
+        <p class="hint" id="gsize"></p>
+        <p class="hint" data-i18n="p2p.wait.hint">As soon as the host pastes it, the room opens by itself.</p>
       </div>
-      <p class="hint" id="gsize"></p>
-      <p class="hint" data-i18n="p2p.wait.hint">As soon as the host pastes it, the room opens by itself.</p>
+      <p class="hint" id="gquick" hidden data-i18n="p2p.quick.guest">The answer went to the server by itself — nothing to copy. The room opens as soon as the host is in.</p>
     </section>
 
     <!-- 4. комната: люди и переписка -->
@@ -103,6 +118,6 @@
     <p id="err" class="err" hidden></p>
   </main>
 </div>
-<script src="app.js?v=1.1.0"></script>
+<script src="app.js?v=1.2.0"></script>
 </body>
 </html>

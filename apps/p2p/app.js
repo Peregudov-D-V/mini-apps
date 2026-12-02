@@ -43,12 +43,61 @@
     box.scrollTop = box.scrollHeight;
   }
 
-  function err(code) {
-    var box = $('err');
-    if (!box) return;
-    box.textContent = T('p2p.err.' + code, 'Error: ' + code);
-    show(box, true);
-    setTimeout(function () { show(box, false); }, 9000);
+  // ошибка на экране: код строкой («timeout») или ошибка браузера, где code — число
+  // (11 — InvalidStateError: соединение уже не в том состоянии, нужно начинать заново)
+  function err(code, e) {
+    var box = $('err'), text;
+    if (e && e.name === 'InvalidStateError') code = 11;
+    else if (e && typeof e.code === 'number') code = e.code;
+    if (typeof code === 'number') {
+      text = code === 11
+        ? T('p2p.err.state', 'the connection got into the wrong state — close the room and start it again')
+        : T('p2p.err.browser', 'the browser refused the connection') + ' (' + code + ')';
+    } else {
+      text = T('p2p.err.' + code, 'Error: ' + code);
+    }
+    if (box) {
+      box.textContent = text;
+      show(box, true);
+      setTimeout(function () { show(box, false); }, 9000);
+    }
+    // след в телеметрии: по нему видно, на каком шаге и в каком браузере не сложилось
+    if (window.UI && UI.track) {
+      UI.track('p2p-error', {
+        data: String(code),
+        err: { msg: String((e && e.name) || '') + ': ' + String((e && e.message) || text), stack: String((e && e.stack) || '') }
+      });
+    }
+  }
+
+  // адрес сервера для короткого кода: уже выбранный мост, иначе — самый быстрый.
+  // Не дольше SIG_WAIT мс: не нашёлся — работаем ручными кодами, как раньше.
+  var SIG_WAIT = 9000;
+  var sigP = null;
+  function signalReady() {
+    if (sigP) return sigP;
+    sigP = new Promise(function (res) {
+      var done = false, mem = '';
+      function fin(u) {
+        if (done) return;
+        done = true;
+        if (u && P2P.signal) P2P.signal(u);
+        res(u || '');
+      }
+      try { mem = localStorage.getItem('door.url') || ''; } catch (e) { mem = ''; }
+      setTimeout(function () { fin(''); }, SIG_WAIT);
+      if (!window.UI || !UI.bridges) { fin(''); return; }
+      var br = UI.bridges();
+      if (mem) {
+        br.ping(mem).then(function (ms) {
+          if (ms) { fin(mem); return; }
+          br.fastest().then(function (r) { fin(r && r.url); }, function () { fin(''); });
+        }, function () { fin(''); });
+      } else {
+        br.fastest().then(function (r) { fin(r && r.url); }, function () { fin(''); });
+      }
+    });
+    return sigP;
   }
 
   function nameOf(id) {
@@ -100,11 +149,17 @@
 
   function startHost() {
     state.role = 'host';
+    show($('start'), false);
+    signalReady().then(function () { hostRoom(); });
+  }
+
+  function hostRoom() {
     state.room = P2P.host({ name: me });
     state.room.on('peer', function (p) {
       say(T('p2p.joined', 'joined') + ': ' + p.name, 'sys');
       show($('roompane'), true);
       show($('invbox'), false);
+      show($('quickbox'), false);
       $('anscode').value = '';
       $('hstate').textContent = T('p2p.state.n', 'guests') + ': ' + state.room.peers.length;
       fillTargets();
@@ -113,7 +168,8 @@
     state.room.on('roster', members);
     state.room.on('message', onMessage);
     state.room.on('file-offer', addRx);
-    show($('start'), false);
+    state.room.on('room-gone', function () { err('roomgone'); });
+    state.room.on('room-fail', function (x) { err((x && x.err && x.err.code) || 'timeout', x && x.err); });
     show($('hostpane'), true);
     invite();
   }
@@ -121,12 +177,23 @@
   function invite() {
     if (!state.room) return;
     show($('invbox'), false);
+    show($('quickbox'), false);
+    if (state.inv && state.inv.stopRoom) state.inv.stopRoom();   // старое приглашение больше не ждём
     state.room.invite().then(function (inv) {
+      state.inv = inv;
+      if (inv.room) {                              // сервер включён — короткий код
+        $('roomcode').textContent = inv.room;
+        $('roomcode').dataset.link = P2P.link_to(inv.room);
+        show($('quickbox'), true);
+        show($('ansbox'), false);                  // ответ придёт сам
+        return;
+      }
       $('invcode').value = inv.code;
       $('invcode').dataset.link = P2P.link_to(inv.code);
+      show($('ansbox'), true);                     // сервер выключен — коды руками
       show($('invbox'), true);
       sizeLine('invsize', inv.code);
-    }, function (e) { err((e && e.code) || 'timeout'); });
+    }, function (e) { err((e && e.code) || 'timeout', e); });
   }
 
   function accept() {
@@ -137,8 +204,9 @@
       box.value = '';
       $('invcode').value = '';                      // код уже отработал — второй раз не нужен
       show($('invbox'), false);
+      show($('quickbox'), false);
       show($('roompane'), true);
-    }, function (e) { err((e && e.code) || 'timeout'); });
+    }, function (e) { err((e && e.code) || 'timeout', e); });
   }
 
   // ------------------------------------------------------------------- гость
@@ -146,13 +214,25 @@
   function startGuest(code) {
     show($('err'), false);
     if (!P2P || !P2P.join) { err('no-rtc'); return; }
+    show($('start'), false);
+    signalReady().then(function () { guestJoin(code); });
+  }
+
+  function guestJoin(code) {
     P2P.join(code, { name: me }).then(function (mem) {
       state.role = 'guest';
       state.mem = mem;
-      $('gcode').value = mem.code;
-      sizeLine('gsize', mem.code);
-      show($('start'), false);
       show($('guestpane'), true);
+      if (mem.room) {                              // короткий код: ответ ушёл сам
+        $('gstate').textContent = T('p2p.state.joining', 'connecting…');
+        show($('ganswer'), false);
+        show($('gquick'), true);
+      } else {
+        $('gcode').value = mem.code;
+        sizeLine('gsize', mem.code);
+        show($('ganswer'), true);
+        show($('gquick'), false);
+      }
       mem.on('open', function () {
         $('gstate').textContent = T('p2p.state.online', 'connected');
         show($('roompane'), true);
@@ -165,20 +245,25 @@
       mem.on('file-offer', addRx);
       mem.on('closed', function () { $('roomstate').textContent = T('p2p.state.off', 'closed'); });
       mem.on('failed', function () { err('timeout'); });
-    }, function (e) { err((e && e.code) || 'bad-code'); });
+      mem.on('busy', function () { err('busy'); });
+    }, function (e) { err((e && e.code) || 'bad-code', e); });
   }
 
   // ------------------------------------------------------------------ остановка
 
   function stop() {
+    if (state.inv && state.inv.stopRoom) { try { state.inv.stopRoom(); } catch (e) {} }
     if (state.room) { try { state.room.close(); } catch (e) {} }
     if (state.mem) { try { state.mem.close(); } catch (e) {} }
-    state = { role: '', room: null, mem: null, peers: [] };
+    state = { role: '', room: null, mem: null, peers: [], inv: null };
     $('log').innerHTML = '';
     $('members').innerHTML = '';
     $('fxfer').innerHTML = '';
+    $('roomcode').textContent = '';
+    $('gcode').value = '';
+    $('anscode').value = '';
     show($('ftarget'), false);
-    ['hostpane', 'guestpane', 'roompane', 'invbox'].forEach(function (id) { show($(id), false); });
+    ['hostpane', 'guestpane', 'roompane', 'invbox', 'quickbox'].forEach(function (id) { show($(id), false); });
     show($('start'), true);
     store(KEY, '');
   }
@@ -458,7 +543,8 @@
       ? T('p2p.state.n', 'guests') + ': ' + state.room.peers.length
       : T('p2p.state.host', 'waiting for guests');
     if (state.mem) $('gstate').textContent = state.mem.link.opened
-      ? T('p2p.state.online', 'connected') : T('p2p.state.guest', 'give the answer code back');
+      ? T('p2p.state.online', 'connected')
+      : (state.mem.room ? T('p2p.state.joining', 'connecting…') : T('p2p.state.guest', 'give the answer code back'));
     if (state.room && $('invcode').value) sizeLine('invsize', $('invcode').value);
     if (state.mem && state.mem.code) sizeLine('gsize', state.mem.code);
     members(state.room ? state.room.members : (state.mem ? state.mem.members : []));
@@ -489,6 +575,9 @@
     });
     $('invite').addEventListener('click', invite);
     $('doAccept').addEventListener('click', accept);
+    $('copyRoom').addEventListener('click', function () { copyFrom(this, function () { return $('roomcode').textContent; }); });
+    $('copyRoomLink').addEventListener('click', function () { copyFrom(this, function () { return $('roomcode').dataset.link || ''; }); });
+    signalReady();   // сразу ищем сервер: к нажатию кнопки адрес обычно уже есть
 
     function copyFrom(btn, text) {
       copyText(text()).then(function (ok) {
@@ -507,12 +596,15 @@
     $('stop').addEventListener('click', stop);
     $('diag').addEventListener('click', diag);
 
-    // пришли по ссылке с кодом — подставляем его в поле
+    // пришли по ссылке с кодом — подставляем его в поле: короткий код (#r=…) или приглашение (#j=…)
+    var mr = String(location.hash || '').match(/[#&]r=([^&]+)/);
     var m = String(location.hash || '').match(/[#&]j=([^&]+)/);
-    if (m) {
+    if (mr) {
+      $('joincode').value = decodeURIComponent(mr[1]);
+      show($('joinbox'), true);
+    } else if (m) {
       $('joincode').value = m[1];
       show($('joinbox'), true);
-      $('whoami').textContent = '';
     }
     $('whoami').textContent = me ? '· ' + me : '';
   }
