@@ -143,12 +143,20 @@
     }
   };
 
+  HUD.prototype.paused = function () { return this._paused; };
+
+  // одно состояние паузы на всю страницу: кнопка в панели, кнопка на кадре и значок
+  HUD.prototype.setPaused = function (value) {
+    var v = !!value;
+    this._paused = v;
+    GE.label(this.el.btnPause, v ? 'game-engine.resume' : 'game-engine.pause',
+      v ? 'Resume' : 'Pause');
+    this.el.btnPause.classList.toggle('on', v);
+    if (this._onPause) this._onPause(v);
+  };
+
   HUD.prototype.togglePause = function () {
-    this._paused = !this._paused;
-    GE.label(this.el.btnPause, this._paused ? 'game-engine.resume' : 'game-engine.pause',
-      this._paused ? 'Resume' : 'Pause');
-    this.el.btnPause.classList.toggle('on', this._paused);
-    if (this._onPause) this._onPause(this._paused);
+    this.setPaused(!this._paused);
   };
 
   // Надпись о сбое. kind — откуда он пришёл: shader, validation, lost, hang, frame,

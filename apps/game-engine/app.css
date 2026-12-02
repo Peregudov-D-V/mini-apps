@@ -95,7 +95,7 @@ h1{margin:0;font-size:17px;font-weight:600;flex:1;min-width:0;letter-spacing:.04
 .corner.br{bottom:6px;right:6px;border-bottom-width:1px;border-right-width:1px}
 
 .overlay{
-  position:absolute;inset:0;padding:18px;overflow:auto;
+  position:absolute;inset:0;padding:18px;overflow:auto;z-index:4;
   background:var(--panel);color:var(--bad);font-size:12px;white-space:pre-wrap;
 }
 .overlay h3{margin:0 0 10px;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--bad)}
@@ -103,6 +103,81 @@ h1{margin:0;font-size:17px;font-weight:600;flex:1;min-width:0;letter-spacing:.04
 .overlay li{margin:3px 0}
 /* кнопки в надписи о сбое («перезапустить»): текст ошибки — красный, кнопка — обычная */
 .overlay .acts{margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;white-space:normal}
+
+/* ---------- управление пальцем поверх кадра ---------- */
+
+/* слой прозрачен для касаний: их ловят только сами кнопки и джойстик */
+.touch{position:absolute;inset:0;z-index:3;pointer-events:none}
+.touch[hidden]{display:none}
+
+.tc-top{
+  position:absolute;top:calc(8px + env(safe-area-inset-top,0px));
+  left:calc(8px + env(safe-area-inset-left,0px));
+  right:calc(8px + env(safe-area-inset-right,0px));
+  display:flex;gap:8px;align-items:start;
+}
+.tc-group{display:flex;gap:8px}
+/* пауза и полный экран — строго по середине кадра, сдвиги соседей на них не влияют */
+.tc-mid{position:absolute;left:50%;transform:translateX(-50%)}
+
+.tc-btn{
+  pointer-events:auto;
+  display:flex;align-items:center;justify-content:center;
+  width:44px;height:44px;min-height:0;padding:0;flex:0 0 auto;
+  border:1px solid var(--line);border-radius:12px;
+  background:var(--panel);color:var(--tx);opacity:.78;
+  font:600 21px/1 ui-monospace,"JetBrains Mono","Cascadia Mono",Consolas,monospace;
+  cursor:pointer;touch-action:none;-webkit-tap-highlight-color:transparent;
+  user-select:none;-webkit-user-select:none;
+}
+.tc-btn svg{width:20px;height:20px;fill:currentColor;pointer-events:none}
+.tc-btn.on,.tc-btn:active{opacity:1;border-color:var(--cyan);color:var(--cyan)}
+
+/* значок показывает действие: работаем — пауза, стоим — пуск; полный экран туда и обратно */
+.tc-btn .ic-play,.tc-btn .ic-exit{display:none}
+.tc-btn.on .ic-play,.tc-btn.on .ic-exit{display:block}
+.tc-btn.on .ic-pause,.tc-btn.on .ic-full{display:none}
+
+.tc-stick{
+  position:absolute;left:calc(10px + env(safe-area-inset-left,0px));
+  bottom:calc(10px + env(safe-area-inset-bottom,0px));
+  width:clamp(84px,22vmin,124px);height:clamp(84px,22vmin,124px);
+  display:flex;align-items:center;justify-content:center;
+  border-radius:50%;border:1px solid var(--line);
+  background:radial-gradient(circle at 50% 50%,var(--panel2) 0%,var(--panel) 72%);
+  opacity:.72;pointer-events:auto;touch-action:none;
+}
+.tc-stick.on{opacity:1;border-color:var(--cyan)}
+.tc-knob{
+  width:46%;height:46%;border-radius:50%;pointer-events:none;
+  background:var(--panel2);border:1px solid var(--dim);
+  box-shadow:0 0 14px -2px var(--glow),inset 0 0 8px -4px var(--glow);
+}
+.tc-stick.on .tc-knob{border-color:var(--cyan);box-shadow:0 0 16px -2px var(--glow),0 0 0 1px var(--glow)}
+
+/* кнопки высоты — под большой палец правой руки; позже это прыжок и приседание */
+.tc-side{
+  position:absolute;right:calc(10px + env(safe-area-inset-right,0px));
+  bottom:calc(10px + env(safe-area-inset-bottom,0px));
+  display:flex;flex-direction:column;align-items:flex-end;gap:10px;
+}
+.tc-side .tc-btn{width:56px;height:56px;border-radius:16px;font-size:20px}
+
+/* полный экран: кадр занимает всё окно, пропорции больше не 16:9 */
+.viewport:fullscreen,.viewport:-webkit-full-screen{
+  aspect-ratio:auto;width:100vw;height:100vh;min-height:0;border-radius:0;
+}
+
+/* под кнопками зума отладочная строка не влезает — уводим её ниже */
+.viewport.has-touch .dbg{top:58px;left:14px}
+
+/* узкий телефон: кнопки мельче, иначе зум и середина кадра сходятся вплотную */
+@media (max-width:420px){
+  .tc-btn{width:38px;height:38px;border-radius:10px;font-size:19px}
+  .tc-btn svg{width:18px;height:18px}
+  .tc-side .tc-btn{width:52px;height:52px;border-radius:15px}
+  .tc-stick{width:clamp(76px,20vmin,110px);height:clamp(76px,20vmin,110px)}
+}
 
 /* ---------- метрики ---------- */
 

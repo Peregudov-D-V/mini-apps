@@ -12,6 +12,7 @@
   var camera = null;
   var perf = null;
   var gfx = null;            // настройки рендера, общие для всех сцен
+  var touch = null;          // экранное управление (js/ui/touch.js)
   var active = null;         // { def, settings, inst } — открытая сцена
   var paused = false;
   var frames = 0;
@@ -124,6 +125,8 @@
     var shown = mode === 'dynamic' ? renderer.pixelScale : 1;
     return 'fps ' + s.fps.toFixed(0) + ' · ' + s.avg.toFixed(1) + ' ms\n' +
       'p95 ' + s.p95.toFixed(1) + ' · max ' + s.worst.toFixed(1) + '\n' +
+      // угол обзора ведёт dolly zoom: по нему видно, где сейчас камера между телевиком и широким углом
+      'fov ' + Math.round(camera.fov * 180 / Math.PI) + '° · ' +
       renderer.renderW + '×' + renderer.renderH + ' · ' +
       shown.toFixed(2) + '× · ' + counts.total + ' prim\n' +
       'cpu ' + s.cpu.toFixed(2) + ' · gpu ' + gpuMs + ' · core ' + occ + state +
@@ -144,6 +147,7 @@
     GE.failCtx.scene = def.id;   // сбой запишет, какая сцена была открыта
 
     camera.reset(def.camera);
+    if (touch) touch.reset();   // джойстик и кнопки высоты начинают с нуля
     perf.reset();
     frames = 0;
     uiAt = 0;
@@ -176,6 +180,7 @@
     active.inst.reset();
     active.inst.update(0, active.settings);
     camera.reset(def.camera);
+    if (touch) touch.reset();
 
     perf.reset();
     frames = 0;
@@ -193,7 +198,11 @@
 
   // запись о сбое из gpu.js → вид исключения для надписи на экране
   function errorOf(rep) {
-    var e = new Error(rep.n > 1 ? rep.msg + '\n(повтор ×' + rep.n + ')' : rep.msg);
+    // повтор одного и того же сбоя — числом рядом с сообщением, а не второй записью
+    var msg = rep.n > 1
+      ? rep.msg + '\n' + GE.t('game-engine.repeat', '(repeat ×{0})', [String(rep.n)])
+      : rep.msg;
+    var e = new Error(msg);
     if (rep.src) e.src = rep.src;
     e.__reported = true;
     return e;
@@ -351,12 +360,23 @@
 
     perf = new GE.Perf(document.getElementById('perf-graph'));
     camera = new GE.Camera();
+    GE.camera = camera;   // для проверки из консоли: куда смотрит камера и что нажато
     GE.attachInput(canvas, camera);
+
+    // управление пальцем поверх кадра: джойстик, кнопки высоты, зум, пауза, полный экран
+    touch = GE.attachTouch({
+      camera: camera,
+      onPause: function () { hud.togglePause(); },
+      getPaused: function () { return hud.paused(); }
+    });
 
     panels.buildGfx(gfx, applyGfx);
     panels.buildSceneList(defs, startSceneId, switchScene);
 
-    hud.onPause(function (value) { paused = value; });
+    hud.onPause(function (value) {
+      paused = value;
+      if (touch) touch.setPaused(value);   // значок на кадре идёт за общим состоянием
+    });
     hud.onReset(resetScene);
     hud.onRestart(restartEngine);
 
@@ -371,6 +391,7 @@
     // вернулись на вкладку — начинаем мерить заново и перерисовываем.
     // Слушатель один на страницу: перезапуск движка не должен навешивать новые.
     document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'hidden' && touch) touch.reset();  // пальцы ушли со страницы
       if (clockReset) clockReset();    // часы кадра своего запуска: иначе скачок сцены
       if (perf) perf.reset();
       if (renderer) renderer.forceDraw();

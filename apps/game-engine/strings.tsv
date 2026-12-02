@@ -63,15 +63,16 @@ game-engine.pfOcc	core busy, %	занятость ядра, %
 game-engine.pfOccHint	share of time the GPU core is busy: 100% — the queue never empties, 50% — the core is half idle	доля времени, когда видеоядро занято: 100% — очередь не пустеет, 50% — половину времени ядро свободно
 game-engine.pfOccIdle	the picture is not changing: frames are not drawn, the GPU core is idle	картинка не меняется: кадры не рисуются, видеоядро свободно
 game-engine.camera	Camera	Камера
-game-engine.cameraNote	the same in every scene: drag orbits, wheel zooms, keys move the target	одинаково во всех сценах: мышь облетает, колесо приближает, клавиши двигают цель
+game-engine.cameraNote	the same in every scene: drag orbits, the wheel changes the lens angle, keys move the target · on a touch screen the controls sit on the frame itself	одинаково во всех сценах: мышь облетает, колесо меняет угол обзора, клавиши двигают цель; на телефоне управление лежит прямо на кадре
 game-engine.hintDragKey	drag	мышь
 game-engine.hintDrag	orbit around the target	вращает камеру вокруг цели
 game-engine.hintWheelKey	wheel	колесо
-game-engine.hintWheel	zoom in and out	приближает и отдаляет
+game-engine.hintWheel	changes the lens angle: dolly zoom, the target keeps its size	меняет угол обзора: dolly zoom, цель не меняет размер
 game-engine.hintKeysKey	WASD / arrows	WASD / стрелки
 game-engine.hintKeys	move the target, arrows rotate the view	двигают цель, стрелки поворачивают взгляд
 game-engine.pause	Pause	Пауза
 game-engine.resume	Resume	Продолжить
+game-engine.repeat	(repeat ×{0})	(повтор ×{0})
 game-engine.reset	Reset	Сброс
 game-engine.cache	Reset cache	Сбросить кэш
 game-engine.note	Sun height sweeps day into night: shadows, sky and stars follow it.	Высота солнца ведёт день в ночь: за ней идут тени, небо и звёзды.
@@ -100,3 +101,12 @@ game-engine.failReload	the engine could not be restarted	движок не уд�
 game-engine.failReloadHint	The GPU is in a broken state after the crash: reloading the page builds everything from scratch, the settings stay.	После сбоя видеоядро в негодном состоянии: перезагрузка страницы соберёт всё заново, настройки останутся.
 game-engine.reloadPage	Reload the page	Перезагрузить страницу
 game-engine.faultRun	breaking the shader on purpose…	ломаем шейдер нарочно…
+game-engine.dollyIn	Closer, wider angle (dolly zoom)	Угол шире, камера ближе (dolly zoom)
+game-engine.dollyOut	Further, narrower angle (dolly zoom)	Угол уже, камера дальше (dolly zoom)
+game-engine.fullscreen	Full screen	Во весь экран
+game-engine.exitFull	Exit full screen	Выйти из полного экрана
+game-engine.stick	Move	Движение
+game-engine.up	Up	Вверх
+game-engine.down	Down	Вниз
+game-engine.hintTouchKey	touch	палец
+game-engine.hintTouch	joystick moves, the right half looks around, the buttons change the lens angle and raise the target	джойстик двигает, правая половина облетает камерой, кнопки меняют угол обзора и поднимают цель

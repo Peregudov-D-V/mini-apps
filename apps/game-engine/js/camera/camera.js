@@ -21,6 +21,12 @@
   var DIST_MAX = 60;
   var MOVE_SPEED = 7;      // метров в секунду при движении клавишами
 
+  // Пределы угла обзора для dolly zoom. Колесо и кнопки ведут не расстояние,
+  // а пару «угол ↔ расстояние»: чем шире угол, тем ближе камера, и наоборот.
+  var FOV_MIN = 18 * DEG;  // телевик: фон сжат, перспектива почти плоская
+  var FOV_MAX = 110 * DEG; // широкий угол: близко к цели, фон стремительно разлетается
+  var DOLLY_STEP = 1.12;   // во столько раз сдвигается расстояние за шаг колеса
+
   function clamp(v, lo, hi) {
     return v < lo ? lo : (v > hi ? hi : v);
   }
@@ -43,7 +49,9 @@
   }
 
   function Camera() {
-    this.keys = {};          // что нажато сейчас (см. input/input.js)
+    this.keys = {};              // что нажато сейчас (см. input/input.js)
+    this.stick = { x: 0, y: 0 }; // экранный джойстик: x — вправо, y — вперёд (см. ui/touch.js)
+    this.lift = 0;               // экранные кнопки высоты: +1 вверх, −1 вниз
     this.reset();
   }
 
@@ -56,7 +64,15 @@
     this.yaw = num(v.yaw, d.yaw);
     this.pitch = clamp(num(v.pitch, d.pitch), PITCH_MIN, PITCH_MAX);
     this.distance = clamp(num(v.distance, d.distance), DIST_MIN, DIST_MAX);
-    this.fov = num(v.fov, d.fov);
+
+    // отсюда отсчитывается dolly zoom: пара «угол + расстояние» из описания сцены
+    this.fovBase = num(v.fov, d.fov);
+    this.distBase = this.distance;
+    var t = Math.tan(this.fovBase * 0.5);
+    this.distNear = Math.min(this.distBase, Math.max(0.8, this.distBase * t / Math.tan(FOV_MAX * 0.5)));
+    this.distFar = Math.max(this.distBase, this.distNear * 1.5,
+      this.distBase * t / Math.tan(FOV_MIN * 0.5));
+    this.fov = this.fovBase;
 
     // сглаженные значения сразу равны целям: переключение сцены без «полёта»
     this.sYaw = this.yaw;
@@ -82,9 +98,14 @@
     this.pitch = clamp(this.pitch + dy * 2.2, PITCH_MIN, PITCH_MAX);
   };
 
-  // колесо: шаг > 0 — отдаляемся
-  Camera.prototype.zoom = function (steps) {
-    this.distance = clamp(this.distance * Math.pow(1.12, steps), DIST_MIN, DIST_MAX);
+  // Колесо и кнопки на экране: не «ближе-дальше», а dolly zoom. Камера едет к цели
+  // и одновременно меняет угол так, чтобы цель осталась того же размера на экране;
+  // видно только смену перспективы: при широком угле фон разлетается, при узком —
+  // подтягивается к цели (знаменитый эффект «головокружения»).
+  // steps > 0 — к цели и шире, steps < 0 — отойти и сузить.
+  Camera.prototype.dolly = function (steps) {
+    this.distance = clamp(this.distance * Math.pow(DOLLY_STEP, steps),
+      this.distNear, this.distFar);
   };
 
   Camera.prototype.update = function (dt) {
@@ -106,6 +127,19 @@
       if (k.KeyA) this.shiftTarget(flatR, -step);
       if (k.KeyE) this.target[1] += step;
       if (k.KeyQ) this.target[1] -= step;
+
+      // то же самое пальцем: ручка джойстика задаёт направление, её длина — скорость,
+      // кнопки высоты ведут цель вверх и вниз (позже это станут прыжок и приседание)
+      var sx = this.stick ? this.stick.x : 0;
+      var sy = this.stick ? this.stick.y : 0;
+      var len = Math.sqrt(sx * sx + sy * sy);
+      if (len > 1) { sx /= len; sy /= len; }   // по диагонали не быстрее, чем прямо
+      if (sx || sy) {
+        this.shiftTarget(flatF, sy * step);
+        this.shiftTarget(flatR, sx * step);
+      }
+      if (this.lift) this.target[1] += this.lift * step;
+
       this.target[1] = clamp(this.target[1], 0.3, 24);
     }
 
@@ -116,7 +150,20 @@
     this.sDist += (this.distance - this.sDist) * a;
     for (var i = 0; i < 3; i++) this.sTarget[i] += (this.target[i] - this.sTarget[i]) * a;
 
+    // угол обзора считается из сглаженного расстояния: произведение tan(fov/2)·distance
+    // неизменно, поэтому цель не меняет размер на экране ни в одном кадре — даже
+    // посреди плавного dolly zoom, когда расстояние ещё догоняет нажатие
+    var keep = Math.tan(this.fovBase * 0.5) * this.distBase;
+    this.fov = clamp(2 * Math.atan(keep / this.sDist), FOV_MIN, FOV_MAX);
+
     this.computeBasis();
+  };
+
+  // отпустить экранное управление: сменили сцену, свернули окно — движение не тянем
+  Camera.prototype.clearScreen = function () {
+    this.stick.x = 0;
+    this.stick.y = 0;
+    this.lift = 0;
   };
 
   Camera.prototype.shiftTarget = function (dir, step) {
