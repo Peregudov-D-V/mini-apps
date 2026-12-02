@@ -181,9 +181,9 @@
     if (state.inv && state.inv.stopRoom) state.inv.stopRoom();   // старое приглашение больше не ждём
     state.room.invite().then(function (inv) {
       state.inv = inv;
-      if (inv.room) {                              // сервер включён — короткий код
-        $('roomcode').textContent = inv.room;
-        $('roomcode').dataset.link = P2P.link_to(inv.room);
+      if (inv.short) {                             // сервер включён — короткий код
+        $('roomcode').textContent = inv.short;
+        $('roomcode').dataset.link = P2P.link_to(inv.short);
         show($('quickbox'), true);
         show($('ansbox'), false);                  // ответ придёт сам
         return;
@@ -223,7 +223,7 @@
       state.role = 'guest';
       state.mem = mem;
       show($('guestpane'), true);
-      if (mem.room) {                              // короткий код: ответ ушёл сам
+      if (mem.short) {                              // короткий код: ответ ушёл сам
         $('gstate').textContent = T('p2p.state.joining', 'connecting…');
         show($('ganswer'), false);
         show($('gquick'), true);
@@ -544,7 +544,7 @@
       : T('p2p.state.host', 'waiting for guests');
     if (state.mem) $('gstate').textContent = state.mem.link.opened
       ? T('p2p.state.online', 'connected')
-      : (state.mem.room ? T('p2p.state.joining', 'connecting…') : T('p2p.state.guest', 'give the answer code back'));
+      : (state.mem.short ? T('p2p.state.joining', 'connecting…') : T('p2p.state.guest', 'give the answer code back'));
     if (state.room && $('invcode').value) sizeLine('invsize', $('invcode').value);
     if (state.mem && state.mem.code) sizeLine('gsize', state.mem.code);
     members(state.room ? state.room.members : (state.mem ? state.mem.members : []));
