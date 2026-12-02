@@ -564,14 +564,27 @@
           if (renderer.pixelScale > fitPrims) { renderer.pixelScale = fitPrims; renderer.resize(); }
         }
       } else if (mode === 'dynamic') {
-        // содержимое застыло: запоминаем рабочий масштаб движения и начинаем наполнение
+        // содержимое застыло: запоминаем рабочий масштаб движения
         dynScale = renderer.pixelScale;
-        fillSteps = planFill();
-        fillPasses = fillSteps > 1 ? fillSteps * fillSteps + 1 : 1;
-        fillK = 0;
-        fillFixed = false;
-        mode = 'fill';
-        renderer.beginFill(fillSteps);
+
+        // Кадр движения уже не мельче полного — так бывает при выключенном
+        // авто-масштабе с масштабом 1× и выше (и при включённом, когда регулятор
+        // добрался до потолка ≥ 1×). На экране и так полный кадр, значит
+        // дорисовывать нечего: наполнение нарисовало бы ту же самую картинку,
+        // а на тяжёлом кадре ещё и показало бы её крупными пикселями, пока идут
+        // уточнения. Сразу статика.
+        if (renderer.dynW >= renderer.fullW && renderer.dynH >= renderer.fullH) {
+          var s = Math.max(renderer.pixelScale, SCALE_MIN);
+          fullCost = Math.max(lastBusy, lastInt) / (s * s);   // цена полного кадра, мс
+          mode = 'static';
+        } else {
+          fillSteps = planFill();
+          fillPasses = fillSteps > 1 ? fillSteps * fillSteps + 1 : 1;
+          fillK = 0;
+          fillFixed = false;
+          mode = 'fill';
+          renderer.beginFill(fillSteps);
+        }
       }
 
       // Наполнение статики: полотно уже полного размера, но кадр в нём собран ещё не
