@@ -85,12 +85,18 @@ game-engine.errNoWebGPU	This browser has no navigator.gpu — WebGPU is unavaila
 game-engine.errNoAdapter	No GPU adapter: WebGPU may be disabled or there is no suitable driver.	Не удалось получить GPU-адаптер: WebGPU выключен или нет подходящего драйвера.
 game-engine.errLost	GPU device lost	GPU-устройство потеряно
 game-engine.restart	Restart engine	Перезапустить движок
-game-engine.fault	Test a crash	Проверить сбой
 game-engine.gpuRestart	restarting the engine…	перезапуск движка…
-game-engine.faultRun	breaking the shader on purpose…	ломаем шейдер нарочно…
 game-engine.failShader	the shader did not compile	шейдер не собрался
 game-engine.failValid	the GPU rejected a call	видеоядро отклонило вызов
 game-engine.failLost	the GPU stopped responding	видеоядро перестало отвечать
 game-engine.failFrame	a frame could not be drawn	кадр не удалось нарисовать
 game-engine.failRestart	Press Restart engine: the device and the pipelines are built again, the scene and its settings stay.	Нажмите «Перезапустить движок»: устройство и пайплайны соберутся заново, сцена и её настройки останутся.
 game-engine.failIfRepeat	Restarts in a row do not help — update the graphics driver and reload the page.	Если перезапуск не помогает раз за разом — обновите драйвер видеокарты и перезагрузите страницу.
+game-engine.errHang	the GPU has not answered for {0} s: the frame is too heavy for it	видеоядро не отвечает {0} с: кадр для него слишком тяжёлый
+game-engine.errRestartTimeout	the GPU did not answer in {0} s	видеоядро не ответило за {0} с
+game-engine.failHang	the frame hangs the GPU	кадр вешает видеоядро
+game-engine.failHangHint	The frame is too heavy: on restart the render scale drops to 0.25 and auto scale is off — raise them yourself.	Кадр слишком тяжёлый: после перезапуска масштаб рендера падает до 0.25, авто-масштаб выключен — поднимайте сами.
+game-engine.failReload	the engine could not be restarted	движок не удалось перезапустить
+game-engine.failReloadHint	The GPU is in a broken state after the crash: reloading the page builds everything from scratch, the settings stay.	После сбоя видеоядро в негодном состоянии: перезагрузка страницы соберёт всё заново, настройки останутся.
+game-engine.reloadPage	Reload the page	Перезагрузить страницу
+game-engine.faultRun	breaking the shader on purpose…	ломаем шейдер нарочно…

@@ -38,8 +38,8 @@
   var engineRun = 0;         // поколение движка: перезапуск гасит прежний цикл кадров
   var restarting = false;    // перезапуск уже идёт — второй не нужен
   var startSceneId = '';     // сцена, с которой начали (на неё же возвращаемся)
-  var FAULT_KINDS = ['compile', 'pipeline', 'lost'];   // виды нарочной поломки
-  var faultIndex = 0;        // кнопка «проверить сбой» проходит их по кругу
+  var FAULT_KINDS = ['compile', 'pipeline', 'lost'];   // виды нарочной поломки (адрес ?crash=)
+  var lastFailKind = '';     // вид последнего сбоя: от него зависит, как перезапускать
 
   var SCALE_MIN = 0.01;      // предел авто-масштаба: кадр в единицы пикселей
   var SCALE_MAX = 4;         // верхний предел: 4× — проверка за старое слабое устройство
@@ -244,19 +244,11 @@
     });
   }
 
-  // ---- нарочная поломка шейдера: проверка того, что сбой виден и лечится ----
-  // Три вида по кругу: ошибка компиляции WGSL, отказ проверки WebGPU, потеря
-  // устройства (это же случается, когда шейдер зависает и драйвер сбрасывается).
-  function wireFaultButton() {
-    var btn = document.getElementById('btn-fault');
-    if (!btn) return;
-    btn.addEventListener('click', function () {
-      var kind = FAULT_KINDS[faultIndex % FAULT_KINDS.length];
-      faultIndex += 1;
-      provokeFault(kind);
-    });
-  }
-
+  // ---- нарочная поломка шейдера (только по адресу) ---------------------------
+  // ?crash=compile|pipeline|lost ломает движок через 1.5 с после запуска:
+  // ошибка компиляции WGSL, отказ проверки, потеря устройства. Нужно для проверки
+  // сбора сбоев и перезапуска на живом железе; в обычной работе не включается.
+  // Вид из адреса: первое слово после ?crash= ("compile", "pipeline", "lost").
   // адрес вида ?crash=compile|pipeline|lost — поломка сама, через 1.5 с после запуска
   function crashFromAddress() {
     var m = /[?&]crash=([a-z]+)/.exec(location.search);
@@ -277,7 +269,13 @@
 
   // ---- перезапуск движка: новое устройство, новые пайплайны, та же сцена ----
   // Не перезагрузка страницы: настройки, камера и выбранная сцена остаются,
-  // а мёртвое устройство (после краха шейдера) выбрасывается целиком.
+  // а мёртвое устройство (после краха шейдера или перегруза) выбрасывается целиком.
+  //
+  // Три ступени, потому что после сброса драйвера новое устройство не всегда выходит:
+  //   1) собрать заново (после перегруза — с заведомо лёгким кадром, см. safeGfx);
+  //   2) не получилось за 8 с или упало — ещё один заход;
+  //   3) и это не помогло — перезагрузить страницу: настройки в памяти устройства,
+  //      ничего не потеряется, а повреждённое состояние видеоядра уйдёт с вкладкой.
   async function restartEngine() {
     if (restarting) return;
     restarting = true;
@@ -285,20 +283,56 @@
     hud.clearFail();
     hud.setGpuStatus(GE.t('game-engine.gpuRestart', 'restarting the engine…'));
 
-    var oldRenderer = renderer, oldGpu = gpu;
-    renderer = null;
-    gpu = null;
-    try { if (oldRenderer) oldRenderer.dispose(); } catch (e) {}
-    stopDevice(oldGpu);
+    // перегруз или потеря устройства: вернуть картинку меньшим кадром,
+    // иначе тот же кадр повесит видеоядро ещё раз
+    var heavy = lastFailKind === 'hang' || lastFailKind === 'lost' || lastFailKind === 'frame';
+    if (heavy) safeGfx();
 
-    try {
-      await startEngine(active ? active.def.id : startSceneId);
-    } catch (err) {
-      console.error(err);
-      if (!err.__reported) GE.gpuFail('start', err);
-      hud.fail(err, 'start');
+    var ok = false;
+    for (var attempt = 1; attempt <= 2 && !ok; attempt++) {
+      var oldRenderer = renderer, oldGpu = gpu;
+      renderer = null;
+      gpu = null;
+      try { if (oldRenderer) oldRenderer.dispose(); } catch (e) {}
+      stopDevice(oldGpu);
+
+      try {
+        await withTimeout(startEngine(active ? active.def.id : startSceneId), 8000);
+        ok = true;
+      } catch (err) {
+        console.error('[restart]', attempt, err);
+        if (attempt === 2) {
+          if (!err.__reported) GE.gpuFail('start', err);
+          hud.fail(err, 'reload');
+        }
+      }
     }
+
     restarting = false;
+    if (ok) lastFailKind = '';
+  }
+
+  // ждать не дольше: зависший запрос устройства не должен оставлять человека с пустым экраном
+  function withTimeout(promise, ms) {
+    return new Promise(function (resolve, reject) {
+      var timer = setTimeout(function () {
+        reject(new Error(GE.t('game-engine.errRestartTimeout',
+          'the GPU did not answer in {0} s', [String(Math.round(ms / 1000))])));
+      }, ms);
+      promise.then(function (v) { clearTimeout(timer); resolve(v); },
+        function (e) { clearTimeout(timer); reject(e); });
+    });
+  }
+
+  // после перегруза: кадр мельче и авто-масштаб выключен — включать обратно
+  // должен человек, когда увидит, что картинка жива
+  function safeGfx() {
+    var changed = gfx.scale > 0.25 || gfx.auto > 0.5;
+    gfx.scale = 0.25;
+    gfx.auto = 0;
+    if (!changed) return;
+    panels.saveGfx(gfx);
+    panels.syncGfx(gfx);
   }
 
   // ---- запуск: сначала обвязка страницы, потом движок ------------------------
@@ -326,10 +360,12 @@
     hud.onRestart(restartEngine);
 
     // сбой GPU приходит записью из gpu.js: надпись на экране плюс кнопка перезапуска
-    GE.onGpuFail(function (rep) { hud.fail(errorOf(rep), rep.kind); });
+    GE.onGpuFail(function (rep) {
+      lastFailKind = rep.kind;
+      hud.fail(errorOf(rep), rep.kind);
+    });
 
     wireCacheButton();
-    wireFaultButton();
 
     await startEngine(startSceneId);
 
@@ -506,6 +542,7 @@
       active.inst.update(paused ? 0 : dt, active.settings);
 
       var counts = GE.writeFrame(renderer, active.inst, camera, gfx);
+      GE.failCtx.prims = counts.total;   // перегруз пишется числом тел: по нему видно причину
 
       // ---- что рисуем в этом кадре -----------------------------------------------
       // Сверка содержимого на процессоре: объекты, камера, солнце, окружение.
@@ -624,6 +661,32 @@
     // кадр выполнится, — очередь не растёт, а камера, ползунки и меню остаются живыми.
     var busy = false;   // кадр подан, но ещё не выполнен
 
+    // ---- сторож зависшего кадра ------------------------------------------------
+    // Перегруз: шейдер считает слишком долго. Кадр подаётся целиком и прервать его
+    // нельзя, onSubmittedWorkDone молчит, а страница при этом жива — только картинка
+    // стоит. Несколько секунд молчания — это уже не медленный кадр, а зависание:
+    // говорим об этом и останавливаем цикл, чтобы человек увидел кнопку «перезапустить».
+    var WATCHDOG_MS = 4000;
+    var watchdog = 0;
+    var hung = false;
+
+    function disarmWatchdog() {
+      if (watchdog) { clearTimeout(watchdog); watchdog = 0; }
+    }
+
+    function armWatchdog() {
+      if (watchdog) return;
+      watchdog = setTimeout(function () {
+        watchdog = 0;
+        if (myRun !== engineRun || hung) return;
+        hung = true;
+        busy = false;
+        GE.gpuFail('hang', new Error(GE.t('game-engine.errHang',
+          'the GPU has not answered for {0} s: the frame is too heavy for it',
+          [String(Math.round(WATCHDOG_MS / 1000))])));
+      }, WATCHDOG_MS);
+    }
+
     // Простой после кадра: настройка «core limit» разрешает шейдеру занимать ядро
     // не всё время. Внутри кадра работа не дробится — прервать шейдер нельзя, но между
     // кадрами железо отдыхает, и вместе с ним дышат композитор, меню и вся система.
@@ -641,7 +704,7 @@
     // ошибка в кадре не должна молча убивать цикл: показываем её и останавливаемся.
     // Сбои шейдера приходят не сюда (их ловит gpu.js), а вот негодные данные кадра — сюда.
     function frame(now) {
-      if (myRun !== engineRun) return;   // движок перезапущен: этот цикл больше не нужен
+      if (myRun !== engineRun || hung) return;   // движок перезапущен или кадр завис
       if (busy) { nextFrame(); return; }
 
       var drew = false;
@@ -669,8 +732,10 @@
 
       busy = true;
       var sentAt = performance.now();
+      armWatchdog();
 
       function done() {
+        disarmWatchdog();
         busy = false;
         lastBusy = performance.now() - sentAt;   // столько кадр занимал видеоядро
         var wait = idleFor(lastBusy, gfx.duty);

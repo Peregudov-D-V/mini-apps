@@ -151,8 +151,9 @@
     if (this._onPause) this._onPause(this._paused);
   };
 
-  // Надпись о сбое. kind — откуда он пришёл: shader, validation, lost, frame, start.
-  // Всегда с кнопкой «перезапустить»: без неё пойманный сбой бесполезен.
+  // Надпись о сбое. kind — откуда он пришёл: shader, validation, lost, hang, frame,
+  // start (движок не поднялся) и reload (перезапуск не помог — нужна перезагрузка).
+  // Всегда с кнопкой: без неё пойманный сбой бесполезен.
   HUD.prototype.fail = function (err, kind) {
     var self = this;
     var overlay = this.el.overlay;
@@ -162,13 +163,17 @@
     var title = document.createElement('h3');
     title.textContent = kind === 'lost' ?
       GE.t('game-engine.failLost', 'the GPU stopped responding')
-      : kind === 'shader' ?
-        GE.t('game-engine.failShader', 'the shader did not compile')
-        : kind === 'validation' ?
-          GE.t('game-engine.failValid', 'the GPU rejected a call')
-          : kind === 'frame' ?
-            GE.t('game-engine.failFrame', 'a frame could not be drawn')
-            : GE.t('game-engine.failTitle', 'the engine did not start');
+      : kind === 'hang' ?
+        GE.t('game-engine.failHang', 'the frame hangs the GPU')
+        : kind === 'shader' ?
+          GE.t('game-engine.failShader', 'the shader did not compile')
+          : kind === 'validation' ?
+            GE.t('game-engine.failValid', 'the GPU rejected a call')
+            : kind === 'frame' ?
+              GE.t('game-engine.failFrame', 'a frame could not be drawn')
+              : kind === 'reload' ?
+                GE.t('game-engine.failReload', 'the engine could not be restarted')
+                : GE.t('game-engine.failTitle', 'the engine did not start');
 
     var msg = document.createElement('div');
     msg.textContent = String((err && err.message) || err);
@@ -182,9 +187,20 @@
     if (err && err.noFetch) {
       hints = [hints[0], hints[1]];
     }
-    if (kind === 'lost' || kind === 'frame' || kind === 'validation' || kind === 'shader') {
+    if (kind === 'lost' || kind === 'frame' || kind === 'validation' || kind === 'shader'
+        || kind === 'hang') {
       hints = [
-        ['game-engine.failRestart', 'Press “Restart engine”: the device and the pipelines are built again, the scene and its settings stay.'],
+        ['game-engine.failRestart', 'Press "Restart engine": the device and the pipelines are built again, the scene and its settings stay.'],
+        ['game-engine.failIfRepeat', 'Restarts in a row do not help — update the graphics driver and reload the page.']
+      ];
+    }
+    if (kind === 'hang') {
+      hints.unshift(['game-engine.failHangHint',
+        'The frame is too heavy: on restart the render scale drops to 0.25× and auto scale is off — raise them yourself.']);
+    }
+    if (kind === 'reload') {
+      hints = [
+        ['game-engine.failReloadHint', 'The GPU is in a broken state after the crash: reloading the page builds everything from scratch, the settings stay.'],
         ['game-engine.failIfRepeat', 'Restarts in a row do not help — update the graphics driver and reload the page.']
       ];
     }
@@ -199,12 +215,17 @@
     var restart = document.createElement('button');
     restart.type = 'button';
     restart.className = 'ghost';
-    GE.label(restart, 'game-engine.restart', 'Restart engine');
-    restart.addEventListener('click', function () {
-      restart.disabled = true;
-      if (self._onRestart) self._onRestart();
-      else restart.disabled = false;
-    });
+    if (kind === 'reload') {
+      GE.label(restart, 'game-engine.reloadPage', 'Reload the page');
+      restart.addEventListener('click', function () { location.reload(); });
+    } else {
+      GE.label(restart, 'game-engine.restart', 'Restart engine');
+      restart.addEventListener('click', function () {
+        restart.disabled = true;
+        if (self._onRestart) self._onRestart();
+        else restart.disabled = false;
+      });
+    }
     acts.appendChild(restart);
 
     overlay.appendChild(title);

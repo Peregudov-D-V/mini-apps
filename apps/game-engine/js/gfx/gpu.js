@@ -49,6 +49,7 @@
   //   validation — проверка WebGPU не пропустила вызов (uncapturederror, error scope);
   //   lost       — устройство потеряно: драйвер сбросился, шейдер завис, вкладку выгрузили;
   //   frame      — кадр бросил исключение на процессоре;
+  //   hang       — кадр не вернулся за несколько секунд: перегруз, шейдер считает слишком долго;
   //   start      — движок не поднялся вовсе (нет WebGPU, не загрузились файлы шейдеров).
   // Каждый сбой уходит двум слушателям: экран показывает надпись с кнопкой «перезапустить»,
   // телеметрия получает запись. Повторы одинакового сбоя гасим — иначе сломанный кадр
@@ -58,8 +59,8 @@
   var failSeen = {};         // ключ сбоя -> { n, sentAt }
   var TEL_EVERY = 10000;     // мс: чаще раза в 10 с одинаковый сбой не отправляем
 
-  // что было на экране в момент сбоя: сцена, масштаб, адаптер (ставит app.js)
-  GE.failCtx = { scene: '', scale: 1, adapter: '' };
+  // что было на экране в момент сбоя: сцена, масштаб, число тел, адаптер (ставит app.js)
+  GE.failCtx = { scene: '', scale: 1, prims: 0, adapter: '' };
 
   GE.onGpuFail = function (cb) { failHandlers.push(cb); };
 
@@ -85,6 +86,7 @@
       reason: (extra && extra.reason) || '',
       scene: GE.failCtx.scene || '',
       scale: GE.failCtx.scale || 1,
+      prims: GE.failCtx.prims || 0,
       n: seen.n,
       repeat: seen.sentAt > 0
     };
@@ -110,6 +112,7 @@
       var data = 'gpu=' + rep.kind +
         (rep.scene ? '; scene=' + rep.scene : '') +
         '; scale=' + (rep.scale || 1).toFixed(2) +
+        (rep.prims ? '; prims=' + rep.prims : '') +
         (GE.failCtx.adapter ? '; ' + GE.failCtx.adapter : '') +
         (rep.reason ? '; reason=' + rep.reason : '') +
         (rep.n > 1 ? '; n=' + rep.n : '');
