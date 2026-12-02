@@ -18,15 +18,14 @@
   var frames = 0;
   var uiAt = 0;              // когда последний раз обновляли строку состояния и отладку
 
-  // Ход кадра. dynamic — содержимое меняется: работает авто-масштаб (в движении разрешение
-  // сбрасывается, чтобы держать частоту); fill — содержимое застыло и полный кадр
+  // Ход кадра. dynamic — содержимое меняется: авто-масштаб держит частоту в полосе
+  // 30…45 (кадр движения мельче — рисуется чаще); fill — содержимое застыло и полный кадр
   // дорисовывается по частям (своя доля точек за проход); static — кадр собран целиком,
   // рисовать больше нечего.
   var mode = 'dynamic';
   var dynScale = 1;          // рабочий масштаб движения: к нему возвращаемся из статики
-  var warm = 0;              // сколько кадров после смены состояния не идёт в счёт авто-масштаба
   var lastWork = 0;          // цена последнего кадра, мс: что дороже — процессор или видеоядро
-  var probeScale = 0;        // масштаб, к которому вернёмся, если проба не влезла (0 — пробы нет)
+  var auto = null;           // авто-масштаб (js/perf/autoscale.js): ПИД по частоте кадров
   var fillSteps = 1;         // шаг решётки наполнения
   var fillPasses = 1;        // сколько всего проходов: крупный кадр + уточнения
   var fillK = 0;             // какой проход наполнения рисуем сейчас
@@ -110,7 +109,7 @@
     // размер кадра мог измениться, а разрешение в сверку содержимого не входит
     mode = 'dynamic';
     dynScale = renderer.pixelScale;
-    warm = 2;
+    if (auto) auto.reset();   // у нового набора настроек своя цена кадра
     fullCost = 0;   // цена полного кадра неизвестна — узнаем в ближайшей статике
     renderer.forceDraw();
   }
@@ -123,6 +122,13 @@
     var state = mode === 'static' ? ' · idle'
       : (mode === 'fill' ? ' · fill ' + fillK + '/' + fillPasses : '');
     var shown = mode === 'dynamic' ? renderer.pixelScale : 1;
+    // авто-масштаб: включён — какая полоса, что решил регулятор и какие
+    // масштабы сейчас в игре (кадр движения / потолок из ползунка); выключен — просто масштаб
+    var autoInfo = gfx.auto > 0.5
+      ? 'on · ' + GE.AUTO_FPS_MIN + '–' + GE.AUTO_FPS_MAX + ' fps · ' +
+        (auto ? auto.report() + ' · ' : '') +
+        renderer.pixelScale.toFixed(2) + '× / ' + clampScale(gfx.scale).toFixed(2) + '×'
+      : 'off · ' + clampScale(gfx.scale).toFixed(2) + '×';
     return 'fps ' + s.fps.toFixed(0) + ' · ' + s.avg.toFixed(1) + ' ms\n' +
       'p95 ' + s.p95.toFixed(1) + ' · max ' + s.worst.toFixed(1) + '\n' +
       // угол обзора ведёт dolly zoom: по нему видно, где сейчас камера между телевиком и широким углом
@@ -130,9 +136,8 @@
       renderer.renderW + '×' + renderer.renderH + ' · ' +
       shown.toFixed(2) + '× · ' + counts.total + ' prim\n' +
       'cpu ' + s.cpu.toFixed(2) + ' · gpu ' + gpuMs + ' · core ' + occ + state +
-      '\nwork ' + lastWork.toFixed(1) + ' ms · auto ' + (gfx.auto > 0.5 ? 'on' : 'off') +
-      (mode !== 'dynamic' ? ' · move back to ' + dynScale.toFixed(2) + '×' : '') +
-      (probeScale > 0 ? ' · probe back to ' + probeScale.toFixed(2) + '×' : '');
+      '\nwork ' + lastWork.toFixed(1) + ' ms · auto ' + autoInfo +
+      (mode !== 'dynamic' ? ' · move back to ' + dynScale.toFixed(2) + '×' : '');
   }
 
   // ---- открыть сцену: свой набор объектов, своё окружение, своё положение камеры ----
@@ -155,7 +160,7 @@
     // новая сцена — снова динамика с выбранного масштаба
     mode = 'dynamic';
     dynScale = clampScale(gfx ? gfx.scale : 1);
-    warm = 2;
+    if (auto) auto.reset();   // у новой сцены своя цена кадра
     fullCost = 0;   // у новой сцены своя цена кадра
     renderer.forceDraw();
 
@@ -187,7 +192,7 @@
     uiAt = 0;
     mode = 'dynamic';
     dynScale = clampScale(gfx ? gfx.scale : 1);
-    warm = 2;
+    if (auto) auto.reset();
     fullCost = 0;
     renderer.forceDraw();
     panels.setStatus(active.inst.status ? active.inst.status(active.settings) : '');
@@ -432,6 +437,7 @@
     var last = performance.now();
     clockReset = function () { last = performance.now(); };
     var lastBusy = 0;      // сколько последний кадр занимал видеоядро, мс (для панели)
+    var idleWait = 0;      // нарочный простой прошлого кадра, мс (настройка «core limit»)
     var lastInt = 16.7;    // интервал прошлого нарисованного кадра, мс
     var intScale = 1;      // на каком масштабе он был измерен
 
@@ -446,108 +452,41 @@
       return Math.min(FILL_SIDE_MAX, Math.max(1, step));
     }
 
-    // Авто-масштаб решает по интервалу между кадрами — и только по нему.
+    // ---- авто-масштаб ---------------------------------------------------------
+    // Держит частоту в полосе 30…45 кадров в секунду. Решает GE.AutoScale
+    // (js/perf/autoscale.js) — ПИД-регулятор: ниже полосы масштаб меньше
+    // (кадр мельче — рисуется чаще), выше — больше, до выбранного потолка
+    // качества. Внутри полосы не трогается вовсе, поэтому на 144 Гц экране
+    // разрешение больше не гонится вниз ради 120 кадров, которых никто не просил.
     //
-    // Почему не по времени ядра: очередь сообщает о готовности кадра синхронно с показом,
-    // и любое измерение «от подачи до готовности» получает пол в один период экрана.
-    // На быстрой видеокарте лёгкий и средний кадр дают одно и то же число, по нему
-    // разрешение опускалось до предела (та самая история с 0.17×), а подъём — когда
-    // порог стоял ниже этого пола — не срабатывал никогда.
-    //
-    // Интервал же ограничен снизу обновлением экрана: уложился в него — интервал ровно
-    // один период, не уложился — сразу два. Эта ступенька и есть настоящий сигнал «влезает».
-    // Поэтому шаг вверх — ПРОБА: подняли масштаб, посмотрели следующий интервал; если
-    // промахнулись — возвращаемся и запоминаем, что выше этого масштаба лучше не лезть,
-    // пока не изменится нагрузка.
-    var dynT = 0, dynSum = 0, dynN = 0;
+    // Почему по интервалу между кадрами, а не по времени ядра: очередь сообщает
+    // о готовности кадра синхронно с показом, и любое измерение «от подачи до
+    // готовности» получает пол в один период экрана — лёгкий и средний кадр дают
+    // одно и то же число. Интервал же ограничен снизу обновлением экрана и честно
+    // показывает, влезает кадр в него или нет.
     var vsyncMs = 16.7;   // период обновления экрана: меньшее из виденных значений
     var WORK_PASS = 100;     // мс: сколько может стоить один проход наполнения
     var FILL_SIDE_MAX = 12;  // потолок шага решётки: 12·12 = 144 прохода, мельче незачем
-    var probeAt = 0;      // масштаб до пробы (0 — пробы нет)
-    var blocked = 0;      // на этом масштабе уже не влезало: снова не пробуем
-    var blockedPrims = -1;
-    var downFrom = 0;     // масштаб до последнего шага вниз
-    var downAvg = 0;      // какой интервал заставил этот шаг сделать
-    var downBlocked = false;   // снижение больше не помогает — вниз не идём
 
-    function adapt(intervalMs, dynamic, prims) {
-      if (!(gfx.auto > 0.5) || !dynamic || !(intervalMs > 0)) {
-        dynT = 0; dynSum = 0; dynN = 0;
-        return;
-      }
+    // свой регулятор на каждый запуск движка: после перезапуска цена кадра
+    // другая (другое устройство, мелкий кадр) — старые выводы не указ
+    auto = new GE.AutoScale({ min: SCALE_MIN, max: SCALE_MAX });
+    GE.auto = auto;   // для проверки из консоли: что видит и что решает регулятор
+
+    // measuredMs — интервал без нарочного простоя; dynamic — содержимое меняется
+    function adapt(measuredMs, dynamic) {
+      if (!auto || !(gfx.auto > 0.5) || !dynamic || !(measuredMs > 0)) return;
 
       // самый короткий интервал и есть период экрана; ниже 6 мс не опускаемся —
       // туда попадают совпавшие метки времени, а не настоящие кадры
-      if (intervalMs < vsyncMs && intervalMs > 5) vsyncMs = intervalMs;
+      if (measuredMs < vsyncMs && measuredMs > 5) vsyncMs = measuredMs;
 
-      // первые кадры после смены состояния (возврат из статики, смена масштаба)
-      // длиннее обычных: новый размер полотна, новая текстура — их не считаем
-      if (warm > 0) { warm -= 1; return; }
-
-      // нагрузка сменилась — старый предел больше не указ
-      if (prims !== blockedPrims) {
-        blocked = 0; blockedPrims = prims;
-        downFrom = 0; downBlocked = false;
-      }
-
-      dynT += intervalMs / 1000;
-      dynSum += intervalMs;
-      dynN += 1;
-      if (dynT < 0.4) return;
-
-      var avg = dynSum / dynN;
-      dynT = 0; dynSum = 0; dynN = 0;
-
-      var slow = vsyncMs * 1.2;   // кадр уже не помещается в обновление экрана
-      var fast = vsyncMs * 1.03;  // кадр уложился в обновление с запасом
-      // выше выбранного масштаба авто-масштаб не поднимается: ползунок — это потолок
-      // качества, а не только стартовая точка
-      var ceil = gfx.auto > 0.5 ? Math.max(1, clampScale(gfx.scale)) : renderer.pixelScale;
       var before = renderer.pixelScale;
-
-      if (avg > slow) {
-        if (probeAt > 0) {
-          // проба не влезла: назад, и выше этого масштаба не лезем
-          blocked = before;
-          blockedPrims = prims;
-          renderer.pixelScale = probeAt;
-          probeAt = 0;
-        } else if (before > SCALE_MIN && !downBlocked) {
-          if (downFrom > 0 && avg > downAvg * 0.85) {
-            // прошлый шаг вниз на 30% не дал даже 15% выигрыша — значит дело не в
-            // разрешении (столько стоит сам кадр). Возвращаем картинку покрупнее
-            // и вниз больше не идём, пока не сменится нагрузка
-            renderer.pixelScale = downFrom;
-            downFrom = 0;
-            downBlocked = true;
-          } else {
-            // просто тяжело: снижаем сразу настолько, насколько перегружены — цена
-            // кадра растёт как площадь, поэтому √(цель/сейчас) и есть нужное отношение.
-            // Шаг не более ×0.4 за раз: иначе случайный тяжёлый кадр уронит картинку.
-            // Но перегруз вчетверо и больше — это уже не случайность: сразу туда, где влезает
-            var fit = Math.sqrt(vsyncMs / avg) * 0.9;
-            var floor = avg > vsyncMs * 4 ? 0.05 : 0.4;
-            downFrom = before;
-            downAvg = avg;
-            renderer.pixelScale = Math.max(SCALE_MIN, before * Math.max(fit, floor));
-            blocked = 0;
-          }
-        }
-      } else if (avg <= fast && before < ceil - 0.001) {
-        var next = Math.min(ceil, before * 1.25);
-        if (!(blocked > 0 && next >= blocked * 0.98)) {
-          probeAt = before;   // вернёмся сюда, если не влезет
-          renderer.pixelScale = next;
-        }
-      } else {
-        downFrom = 0;   // влезло — история шага вниз больше не нужна
-      }
-
-      if (renderer.pixelScale !== before) {
-        dynScale = renderer.pixelScale;
-        probeScale = probeAt;
-        renderer.resize();
-        warm = 2;   // кадр с новым размером текстуры в счёт не идёт
+      var next = auto.push(measuredMs, before, clampScale(gfx.scale), primsPrev);
+      if (next !== before) {
+        renderer.pixelScale = next;
+        dynScale = next;
+        renderer.resize();   // полотно другого размера: кадр перерисуется сам
       }
     }
 
@@ -567,6 +506,21 @@
       // размер полотна мог измениться (окно, поворот экрана): подгоняем буфер кадра,
       // и если он действительно поменялся — старую картинку надо перерисовать
       if (renderer.resize()) renderer.forceDraw();
+
+      // Авто-масштаб включён — размер кадра движения выбирает он (js/perf/autoscale.js).
+      // Выключен — разрешение всегда ровно то, что выбрано ползунком. Проверяем каждый
+      // кадр: ни один другой путь (скачок тел, возврат из статики, наполнение) не
+      // должен пережить снятый флаг, иначе флаг ничего не значит
+      var autoOn = gfx.auto > 0.5;
+      var chosen = clampScale(gfx.scale);
+      if (!autoOn) {
+        dynScale = chosen;
+        if (renderer.pixelScale !== chosen) {
+          renderer.pixelScale = chosen;
+          renderer.resize();
+          renderer.forceDraw();
+        }
+      }
 
       // камера живая всегда; на паузе сцена замирает, но ползунки продолжают работать
       camera.update(dt);
@@ -588,13 +542,13 @@
           // Но если полный кадр не влезает в обновление экрана, начинать с него нельзя:
           // первые кадры движения стоили бы секунды. Тогда стартуем с того масштаба,
           // который в обновление влезает (цена кадра растёт как площадь).
-          if (fullCost > 0) {
+          if (autoOn && fullCost > 0) {
             var fit = Math.sqrt(vsyncMs / fullCost);
             if (fit < dynScale) dynScale = clampScale(fit);
           }
           mode = 'dynamic';
-          warm = 2;
-          perf.reset();   // замеры заново, без промежуточных и статичных кадров
+          if (auto) auto.restart();   // замеры заново, без промежуточных и статичных кадров
+          perf.reset();
           if (renderer.pixelScale !== dynScale) { renderer.pixelScale = dynScale; renderer.resize(); }
         }
 
@@ -602,7 +556,8 @@
         // цена кадра растёт как число тел × площадь, поэтому в прежнем разрешении
         // один такой кадр мог бы подвесить телефон на секунды. Опускаем разрешение
         // по числу тел (не ниже десятой доли) — авто-масштаб потом поднимет обратно.
-        if (counts.total > primsPrev * 2 && counts.total > 256) {
+        // Только при включённом авто-масштабе: со снятым флагом разрешение не трогаем.
+        if (autoOn && counts.total > primsPrev * 2 && counts.total > 256) {
           var keep = Math.max(0.1, Math.sqrt(primsPrev / counts.total));
           var fitPrims = clampScale(renderer.pixelScale * keep);
           if (fitPrims < dynScale) dynScale = fitPrims;
@@ -681,7 +636,9 @@
       }
 
       primsPrev = counts.total;
-      adapt(rawMs, changed, counts.total);
+      // Для авто-масштаба — интервал без нарочного простоя «core limit»: это
+      // выбранная пауза, а не нехватка мощности, и разрешение за неё не снижают
+      adapt(rawMs - idleWait, changed);
       return draw;
     }
 
@@ -770,6 +727,7 @@
         busy = false;
         lastBusy = performance.now() - sentAt;   // столько кадр занимал видеоядро
         var wait = idleFor(lastBusy, gfx.duty);
+        idleWait = wait > 1 ? wait : 0;
         if (wait > 1) setTimeout(nextFrame, wait);   // простой: ядро свободно для других
         else nextFrame();
       }
