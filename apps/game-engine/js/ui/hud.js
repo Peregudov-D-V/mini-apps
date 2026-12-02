@@ -36,6 +36,7 @@
     this._paused = false;
     this._onPause = null;
     this._onReset = null;
+    this._onRestart = null;
 
     var self = this;
     this.el.btnPause.addEventListener('click', function () { self.togglePause(); });
@@ -69,6 +70,8 @@
 
   HUD.prototype.onPause = function (cb) { this._onPause = cb; };
   HUD.prototype.onReset = function (cb) { this._onReset = cb; };
+  // перезапуск движка: собрать устройство и пайплайны заново, не уходя со страницы
+  HUD.prototype.onRestart = function (cb) { this._onRestart = cb; };
 
   // ---- метрики ------------------------------------------------------------
 
@@ -148,13 +151,24 @@
     if (this._onPause) this._onPause(this._paused);
   };
 
-  HUD.prototype.fail = function (err) {
+  // Надпись о сбое. kind — откуда он пришёл: shader, validation, lost, frame, start.
+  // Всегда с кнопкой «перезапустить»: без неё пойманный сбой бесполезен.
+  HUD.prototype.fail = function (err, kind) {
+    var self = this;
     var overlay = this.el.overlay;
     overlay.hidden = false;
     overlay.textContent = '';
 
     var title = document.createElement('h3');
-    title.textContent = GE.t('game-engine.failTitle', 'the engine did not start');
+    title.textContent = kind === 'lost' ?
+      GE.t('game-engine.failLost', 'the GPU stopped responding')
+      : kind === 'shader' ?
+        GE.t('game-engine.failShader', 'the shader did not compile')
+        : kind === 'validation' ?
+          GE.t('game-engine.failValid', 'the GPU rejected a call')
+          : kind === 'frame' ?
+            GE.t('game-engine.failFrame', 'a frame could not be drawn')
+            : GE.t('game-engine.failTitle', 'the engine did not start');
 
     var msg = document.createElement('div');
     msg.textContent = String((err && err.message) || err);
@@ -168,16 +182,44 @@
     if (err && err.noFetch) {
       hints = [hints[0], hints[1]];
     }
+    if (kind === 'lost' || kind === 'frame' || kind === 'validation' || kind === 'shader') {
+      hints = [
+        ['game-engine.failRestart', 'Press “Restart engine”: the device and the pipelines are built again, the scene and its settings stay.'],
+        ['game-engine.failIfRepeat', 'Restarts in a row do not help — update the graphics driver and reload the page.']
+      ];
+    }
     hints.forEach(function (h) {
       var li = document.createElement('li');
       li.textContent = GE.t(h[0], h[1]);
       list.appendChild(li);
     });
 
+    var acts = document.createElement('div');
+    acts.className = 'acts';
+    var restart = document.createElement('button');
+    restart.type = 'button';
+    restart.className = 'ghost';
+    GE.label(restart, 'game-engine.restart', 'Restart engine');
+    restart.addEventListener('click', function () {
+      restart.disabled = true;
+      if (self._onRestart) self._onRestart();
+      else restart.disabled = false;
+    });
+    acts.appendChild(restart);
+
     overlay.appendChild(title);
     overlay.appendChild(msg);
     overlay.appendChild(list);
+    overlay.appendChild(acts);
     this.setGpuStatus('—');
+  };
+
+  // движок поднялся после сбоя: убрать надпись
+  HUD.prototype.clearFail = function () {
+    var overlay = this.el.overlay;
+    if (!overlay) return;
+    overlay.hidden = true;
+    overlay.textContent = '';
   };
 
   GE.HUD = HUD;

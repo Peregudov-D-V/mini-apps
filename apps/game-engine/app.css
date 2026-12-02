@@ -101,6 +101,8 @@ h1{margin:0;font-size:17px;font-weight:600;flex:1;min-width:0;letter-spacing:.04
 .overlay h3{margin:0 0 10px;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--bad)}
 .overlay ul{margin:10px 0 0;padding-left:18px;color:var(--dim)}
 .overlay li{margin:3px 0}
+/* кнопки в надписи о сбое («перезапустить»): текст ошибки — красный, кнопка — обычная */
+.overlay .acts{margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;white-space:normal}
 
 /* ---------- метрики ---------- */
 

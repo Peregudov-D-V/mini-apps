@@ -93,13 +93,35 @@
     this.renderH = 1;
   }
 
+  // Создание движка в два шага: init держит область проверки WebGPU, build — сам сбор.
+  // Всё, что построено неверно, возвращается из области с текстом, а не остаётся
+  // в консоли браузера, где его никто не прочтёт.
   Renderer.prototype.init = async function (shaderUrl) {
+    var device = this.device;
+    if (device.pushErrorScope) device.pushErrorScope('validation');
+
+    try {
+      await this.build(shaderUrl);
+    } catch (e) {
+      if (device.popErrorScope) { try { await device.popErrorScope(); } catch (e2) {} }
+      throw e;
+    }
+
+    var verr = device.popErrorScope ? await device.popErrorScope() : null;
+    if (verr) {
+      GE.gpuFail('validation', verr);
+      throw verr;
+    }
+    return this;
+  };
+
+  Renderer.prototype.build = async function (shaderUrl) {
     var device = this.device;
 
     var url = shaderUrl || './shaders/scene.wgsl';
     var code = await GE.loadShader(url);
     var name = url.replace(/^.*\//, '');
-    var module = device.createShaderModule({ code: code, label: name });
+    var module = await GE.shaderModule(device, code, name);
     await GE.assertCompiles(module, name);
 
     this.pipeline = device.createRenderPipeline({
@@ -112,7 +134,7 @@
 
     // проходы «текстура → экран» и слияние наполнения — из одного маленького шейдера
     var blitCode = await GE.loadShader('./shaders/blit.wgsl');
-    var blitModule = device.createShaderModule({ code: blitCode, label: 'blit.wgsl' });
+    var blitModule = await GE.shaderModule(device, blitCode, 'blit.wgsl');
     await GE.assertCompiles(blitModule, 'blit.wgsl');
 
     this.blitPipeline = device.createRenderPipeline({
@@ -195,7 +217,65 @@
 
     this.uploadAll();
     this.initTiming();
-    return this;
+  };
+
+  // Перед перезапуском: отпустить текстуры и ссылки. Само устройство гасит app.js —
+  // оно владеет всем, что здесь нарисовано.
+  Renderer.prototype.dispose = function () {
+    var tex = [this.texDyn, this.texA, this.texB, this.texSmall];
+    for (var i = 0; i < tex.length; i++) {
+      try { if (tex[i]) tex[i].destroy(); } catch (e) {}
+    }
+    this.texDyn = null; this.viewDyn = null;
+    this.texA = null; this.viewA = null;
+    this.texB = null; this.viewB = null;
+    this.texSmall = null; this.viewSmall = null;
+    this.bgDyn = null; this.bgA = null; this.bgB = null;
+    this.bgFromA = null; this.bgFromB = null;
+    this.pipeline = null; this.blitPipeline = null; this.mergePipeline = null;
+    this.bindGroup = null; this.timing = null;
+  };
+
+  // ---- нарочная поломка: проверка того, что сбой виден, а перезапуск работает ----
+  // kind: 'compile'  — шейдер с ошибкой в языке (ошибка компиляции, есть строка WGSL);
+  //       'pipeline' — вызов, который не проходит проверку WebGPU;
+  //       'lost'     — устройство уничтожено: ровно тот же путь, что у зависшего
+  //                    драйвера или у шейдера, который считает бесконечно.
+  Renderer.prototype.fault = async function (kind) {
+    var device = this.device;
+
+    if (kind === 'lost') {
+      device.destroy();          // device.lost сработает сам, надпись покажет кнопку
+      return 'lost';
+    }
+
+    if (kind === 'pipeline') {
+      var m2 = await GE.shaderModule(device, '@vertex fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {\n' +
+        '  return vec4f(0.0, 0.0, 0.0, 1.0);\n}\n', 'fault.wgsl');
+      if (device.pushErrorScope) device.pushErrorScope('validation');
+      // точки входа, которой нет: пайплайн не собрать — это отказ проверки, а не компиляции
+      device.createRenderPipeline({
+        label: 'fault pipeline',
+        layout: 'auto',
+        vertex: { module: m2, entryPoint: 'vs_missing' },
+        primitive: { topology: 'triangle-list' }
+      });
+      var err = device.popErrorScope ? await device.popErrorScope() : null;
+      if (!err) return 'pipeline (проверка промолчала)';
+      err.src = 'fault.wgsl';
+      err.line = 0;
+      err.col = 0;
+      GE.gpuFail('validation', err);
+      return 'pipeline';
+    }
+
+    // по умолчанию — ошибка компиляции WGSL: неизвестное имя в возвращаемом значении
+    var code = '/* нарочная поломка: проверка сбора сбоев */\n' +
+      '@fragment\nfn fs_broken() -> @location(0) vec4f {\n' +
+      '  return vec4f(no_such_name, 0.0, 0.0, 1.0);\n}\n';
+    var module = await GE.shaderModule(device, code, 'fault.wgsl');
+    await GE.assertCompiles(module, 'fault.wgsl');   // бросит и отправит запись сам
+    return 'compile';
   };
 
   // Время прохода на GPU: две метки времени вокруг render pass.

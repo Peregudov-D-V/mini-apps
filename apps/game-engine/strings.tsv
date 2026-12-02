@@ -84,3 +84,13 @@ game-engine.errNoFetch	Could not load shader files. Open the app by its web addr
 game-engine.errNoWebGPU	This browser has no navigator.gpu — WebGPU is unavailable.	В браузере нет navigator.gpu — WebGPU недоступен.
 game-engine.errNoAdapter	No GPU adapter: WebGPU may be disabled or there is no suitable driver.	Не удалось получить GPU-адаптер: WebGPU выключен или нет подходящего драйвера.
 game-engine.errLost	GPU device lost	GPU-устройство потеряно
+game-engine.restart	Restart engine	Перезапустить движок
+game-engine.fault	Test a crash	Проверить сбой
+game-engine.gpuRestart	restarting the engine…	перезапуск движка…
+game-engine.faultRun	breaking the shader on purpose…	ломаем шейдер нарочно…
+game-engine.failShader	the shader did not compile	шейдер не собрался
+game-engine.failValid	the GPU rejected a call	видеоядро отклонило вызов
+game-engine.failLost	the GPU stopped responding	видеоядро перестало отвечать
+game-engine.failFrame	a frame could not be drawn	кадр не удалось нарисовать
+game-engine.failRestart	Press Restart engine: the device and the pipelines are built again, the scene and its settings stay.	Нажмите «Перезапустить движок»: устройство и пайплайны соберутся заново, сцена и её настройки останутся.
+game-engine.failIfRepeat	Restarts in a row do not help — update the graphics driver and reload the page.	Если перезапуск не помогает раз за разом — обновите драйвер видеокарты и перезагрузите страницу.

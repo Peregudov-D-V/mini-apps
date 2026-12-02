@@ -33,6 +33,14 @@
   var fillFixed = false;     // план наполнения уже поправлен по первому проходу
   var primsPrev = 0;         // сколько тел было в прошлом кадре
 
+  // ---- движок и его перезапуск ----
+  var gpu = null;            // адаптер и устройство: после сбоя их делают заново
+  var engineRun = 0;         // поколение движка: перезапуск гасит прежний цикл кадров
+  var restarting = false;    // перезапуск уже идёт — второй не нужен
+  var startSceneId = '';     // сцена, с которой начали (на неё же возвращаемся)
+  var FAULT_KINDS = ['compile', 'pipeline', 'lost'];   // виды нарочной поломки
+  var faultIndex = 0;        // кнопка «проверить сбой» проходит их по кругу
+
   var SCALE_MIN = 0.01;      // предел авто-масштаба: кадр в единицы пикселей
   var SCALE_MAX = 4;         // верхний предел: 4× — проверка за старое слабое устройство
 
@@ -94,6 +102,7 @@
     renderer.pixelScale = clampScale(gfx.scale);
     renderer.resize();
     perf.reset();
+    GE.failCtx.scale = renderer.pixelScale;   // сбой запишет, каким было разрешение
 
     // любая смена настроек — снова работаем как обычно и обязательно перерисовываем:
     // размер кадра мог измениться, а разрешение в сверку содержимого не входит
@@ -107,7 +116,7 @@
   // отладочная строка поверх кадра: коротко и латиницей, чтобы не мешать переводу
   function debugText(counts) {
     var s = perf.stats;
-    var gpu = (s.gpu === null || s.gpu === undefined) ? '—' : s.gpu.toFixed(2);
+    var gpuMs = (s.gpu === null || s.gpu === undefined) ? '—' : s.gpu.toFixed(2);
     var occ = s.occ > 0 ? Math.round(s.occ) + '%' : '—';
     var state = mode === 'static' ? ' · idle'
       : (mode === 'fill' ? ' · fill ' + fillK + '/' + fillPasses : '');
@@ -116,7 +125,7 @@
       'p95 ' + s.p95.toFixed(1) + ' · max ' + s.worst.toFixed(1) + '\n' +
       renderer.renderW + '×' + renderer.renderH + ' · ' +
       shown.toFixed(2) + '× · ' + counts.total + ' prim\n' +
-      'cpu ' + s.cpu.toFixed(2) + ' · gpu ' + gpu + ' · core ' + occ + state +
+      'cpu ' + s.cpu.toFixed(2) + ' · gpu ' + gpuMs + ' · core ' + occ + state +
       '\nwork ' + lastWork.toFixed(1) + ' ms · auto ' + (gfx.auto > 0.5 ? 'on' : 'off') +
       (mode !== 'dynamic' ? ' · move back to ' + dynScale.toFixed(2) + '×' : '') +
       (probeScale > 0 ? ' · probe back to ' + probeScale.toFixed(2) + '×' : '');
@@ -131,6 +140,7 @@
     active = { def: def, settings: settings, inst: inst };
     GE.Store.setText('activeScene', def.id);
     hud.setScene(def);
+    GE.failCtx.scene = def.id;   // сбой запишет, какая сцена была открыта
 
     camera.reset(def.camera);
     perf.reset();
@@ -178,20 +188,123 @@
     renderer.resize();
   }
 
+  // ---- вспомогательное вокруг сбоев ------------------------------------------
+
+  // запись о сбое из gpu.js → вид исключения для надписи на экране
+  function errorOf(rep) {
+    var e = new Error(rep.n > 1 ? rep.msg + '\n(повтор ×' + rep.n + ')' : rep.msg);
+    if (rep.src) e.src = rep.src;
+    e.__reported = true;
+    return e;
+  }
+
+  // погасить устройство: при перезапуске это наш собственный шаг, а не сбой
+  function stopDevice(g) {
+    if (!g || !g.device) return;
+    try {
+      g.device.__restarting = true;
+      g.device.destroy();
+    } catch (e) {}
+  }
+
+  // «Сбросить кэш» вместо Ctrl+F5: чистим Cache Storage и Service Worker,
+  // каждый файл страницы (скрипты, шейдеры, стили) заново тянем мимо кэша —
+  // так обновляется и HTTP-кэш самого браузера, иначе новая app.js
+  // могла остаться старой до 10 минут, а затем открываем страницу по новому адресу.
+  // Настройки сцены (localStorage) при этом не трогаются.
+  function wireCacheButton() {
+    var btnCache = document.getElementById('btn-cache');
+    if (!btnCache) return;
+    btnCache.addEventListener('click', function () {
+      btnCache.disabled = true;
+      var stamp = Date.now();
+      var jobs = [];
+      if (window.caches && caches.keys) {
+        jobs.push(caches.keys().then(function (keys) {
+          return Promise.all(keys.map(function (k) { return caches.delete(k); }));
+        }));
+      }
+      if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+        jobs.push(navigator.serviceWorker.getRegistrations().then(function (list) {
+          return Promise.all(list.map(function (reg) { return reg.unregister(); }));
+        }));
+      }
+      // все ресурсы этой страницы: тот же адрес, но с обходом кэша и записью в него
+      var urls = [];
+      try {
+        urls = performance.getEntriesByType('resource').map(function (e) { return e.name; })
+          .filter(function (u) { return u.indexOf(location.origin) === 0; });
+      } catch (e) {}
+      for (var i = 0; i < urls.length; i++) {
+        jobs.push(fetch(urls[i], { cache: 'reload' }).catch(function () {}));
+      }
+      Promise.all(jobs).catch(function () {}).then(function () {
+        location.replace(location.pathname + '?v=' + stamp);
+      });
+    });
+  }
+
+  // ---- нарочная поломка шейдера: проверка того, что сбой виден и лечится ----
+  // Три вида по кругу: ошибка компиляции WGSL, отказ проверки WebGPU, потеря
+  // устройства (это же случается, когда шейдер зависает и драйвер сбрасывается).
+  function wireFaultButton() {
+    var btn = document.getElementById('btn-fault');
+    if (!btn) return;
+    btn.addEventListener('click', function () {
+      var kind = FAULT_KINDS[faultIndex % FAULT_KINDS.length];
+      faultIndex += 1;
+      provokeFault(kind);
+    });
+  }
+
+  // адрес вида ?crash=compile|pipeline|lost — поломка сама, через 1.5 с после запуска
+  function crashFromAddress() {
+    var m = /[?&]crash=([a-z]+)/.exec(location.search);
+    var kind = m ? m[1] : '';
+    return FAULT_KINDS.indexOf(kind) >= 0 ? kind : '';
+  }
+
+  async function provokeFault(kind) {
+    if (!renderer || !renderer.fault) return;
+    hud.setGpuStatus(GE.t('game-engine.faultRun', 'breaking the shader on purpose…'));
+    try {
+      await renderer.fault(kind);
+    } catch (e) {
+      // ошибка компиляции уже отправлена и показана — здесь только след в консоли
+      console.error('[fault]', e);
+    }
+  }
+
+  // ---- перезапуск движка: новое устройство, новые пайплайны, та же сцена ----
+  // Не перезагрузка страницы: настройки, камера и выбранная сцена остаются,
+  // а мёртвое устройство (после краха шейдера) выбрасывается целиком.
+  async function restartEngine() {
+    if (restarting) return;
+    restarting = true;
+    engineRun += 1;            // старый цикл кадров умолкает
+    hud.clearFail();
+    hud.setGpuStatus(GE.t('game-engine.gpuRestart', 'restarting the engine…'));
+
+    var oldRenderer = renderer, oldGpu = gpu;
+    renderer = null;
+    gpu = null;
+    try { if (oldRenderer) oldRenderer.dispose(); } catch (e) {}
+    stopDevice(oldGpu);
+
+    try {
+      await startEngine(active ? active.def.id : startSceneId);
+    } catch (err) {
+      console.error(err);
+      if (!err.__reported) GE.gpuFail('start', err);
+      hud.fail(err, 'start');
+    }
+    restarting = false;
+  }
+
+  // ---- запуск: сначала обвязка страницы, потом движок ------------------------
+  // Обвязка (ползунки, камера, кнопки) делается один раз; движок поднимается
+  // отдельной функцией, потому что после сбоя его надо собрать заново.
   async function boot() {
-    hud.setGpuStatus(GE.t('game-engine.gpuAsking', 'asking for an adapter…'));
-
-    var gpu = await GE.initGPU(canvas);
-    hud.setGpuStatus(GE.describeAdapter(gpu.info) + ' · ' + gpu.format);
-
-    renderer = new GE.Renderer(gpu, canvas);
-    await renderer.init('./shaders/scene.wgsl');
-    renderer.watchSize();
-
-    perf = new GE.Perf(document.getElementById('perf-graph'));
-    camera = new GE.Camera();
-    GE.attachInput(canvas, camera);
-
     migrate();
     gfx = panels.readGfx();
 
@@ -199,52 +312,56 @@
     if (!defs.length) throw new Error('no scenes registered');
 
     var saved = GE.Store.text('activeScene', '');
-    var startId = GE.Scenes.get(saved) ? saved : defs[0].id;
+    startSceneId = GE.Scenes.get(saved) ? saved : defs[0].id;
+
+    perf = new GE.Perf(document.getElementById('perf-graph'));
+    camera = new GE.Camera();
+    GE.attachInput(canvas, camera);
 
     panels.buildGfx(gfx, applyGfx);
-    panels.buildSceneList(defs, startId, switchScene);
-
-    switchScene(startId);
-    applyGfx();
+    panels.buildSceneList(defs, startSceneId, switchScene);
 
     hud.onPause(function (value) { paused = value; });
     hud.onReset(resetScene);
+    hud.onRestart(restartEngine);
 
-    // «Сбросить кэш» вместо Ctrl+F5: чистим Cache Storage и Service Worker,
-    // каждый файл страницы (скрипты, шейдеры, стили) заново тянем мимо кэша —
-    // так обновляется и HTTP-кэш самого браузера, иначе новая app.js
-    // могла остаться старой до 10 минут, а затем открываем страницу по новому адресу.
-    // Настройки сцены (localStorage) при этом не трогаются.
-    var btnCache = document.getElementById('btn-cache');
-    if (btnCache) {
-      btnCache.addEventListener('click', function () {
-        btnCache.disabled = true;
-        var stamp = Date.now();
-        var jobs = [];
-        if (window.caches && caches.keys) {
-          jobs.push(caches.keys().then(function (keys) {
-            return Promise.all(keys.map(function (k) { return caches.delete(k); }));
-          }));
-        }
-        if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
-          jobs.push(navigator.serviceWorker.getRegistrations().then(function (list) {
-            return Promise.all(list.map(function (reg) { return reg.unregister(); }));
-          }));
-        }
-        // все ресурсы этой страницы: тот же адрес, но с обходом кэша и записью в него
-        var urls = [];
-        try {
-          urls = performance.getEntriesByType('resource').map(function (e) { return e.name; })
-            .filter(function (u) { return u.indexOf(location.origin) === 0; });
-        } catch (e) {}
-        for (var i = 0; i < urls.length; i++) {
-          jobs.push(fetch(urls[i], { cache: 'reload' }).catch(function () {}));
-        }
-        Promise.all(jobs).catch(function () {}).then(function () {
-          location.replace(location.pathname + '?v=' + stamp);
-        });
-      });
-    }
+    // сбой GPU приходит записью из gpu.js: надпись на экране плюс кнопка перезапуска
+    GE.onGpuFail(function (rep) { hud.fail(errorOf(rep), rep.kind); });
+
+    wireCacheButton();
+    wireFaultButton();
+
+    await startEngine(startSceneId);
+
+    // нарочная поломка из адреса: ?crash=compile|pipeline|lost
+    var fault = crashFromAddress();
+    if (fault) setTimeout(function () { provokeFault(fault); }, 1500);
+  }
+
+  // ---- движок: адаптер, устройство, рендерер и цикл кадров -------------------
+  // Зовётся и при первом запуске, и при перезапуске после сбоя: всё, что живёт
+  // на устройстве, строится заново.
+  async function startEngine(sceneId) {
+    var myRun = ++engineRun;   // поколение: старый цикл кадров увидит чужой номер и умолкнет
+
+    hud.setGpuStatus(GE.t('game-engine.gpuAsking', 'asking for an adapter…'));
+    var g = await GE.initGPU(canvas);
+    if (myRun !== engineRun) { stopDevice(g); return; }   // пока ждали, попросили перезапуск
+
+    gpu = g;
+    var adapterName = GE.describeAdapter(gpu.info);
+    hud.setGpuStatus(adapterName + ' · ' + gpu.format);
+    GE.failCtx.adapter = adapterName;
+
+    renderer = new GE.Renderer(gpu, canvas);
+    GE.renderer = renderer;   // для проверки из консоли складки/поломки
+    await renderer.init('./shaders/scene.wgsl');
+    if (myRun !== engineRun) { stopDevice(gpu); return; }
+    renderer.watchSize();
+
+    switchScene(sceneId);
+    applyGfx();
+    hud.clearFail();
 
     var last = performance.now();
     var lastBusy = 0;      // сколько последний кадр занимал видеоядро, мс (для панели)
@@ -518,11 +635,13 @@
     }
 
     function nextFrame() {
-      requestAnimationFrame(frame);
+      if (myRun === engineRun) requestAnimationFrame(frame);
     }
 
-    // ошибка в кадре не должна молча убивать цикл: показываем её и останавливаемся
+    // ошибка в кадре не должна молча убивать цикл: показываем её и останавливаемся.
+    // Сбои шейдера приходят не сюда (их ловит gpu.js), а вот негодные данные кадра — сюда.
     function frame(now) {
+      if (myRun !== engineRun) return;   // движок перезапущен: этот цикл больше не нужен
       if (busy) { nextFrame(); return; }
 
       var drew = false;
@@ -530,8 +649,12 @@
         drew = step(now);
       } catch (err) {
         console.error(err);
-        hud.fail(err);
-        return;
+        // после потери устройства кадр падает каждый раз — об этом уже сказано, молчим
+        if (!(gpu && gpu.device && gpu.device.__lost)) {
+          GE.gpuFail('frame', err);
+          hud.fail(err, 'frame');
+        }
+        return;   // цикл стоит до перезапуска
       }
 
       // ничего не подавали — ждать нечего: сразу к следующей проверке
@@ -567,17 +690,13 @@
     });
 
     requestAnimationFrame(frame);
-
-    if (gpu.device.lost && gpu.device.lost.then) {
-      gpu.device.lost.then(function (info) {
-        hud.fail(new Error(GE.t('game-engine.errLost', 'GPU device lost') + ': ' +
-          ((info && (info.message || info.reason)) || '?')));
-      });
-    }
+    // потерю устройства и незамеченные ошибки проверки ловит GE.watchDevice (gpu.js),
+    // он же зовёт GE.gpuFail: надпись на экране и запись в телеметрию
   }
 
   boot().catch(function (err) {
     console.error(err);
-    hud.fail(err);
+    if (!err.__reported) GE.gpuFail('start', err);
+    hud.fail(err, err.shader ? 'shader' : 'start');
   });
 })(window.GE = window.GE || {});
