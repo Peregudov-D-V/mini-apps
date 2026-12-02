@@ -29,6 +29,32 @@ p2p.members	Members	Участники
 p2p.chat.title	Messages	Сообщения
 p2p.chat.ph	Message	Сообщение
 p2p.chat.send	Send	Отправить
+p2p.files	Files	Файлы
+p2p.file.send	Send file	Отправить файл
+p2p.file.hint	The file goes straight from browser to browser in 64 KB pieces: neither side keeps it in memory, so gigabytes pass as a stream. Both tabs must stay open until the end.	Файл идёт напрямую из браузера в браузер кусками по 64 КБ: ни одна сторона не держит его в памяти, поэтому и гигабайты проходят потоком. Оба окна должны быть открыты до конца.
+p2p.file.waiting	waiting for the answer	ждём ответа
+p2p.file.ask	waiting for your answer	ждёт вашего ответа
+p2p.file.accept	Accept	Принять
+p2p.file.decline	Decline	Отклонить
+p2p.file.cancel	Cancel	Отменить
+p2p.file.sending	sending	отправляем
+p2p.file.receiving	receiving	принимаем
+p2p.file.done	done	готово
+p2p.file.stopped	stopped	остановлено
+p2p.file.cont	continuing	продолжаем
+p2p.file.paused	interrupted — reconnect and it goes on from here	прервано — переподключитесь, и продолжится с этого места
+p2p.file.retry	Send again	Отправить снова
+p2p.file.sent	file sent	файл отправлен
+p2p.file.got	file received	файл получен
+p2p.file.declined	the other side refused	собеседник отказался
+p2p.file.saved	saved to disk	сохранено на диск
+p2p.file.memready	ready — the browser saves it	готово — браузер сохранит файл
+p2p.file.savelink	Save file	Сохранить файл
+p2p.file.nosave	cannot choose where to save	не удалось выбрать, куда сохранять
+p2p.file.memhint	This browser keeps the file in memory until the end — gigabytes may not fit	Этот браузер держит файл в памяти до конца — гигабайты могут не поместиться
+p2p.file.sec	s	с
+p2p.file.min	min	мин
+p2p.file.hour	h	ч
 p2p.diag	Connection check	Проверка связи
 p2p.close	Close	Закрыть
 p2p.hostword	host	хозяин
@@ -46,6 +72,12 @@ p2p.err.many-invites	Several invitations are open — unclear which one this ans
 p2p.err.timeout	The channel did not open: the network blocks a direct path (mobile CGNAT) — a relay (TURN) is needed	Канал не открылся: сеть не пропускает прямой путь (мобильный CGNAT) — нужен ретранслятор (TURN)
 p2p.err.no-rtc	This browser has no WebRTC	В этом браузере нет WebRTC
 p2p.err.no-unzip	This browser cannot unpack such codes	Этот браузер не умеет распаковывать такие коды
+p2p.err.nofile	Choose a file first	Сначала выберите файл
+p2p.err.nopeer	No live connection to that person	Нет живого соединения с этим человеком
+p2p.err.filedeclined	The other side refused the file	Собеседник отказался от файла
+p2p.err.noanswer	The file offer got no answer	На предложение файла не ответили
+p2p.err.filefail	The transfer stopped: the channel closed or the network broke	Передача прервалась: канал закрылся или сеть оборвалась
+p2p.err.filewrite	Cannot write the file to disk	Не получается записать файл на диск
 p2p.hint.ok	A direct path works	Прямой путь есть
 p2p.hint.cgnat	Both sides sit behind NAT and no pair came up: mobile carrier (CGNAT) or a strict firewall — a relay (TURN) is needed	Обе стороны за NAT, пары не сложились: мобильный оператор (CGNAT) или строгий фаервол — нужен TURN
 p2p.hint.no-stun	We did not reach the internet: STUN did not answer (UDP blocked)	В интернет мы не вышли: STUN не ответил (UDP закрыт)

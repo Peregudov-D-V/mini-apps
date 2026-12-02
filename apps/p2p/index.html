@@ -81,6 +81,16 @@
         <input id="msg" data-i18n-ph="p2p.chat.ph" placeholder="Message">
         <button id="send" data-i18n="p2p.chat.send">Send</button>
       </div>
+
+      <h2 data-i18n="p2p.files">Files</h2>
+      <div class="filepick">
+        <select id="ftarget" hidden></select>
+        <input id="ffile" type="file">
+        <button id="fsend" data-i18n="p2p.file.send">Send file</button>
+      </div>
+      <p class="hint" data-i18n="p2p.file.hint">The file goes straight from browser to browser in 64 KB pieces: neither side keeps it in memory, so gigabytes pass as a stream. Both tabs must stay open until the end.</p>
+      <ul id="fxfer" class="xfer"></ul>
+
       <div class="btns">
         <button id="diag" class="ghost" data-i18n="p2p.diag">Connection check</button>
         <button id="stop" class="ghost" data-i18n="p2p.close">Close</button>
