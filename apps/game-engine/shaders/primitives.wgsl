@@ -34,6 +34,14 @@
 // отладочные каркасы: по 6 vec4 на тело — вид и толщина в пикселях, центр и радиус,
 // три оси с полуразмерами, цвет и верхний радиус (см. js/gfx/renderer.js → addWire)
 @group(0) @binding(4) var<storage, read> wires : array<vec4f>;
+// дерево коробок: узел = 4 vec4, два массива по 2 vec4 на узел (см. js/scene/tree.js):
+//   nodes     : [min.xyz, глубина], [max.xyz, вид узла]
+//   nodeAux   : [детейBase, детей, программаBase, программа],
+//               [объектовBase, объектов, цвет u32, 0]
+//   nodeObjs  : пары (примитив, узел BVH) — сетки, спущенные своим деревом
+@group(0) @binding(5) var<storage, read> nodes : array<vec4f>;
+@group(0) @binding(6) var<storage, read> nodeAux : array<vec4u>;
+@group(0) @binding(7) var<storage, read> nodeObjs : array<vec2u>;
 
 struct Prim {
   m : vec4f,
@@ -402,6 +410,56 @@ fn boxEnter(ro : vec3f, rd : vec3f, bmin : vec3f, bmax : vec3f) -> vec2f {
   return vec2f(max(max(lo.x, lo.y), lo.z), min(min(hi.x, hi.y), hi.z));
 }
 
+// ------------------------------------------------------------
+// ДЕРЕВО КОРОБОК (AABB)
+// Дерево строит процессор (js/scene/tree.js): корень — вся сцена, ниже октанты,
+// объекты лежат в узлах. Шейдер только ходит по нему: луч проверяет коробку узла
+// и идёт в детей только если попал. Коробки раздуты на процессоре (там же BOX_PAD):
+// отсев может ошибиться только в сторону лишней работы, но не в сторону дырки в тени.
+// ------------------------------------------------------------
+
+fn nodeMin(i : u32) -> vec3f { return nodes[i * 2u].xyz; }
+fn nodeMax(i : u32) -> vec3f { return nodes[i * 2u + 1u].xyz; }
+fn nodeType(i : u32) -> u32 { return u32(nodes[i * 2u + 1u].w); }
+fn nodeDepth(i : u32) -> f32 { return nodes[i * 2u].w; }
+
+// цвет узла — средний цвет его объектов: им рисуется коробка, когда она мелка
+fn nodeColor(i : u32) -> vec3f {
+  let c = nodeAux[i * 2u + 1u].z;
+  return vec3f(f32((c >> 16u) & 255u), f32((c >> 8u) & 255u), f32(c & 255u)) * (1.0 / 255.0);
+}
+
+fn nodeRange(i : u32, ro : vec3f, rd : vec3f) -> vec2f {
+  return boxEnter(ro, rd, nodeMin(i), nodeMax(i));
+}
+
+// прошёл ли луч мимо коробки. Зазор 1e-3 — под касание (луч глазом по краю
+// коробки) и под сдвиг теневого луча на 1e-3 от своей же поверхности.
+fn boxPass(bb : vec2f) -> bool {
+  return bb.y >= max(bb.x, 0.0) - 1e-3;
+}
+
+// сколько пикселей занимает коробка на расстоянии t (k — мир на пиксель при t = 1).
+// По этому числу работает упрощение: мельче регулятора — содержимое не ищем.
+fn nodePixels(i : u32, t : f32, k : f32) -> f32 {
+  let d = length(nodeMax(i) - nodeMin(i));
+  return d / (k * max(t, 1e-4));
+}
+
+// нормаль ближайшей грани коробки — для коробки-заместителя на расстоянии
+fn boxFaceNormal(p : vec3f, mn : vec3f, mx : vec3f) -> vec3f {
+  let d0 = p - mn;
+  let d1 = mx - p;
+  var best = d0.x;
+  var n = vec3f(-1.0, 0.0, 0.0);
+  if (d1.x < best) { best = d1.x; n = vec3f(1.0, 0.0, 0.0); }
+  if (d0.y < best) { best = d0.y; n = vec3f(0.0, -1.0, 0.0); }
+  if (d1.y < best) { best = d1.y; n = vec3f(0.0, 1.0, 0.0); }
+  if (d0.z < best) { best = d0.z; n = vec3f(0.0, 0.0, -1.0); }
+  if (d1.z < best) { n = vec3f(0.0, 0.0, 1.0); }
+  return n;
+}
+
 // Мёller–Trumbore: расстояние и барицентрические координаты попадания
 fn triCoords(ro : vec3f, rd : vec3f, v0 : vec3f, e1 : vec3f, e2 : vec3f, tmax : f32) -> TriHit {
   let miss = TriHit(1e9, 0.0, 0.0);
@@ -420,8 +478,10 @@ fn triCoords(ro : vec3f, rd : vec3f, v0 : vec3f, e1 : vec3f, e2 : vec3f, tmax : 
   return TriHit(t, u, v);
 }
 
-// обход дерева: ближайшее попадание (для цвета) или любое (для тени — выход сразу)
-fn meshLeaf(pid : u32, roW : vec3f, rdW : vec3f, base : i32, shadow : bool) -> i32 {
+// обход дерева: ближайшее попадание (для цвета) или любое (для тени — выход сразу).
+// start — узел BVH, с которого начинать: общее дерево сцены уже спустило сетку
+// своими узлами (js/scene/tree.js → fillMirror), и здесь проверяется только своя ветка.
+fn meshLeaf(pid : u32, roW : vec3f, rdW : vec3f, base : i32, shadow : bool, startNode : u32) -> i32 {
   let p = prims[pid];
   if (p.g.w < 0.5 || !facesOn()) { return 0; }   // грани выключены — остаётся каркас
   let scl = max(p.b.w, 1e-6);
@@ -442,7 +502,7 @@ fn meshLeaf(pid : u32, roW : vec3f, rdW : vec3f, base : i32, shadow : bool) -> i
   var bestV = 0.0;
   var bestTri = -1;
   var stack : array<i32, 32>;
-  stack[0] = 0;
+  stack[0] = i32(startNode);
   var sp = 1;
 
   loop {
@@ -1009,6 +1069,74 @@ fn wireOverlay(ro : vec3f, rd : vec3f, tMax : f32, k : f32, pxScale : f32, count
 }
 
 // ------------------------------------------------------------
+// РЁБРА КОРОБОК ДЕРЕВА (отладочный флаг, counts.w бит 2)
+// Рисуются так же, как рёбра тел: линии постоянной толщины в пикселях поверх
+// готового цвета кадра, со сравнением по глубине (hit.t). Вид узла — по цвету:
+//   корень (вся сцена) — тёплый и толще, коробка в коробках — голубая,
+//   коробка с примитивами — зелёная, смешанная — сиреневая.
+// Луч мимо коробки — рёбер не видно, и они не считаются вовсе.
+// Рисуются только верхние уровни (глубина до BOX_EDGE_DEPTH_MAX) и не больше
+// BOX_EDGE_DRAW_MAX коробок: при тысячах узлов все разом и не различить.
+// ------------------------------------------------------------
+
+const BOX_EDGE_DRAW_MAX : u32 = 512u;
+const BOX_EDGE_DEPTH_MAX : f32 = 6.0;
+
+fn nodeEdgesOverlay(ro : vec3f, rd : vec3f, tMax : f32, k : f32, pxScale : f32,
+                    count : u32) -> vec4f {
+  var limit = tMax;
+  if (tMax < 1e8) { limit = tMax + tMax * k * 1.5; }
+  var bestA = 0.0;
+  var bestC = vec3f(0.0);
+
+  // углы нумеруются битами знаков (x — 1, y — 2, z — 4), рёбра — пары углов
+  var edge : array<vec2i, 12> = array<vec2i, 12>(
+    vec2i(0, 1), vec2i(2, 3), vec2i(4, 5), vec2i(6, 7),
+    vec2i(0, 2), vec2i(1, 3), vec2i(4, 6), vec2i(5, 7),
+    vec2i(0, 4), vec2i(1, 5), vec2i(2, 6), vec2i(3, 7));
+
+  let n = min(count, BOX_EDGE_DRAW_MAX);
+  for (var i = 0u; i < n; i = i + 1u) {
+    let kind = nodeType(i);
+    if (kind == 0u) { continue; }                        // пустая коробка — нечего рисовать
+    let isRoot = i == 0u;
+    if (!isRoot && nodeDepth(i) > BOX_EDGE_DEPTH_MAX) { continue; }
+    let lo = nodeMin(i);
+    let hi = nodeMax(i);
+    let c = (lo + hi) * 0.5;
+    let h = (hi - lo) * 0.5;
+    // корень толще: его рёбра — рамка всей сцены
+    let halfPx = max(select(1.2, 2.0, isRoot) * pxScale, 1.0) * 0.5;
+
+    // отсечка: луч мимо коробки (с запасом на толщину линии) — рёбер не видно
+    let grow = vec3f(halfPx * k * max(dot(c - ro, rd), 0.0) * 2.0 + 1e-4);
+    let bb = boxEnter(ro, rd, lo - grow, hi + grow);
+    if (bb.y < max(bb.x, 0.0) || bb.x > limit) { continue; }
+
+    var cor : array<vec3f, 8>;
+    for (var j = 0; j < 8; j = j + 1) {
+      let sx = f32(j & 1) * 2.0 - 1.0;
+      let sy = f32((j >> 1) & 1) * 2.0 - 1.0;
+      let sz = f32((j >> 2) & 1) * 2.0 - 1.0;
+      cor[j] = c + vec3f(h.x * sx, h.y * sy, h.z * sz);
+    }
+
+    var col = vec3f(0.30, 0.85, 1.00);                   // в коробке — коробки
+    if (kind == 2u) { col = vec3f(0.40, 1.00, 0.55); } // в коробке — примитивы
+    if (kind == 3u) { col = vec3f(0.72, 0.60, 1.00); } // и то, и другое
+    if (isRoot) { col = vec3f(1.00, 0.78, 0.25); }
+    for (var e = 0; e < 12; e = e + 1) {
+      let cov = lineCover(ro, rd, cor[edge[e].x], cor[edge[e].y], halfPx, k);
+      if (cov.x > bestA && cov.y < limit) {
+        bestA = cov.x;
+        bestC = col;
+      }
+    }
+  }
+  return vec4f(bestC, bestA);
+}
+
+// ------------------------------------------------------------
 // CSG-ИНТЕРПРЕТАТОР
 // Программа — постфиксная запись дерева: LEAF i (положить лист), бинарные операции
 // (снять два, положить результат), ROOT (снять результат и внести в ответ).
@@ -1019,7 +1147,7 @@ fn csgReset() {
   for (var i = 0; i < STACK_MAX; i = i + 1) { s_cnt[i] = 0; }
 }
 
-fn csgPushLeaf(pid : u32, ro : vec3f, rd : vec3f, shadow : bool) {
+fn csgPushLeaf(pid : u32, ro : vec3f, rd : vec3f, shadow : bool, startNode : u32) {
   let base = s_top * INT_MAX;
   let kind = u32(prims[pid].m.x);
   var n : i32 = 0;
@@ -1028,7 +1156,7 @@ fn csgPushLeaf(pid : u32, ro : vec3f, rd : vec3f, shadow : bool) {
   else if (kind == 3u || kind == 4u) { n = coneIntervals(pid, ro, rd, base); }
   else if (kind == 5u) { n = planeInterval(pid, ro, rd, base); }
   else if (kind == 6u) { n = rectInterval(pid, ro, rd, base); }
-  else if (kind == 7u) { n = meshLeaf(pid, ro, rd, base, shadow); }
+  else if (kind == 7u) { n = meshLeaf(pid, ro, rd, base, shadow, startNode); }
   s_cnt[s_top] = n;
   s_top = s_top + 1;
 }
@@ -1223,41 +1351,131 @@ fn csgBlocked(rd : vec3f) -> bool {
 }
 
 // ------------------------------------------------------------
-// ТРАССИРОВКА СЦЕНЫ: ближайшая видимая поверхность по всем корням
+// ТРАССИРОВКА СЦЕНЫ: обход дерева коробок
+// Узел проверяется по коробке один раз; дети ставятся в стек только если луч попал.
+// В узле считаются его объекты (программа булевых операций + прямые сетки),
+// а если коробка мельче регулятора на экране — вместо содержимого отдаётся сама
+// коробка (тот же цвет, та же глубина): издалека это тот же пиксель за меньшую цену.
 // ------------------------------------------------------------
 
-fn traceScene(ro : vec3f, rd : vec3f) -> Hit {
-  var best = miss();
+const TREE_STACK_MAX : u32 = 128u;
+
+// объекты узла: программа CSG (листья и булевы операции, ROOT — слияние в best)
+fn runProgram(base : u32, count : u32, ro : vec3f, rd : vec3f, bestIn : Hit) -> Hit {
+  var best = bestIn;
   csgReset();
-  let n = P.counts.y;
-  for (var ip = 0u; ip < n; ip = ip + 1u) {
-    let op = csg[ip * 2u];
-    let arg = csg[ip * 2u + 1u];
-    if (op == OP_LEAF) {
-      csgPushLeaf(arg, ro, rd, false);
-    } else if (op == OP_ROOT) {
-      best = csgFoldHit(best, ro, rd);
-    } else {
-      csgCombine(op);
+  for (var ip = 0u; ip < count; ip = ip + 1u) {
+    let at = (base + ip) * 2u;
+    let op = csg[at];
+    if (op == OP_LEAF) { csgPushLeaf(csg[at + 1u], ro, rd, false, 0u); }
+    else if (op == OP_ROOT) { best = csgFoldHit(best, ro, rd); }
+    else { csgCombine(op); }
+  }
+  return best;
+}
+
+// объекты узла для тени: та же программа, но выход на первом препятствии
+fn runProgramShadow(base : u32, count : u32, ro : vec3f, rd : vec3f) -> bool {
+  csgReset();
+  for (var ip = 0u; ip < count; ip = ip + 1u) {
+    let at = (base + ip) * 2u;
+    let op = csg[at];
+    if (op == OP_LEAF) { csgPushLeaf(csg[at + 1u], ro, rd, true, 0u); }
+    else if (op == OP_ROOT) { if (csgBlocked(rd)) { return true; } }
+    else { csgCombine(op); }
+  }
+  return false;
+}
+
+// прямые сетки узла: сетка + узел BVH, с которого начинать обход
+fn runDirect(base : u32, count : u32, ro : vec3f, rd : vec3f, bestIn : Hit) -> Hit {
+  var best = bestIn;
+  for (var k = 0u; k < count; k = k + 1u) {
+    let e = nodeObjs[base + k];
+    csgReset();
+    csgPushLeaf(e.x, ro, rd, false, e.y);
+    best = csgFoldHit(best, ro, rd);
+  }
+  return best;
+}
+
+fn runDirectShadow(base : u32, count : u32, ro : vec3f, rd : vec3f) -> bool {
+  for (var k = 0u; k < count; k = k + 1u) {
+    let e = nodeObjs[base + k];
+    csgReset();
+    csgPushLeaf(e.x, ro, rd, true, e.y);
+    if (csgBlocked(rd)) { return true; }
+  }
+  return false;
+}
+
+fn traceScene(ro : vec3f, rd : vec3f, k : f32) -> Hit {
+  var best = miss();
+  if (P.counts.x == 0u) { return best; }      // сцена пуста — тел нет
+  var stack : array<u32, 128>;
+  var sp = 0u;
+  stack[0] = 0u;
+  sp = 1u;
+  loop {
+    if (sp == 0u) { break; }
+    sp = sp - 1u;
+    let ni = stack[sp];
+    let bb = nodeRange(ni, ro, rd);
+    if (!boxPass(bb)) { continue; }
+    if (bb.x > best.t) { continue; }            // за ближайшим попаданием смотреть не надо
+    // упрощение на расстоянии: коробка мельче регулятора — дальше не ищем.
+    // Корень не упрощается никогда: это не тело, а вся сцена.
+    if (ni != 0u && nodePixels(ni, bb.x, k) <= P.lod.x) {
+      let t = max(bb.x, 0.0);
+      if (t < best.t) {
+        best = Hit(t, boxFaceNormal(ro + rd * t, nodeMin(ni), nodeMax(ni)), nodeColor(ni));
+      }
+      continue;
+    }
+    let aux = nodeAux[ni * 2u];
+    if (aux.w > 0u) { best = runProgram(aux.z, aux.w, ro, rd, best); }
+    let aux2 = nodeAux[ni * 2u + 1u];
+    if (aux2.y > 0u) { best = runDirect(aux2.x, aux2.y, ro, rd, best); }
+    let cc = aux.y;
+    for (var c = 0u; c < cc; c = c + 1u) {
+      let ci = aux.x + c;
+      let nb = nodeRange(ci, ro, rd);
+      if (!boxPass(nb) || nb.x > best.t) { continue; }
+      if (sp < TREE_STACK_MAX - 1u) { stack[sp] = ci; sp = sp + 1u; }
     }
   }
   return best;
 }
 
-// жёсткая тень: 0 — между точкой и солнцем есть тело, 1 — свет проходит
-fn shadowScene(ro : vec3f, rd : vec3f) -> f32 {
-  csgReset();
+// жёсткая тень: 0 — между точкой и солнцем есть тело, 1 — свет проходит.
+// Идём тем же деревом: мелкая коробка на пути считается препятствием целиком.
+fn shadowScene(ro : vec3f, rd : vec3f, k : f32) -> f32 {
   let o = ro + rd * 1e-3;   // чуть отодвинулись от своей же поверхности
-  let n = P.counts.y;
-  for (var ip = 0u; ip < n; ip = ip + 1u) {
-    let op = csg[ip * 2u];
-    let arg = csg[ip * 2u + 1u];
-    if (op == OP_LEAF) {
-      csgPushLeaf(arg, o, rd, true);
-    } else if (op == OP_ROOT) {
-      if (csgBlocked(rd)) { return 0.0; }
-    } else {
-      csgCombine(op);
+  if (P.counts.x == 0u) { return 1.0; }
+  var stack : array<u32, 128>;
+  var sp = 0u;
+  stack[0] = 0u;
+  sp = 1u;
+  loop {
+    if (sp == 0u) { break; }
+    sp = sp - 1u;
+    let ni = stack[sp];
+    let bb = nodeRange(ni, o, rd);
+    if (!boxPass(bb)) { continue; }
+    if (ni != 0u && nodePixels(ni, bb.x, k) <= P.lod.y) {
+      if (bb.y > 1e-3) { return 0.0; }
+      continue;
+    }
+    let aux = nodeAux[ni * 2u];
+    if (aux.w > 0u && runProgramShadow(aux.z, aux.w, o, rd)) { return 0.0; }
+    let aux2 = nodeAux[ni * 2u + 1u];
+    if (aux2.y > 0u && runDirectShadow(aux2.x, aux2.y, o, rd)) { return 0.0; }
+    let cc = aux.y;
+    for (var c = 0u; c < cc; c = c + 1u) {
+      let ci = aux.x + c;
+      let nb = nodeRange(ci, o, rd);
+      if (!boxPass(nb)) { continue; }
+      if (sp < TREE_STACK_MAX - 1u) { stack[sp] = ci; sp = sp + 1u; }
     }
   }
   return 1.0;

@@ -10,7 +10,8 @@
   // auto — включён по умолчанию: без него слабое устройство сразу встаёт
   // v — версия набора настроек: по ней разовая миграция старых значений (см. app.js)
   // faces и edges — видимость поверхностей и каркаса (переключатели в панели сцены)
-  var GFX_DEFAULTS = { scale: 1, auto: 1, shadows: 1, debug: 1, duty: 1, faces: 1, edges: 1, v: 2 };
+  var GFX_DEFAULTS = { scale: 1, auto: 1, shadows: 1, debug: 1, duty: 1, faces: 1, edges: 1, boxes: 0,
+    lodCam: 1, lodShadow: 1, v: 2 };
 
   // масштаб кадра: 0.01 — предел, на котором видно только счётчик работы;
   // 3× и 4× — не для красоты: так проверяют движок за старое слабое устройство
@@ -30,6 +31,11 @@
     { value: 4, text: '4×' }
   ];
 
+  // упрощение на расстоянии: коробка меньше N пикселей — содержимое не ищется,
+  // пересечение считается по самой коробке. Два регулятора: тень можно рисовать
+  // хуже, чем видимый край (её ошибку видно меньше)
+  var LOD_MAX = 16;
+
   var GFX_TOGGLES = [
     { key: 'auto', label: 'game-engine.autoScale', fb: 'auto scale' },
     { key: 'shadows', label: 'game-engine.shadows', fb: 'shadows' },
@@ -43,7 +49,10 @@
   // что попросили рёбра (см. js/scene/pack.js → GE.writeFrame).
   var SCENE_GFX_TOGGLES = [
     { key: 'faces', label: 'game-engine.facesOn', fb: 'faces' },
-    { key: 'edges', label: 'game-engine.edgesOn', fb: 'edges' }
+    { key: 'edges', label: 'game-engine.edgesOn', fb: 'edges' },
+    // коробки отсева: отладочная рамка вокруг каждого тела и вокруг всей сцены.
+    // По умолчанию выключены: без них луч проверяет коробки молча.
+    { key: 'boxes', label: 'game-engine.boxesOn', fb: 'AABB boxes' }
   ];
 
   // нагрузка на ядро: внутри кадра шейдер всё равно занимает ядро целиком
@@ -84,6 +93,7 @@
     this.sceneSelect = null;
     this.gfxSelect = null;
     this.dutySelect = null;
+    this.lodSliders = [];
     this.gfxBoxes = [];
   }
 
@@ -162,6 +172,51 @@
     rowDuty.appendChild(dutySel);
     host.appendChild(rowDuty);
 
+    // Упрощение на расстоянии: коробка дерева меньше N пикселей — содержимое
+    // не ищется, пересечение считается по самой коробке. Два регулятора:
+    // тень можно писать грубее, чем видимый край. 1 px — как было (почти без разницы).
+    var lodRows = [
+      { key: 'lodCam', label: 'game-engine.lodCam', fb: 'details: camera, px' },
+      { key: 'lodShadow', label: 'game-engine.lodShadow', fb: 'details: shadows, px' }
+    ];
+    lodRows.forEach(function (d) {
+      var rowL = document.createElement('label');
+      rowL.className = 'ctrl';
+
+      var topL = document.createElement('div');
+      topL.className = 'ctrl-top';
+
+      var nameL = document.createElement('span');
+      nameL.setAttribute('data-i18n', d.label);
+      nameL.textContent = GE.t(d.label, d.fb);
+
+      var valL = document.createElement('span');
+      valL.className = 'ctrl-val';
+      valL.textContent = Math.round(gfx[d.key] || 1) + ' px';
+
+      topL.appendChild(nameL);
+      topL.appendChild(valL);
+
+      var input = document.createElement('input');
+      input.type = 'range';
+      input.min = '1';
+      input.max = String(LOD_MAX);
+      input.step = '1';
+      input.value = String(Math.round(gfx[d.key] || 1));
+      input.addEventListener('input', function () {
+        gfx[d.key] = parseFloat(input.value);
+        valL.textContent = gfx[d.key] + ' px';
+        self.saveGfx(gfx);
+        if (onChange) onChange(gfx);
+      });
+
+      rowL.appendChild(topL);
+      rowL.appendChild(input);
+      host.appendChild(rowL);
+
+      self.lodSliders.push({ key: d.key, input: input, val: valL });
+    });
+
     // переключатели цены кадра
     var tools = document.createElement('div');
     tools.className = 'toggles';
@@ -197,6 +252,11 @@
     if (this.gfxSelect) this.gfxSelect.value = String(gfx.scale);
     if (this.dutySelect) this.dutySelect.value = String(nearestDuty(gfx.duty));
     this.gfxBoxes.forEach(function (t) { t.box.checked = gfx[t.key] > 0.5; });
+    this.lodSliders.forEach(function (s) {
+      var v = Math.round(gfx[s.key] || 1);
+      s.input.value = String(v);
+      s.val.textContent = v + ' px';
+    });
   };
 
   // ---- сцены --------------------------------------------------------------

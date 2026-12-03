@@ -134,7 +134,7 @@
       // угол обзора ведёт dolly zoom: по нему видно, где сейчас камера между телевиком и широким углом
       'fov ' + Math.round(camera.fov * 180 / Math.PI) + '° · ' +
       renderer.renderW + '×' + renderer.renderH + ' · ' +
-      shown.toFixed(2) + '× · ' + counts.total + ' prim\n' +
+      shown.toFixed(2) + '× · ' + counts.total + ' prim · ' + counts.nodes + ' node\n' +
       'cpu ' + s.cpu.toFixed(2) + ' · gpu ' + gpuMs + ' · core ' + occ + state +
       '\nwork ' + lastWork.toFixed(1) + ' ms · auto ' + autoInfo +
       (mode !== 'dynamic' ? ' · move back to ' + dynScale.toFixed(2) + '×' : '');

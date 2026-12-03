@@ -14,7 +14,7 @@
 (function (GE) {
   'use strict';
 
-  var PARAMS_FLOATS = 52;   // 52 × f32 = 208 Б, см. shaders/params.wgsl
+  var PARAMS_FLOATS = 56;   // 56 × f32 = 224 Б, см. shaders/params.wgsl
   var PARAMS_TIME = 3;      // индекс игрового времени в значениях кадра (см. pack.js)
   var PARAMS_MASK = 48;     // .x шаг решётки (1 — весь кадр), .y и .z — смещение
   var PRIM_FLOATS = 32;     // примитив = 8 vec4f = 128 Б, см. shaders/primitives.wgsl
@@ -26,6 +26,13 @@
   // с полуразмерами, цвет и верхний радиус (см. shaders/primitives.wgsl → wireOverlay)
   var WIRE_MAX = 512;
   var WIRE_FLOATS = 24;
+  // дерево коробок: узел = 4 vec4 (см. shaders/primitives.wgsl → traceScene):
+  //   [min.xyz, глубина], [max.xyz, вид],
+  //   [детейBase, детей, программаBase, программа], [объектовBase, объектов, цвет, 0]
+  // Потолки те же, что в js/scene/tree.js: больше он всё равно не построит.
+  var NODE_FLOATS = 16;
+  var MAX_NODES = 60000;
+  var MAX_NODE_OBJS = 60000;   // пары (примитив, узел BVH) для сеток
   var CLEAR = { r: 0.02, g: 0.03, b: 0.04, a: 1 };
 
   function Renderer(gpu, canvas) {
@@ -58,11 +65,22 @@
     this.wireCount = 0;
     this.lastWireCount = -1;
 
+    // дерево коробок: заполняет js/scene/pack.js вместе с примитивами
+    this.nodeMinMax = new Float32Array(MAX_NODES * 8);   // [min.xyz, глубина], [max.xyz, вид]
+    this.nodeAux = new Uint32Array(MAX_NODES * 8);       // дети, программы, объекты, цвет
+    this.nodeObjData = new Uint32Array(MAX_NODE_OBJS * 2);
+    this.nodeCount = 0;
+    this.nodeObjCount = 0;
+    this.maxNodes = MAX_NODES;
+    this.treeStats = null;       // {groups, nodes, depth, kinds} — для отладочной строки
+
     // сверка кадра с прошлым: копия того, что уже ушло на GPU. Совпало — подавать нечего
     this.lastParams = new Float32Array(PARAMS_FLOATS);
     this.lastPrims = new Float32Array(MAX_PRIMS * PRIM_FLOATS);
     this.lastCsg = new Uint32Array(MAX_CSG * 2);
     this.lastCount = -1;
+    this.lastNodeCount = -1;
+    this.lastNodeObjCount = -1;
     this.forced = true;       // нарисовать обязательно: размер кадра, возврат на вкладку
 
     this.pixelScale = 1;      // 0.01…4 — разрешение кадра движения, главный рычаг отладки
@@ -203,6 +221,23 @@
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
     });
 
+    // дерево коробок: 3,8 МБ на 60000 узлов — главное, что срезает работу луча
+    this.nodeBuffer = device.createBuffer({
+      label: 'tree nodes (storage)',
+      size: MAX_NODES * 8 * 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+    });
+    this.nodeAuxBuffer = device.createBuffer({
+      label: 'tree aux (storage)',
+      size: MAX_NODES * 8 * 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+    });
+    this.nodeObjBuffer = device.createBuffer({
+      label: 'tree objects (storage)',
+      size: MAX_NODE_OBJS * 2 * 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+    });
+
     this.bindGroup = device.createBindGroup({
       label: 'scene bindings',
       layout: this.pipeline.getBindGroupLayout(0),
@@ -211,7 +246,10 @@
         { binding: 1, resource: { buffer: this.primBuffer } },
         { binding: 2, resource: { buffer: this.csgBuffer } },
         { binding: 3, resource: { buffer: this.meshBuffer } },
-        { binding: 4, resource: { buffer: this.wireBuffer } }
+        { binding: 4, resource: { buffer: this.wireBuffer } },
+        { binding: 5, resource: { buffer: this.nodeBuffer } },
+        { binding: 6, resource: { buffer: this.nodeAuxBuffer } },
+        { binding: 7, resource: { buffer: this.nodeObjBuffer } }
       ]
     });
 
@@ -515,7 +553,10 @@
         { binding: 1, resource: { buffer: this.primBuffer } },
         { binding: 2, resource: { buffer: this.csgBuffer } },
         { binding: 3, resource: { buffer: this.meshBuffer } },
-        { binding: 4, resource: { buffer: this.wireBuffer } }
+        { binding: 4, resource: { buffer: this.wireBuffer } },
+        { binding: 5, resource: { buffer: this.nodeBuffer } },
+        { binding: 6, resource: { buffer: this.nodeAuxBuffer } },
+        { binding: 7, resource: { buffer: this.nodeObjBuffer } }
       ]
     });
   };
@@ -659,13 +700,16 @@
   // что меняет игрок и сцена: объекты, положение камеры, солнце, окружение.
   Renderer.prototype.contentChanged = function () {
     var i, n, changed = this.forced || this.primCount !== this.lastCount ||
-      this.meshVersion !== this.lastMeshVersion || this.wireCount !== this.lastWireCount;
+      this.meshVersion !== this.lastMeshVersion || this.wireCount !== this.lastWireCount ||
+      this.nodeCount !== this.lastNodeCount || this.nodeObjCount !== this.lastNodeObjCount;
 
     if (!changed) {
       for (i = 0; i < PARAMS_FLOATS; i++) {
         if (i === PARAMS_TIME) continue;   // время идёт само по себе
         if (i === 0 || i === 1) continue;  // разрешение — не содержимое
-        if (i >= PARAMS_MASK) continue;    // решётка наполнения — тоже
+        // решётка наполнения — тоже (меняет её сам движок); упрощение на расстоянии
+        // (52–55) — наоборот, содержимое: регуляторы меняют картинку
+        if (i >= PARAMS_MASK && i <= PARAMS_MASK + 3) continue;
         if (this.params[i] !== this.lastParams[i]) { changed = true; break; }
       }
     }
@@ -689,6 +733,8 @@
     this.forced = false;
     this.lastMeshVersion = this.meshVersion;
     this.lastWireCount = this.wireCount;
+    this.lastNodeCount = this.nodeCount;
+    this.lastNodeObjCount = this.nodeObjCount;
     this.lastParams.set(this.params);
     this.lastCount = this.primCount;
     if (this.primCount > 0) this.lastPrims.set(this.primData.subarray(0, this.primCount * PRIM_FLOATS));
@@ -715,12 +761,20 @@
     if (this.wireCount > 0) {
       queue.writeBuffer(this.wireBuffer, 0, this.wireData, 0, this.wireCount * WIRE_FLOATS);
     }
+    // дерево коробок: считается из тех же чисел, что и примитивы, — едет с ними
+    if (this.nodeCount > 0) {
+      queue.writeBuffer(this.nodeBuffer, 0, this.nodeMinMax, 0, this.nodeCount * 8);
+      queue.writeBuffer(this.nodeAuxBuffer, 0, this.nodeAux, 0, this.nodeCount * 8);
+      if (this.nodeObjCount > 0) {
+        queue.writeBuffer(this.nodeObjBuffer, 0, this.nodeObjData, 0, this.nodeObjCount * 2);
+      }
+    }
   };
 
   // сколько байт ушло на GPU: примитивы, CSG-программа и сетки (те — разом, при загрузке)
   Renderer.prototype.primBytes = function () {
     return this.primCount * PRIM_FLOATS * 4 + this.csgCount * 2 * 4 +
-      this.wireCount * WIRE_FLOATS * 4 +
+      this.wireCount * WIRE_FLOATS * 4 + this.nodeCount * NODE_FLOATS * 4 +
       (this.meshFloats > 0 ? this.meshFloats * 4 : 0);
   };
 

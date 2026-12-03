@@ -2,6 +2,7 @@
    Это единственное место, где задан порядок float'ов uniform-буфера (shaders/params.wgsl)
    и раскладка буфера примитивов + CSG-программы (shaders/primitives.wgsl).
    Сцена приходит сюда обычными числами: массив объектов, солнце, окружение.
+   Раскладка дерева коробок — тоже здесь (js/scene/tree.js его только строит).
 
    Объект сцены (то, что читает packScene):
      { kind, color:[r,g,b], invert:0|1, doubleSided:0|1, matId:0, id?, ops:[{op, ref}] }
@@ -19,9 +20,6 @@
   var KIND = {
     sphere: 1, box: 2, cone: 3, cylinder: 4, plane: 5, rect: 6, mesh: 7
   };
-
-  // коды операций — должны совпадать с shaders/primitives.wgsl
-  var OP = { LEAF: 0, UNION: 1, INTER: 2, SUB: 3, ROOT: 4 };
 
   // азимут солнца зафиксирован: сцена смотрит так, что тени идут к камере
   var SUN_AZIMUTH = 215 * DEG;
@@ -130,74 +128,56 @@
     if (k !== 'plane' && renderer) renderer.addWire(obj, index);
   }
 
-  // ---- постфиксная запись булева выражения объекта (рекурсия по зависимостям) ----
-  function emitCSG(index, objects, byId, csg, pos) {
-    var obj = objects[index];
-    var ops = obj.ops;
-    if (!ops || !ops.length) {
-      csg[pos++] = OP.LEAF;
-      csg[pos++] = index;
-      return pos;
-    }
-    csg[pos++] = OP.LEAF;
-    csg[pos++] = index;
-    for (var j = 0; j < ops.length; j++) {
-      var refIdx = byId[ops[j].ref];
-      if (refIdx == null) continue;
-      pos = emitCSG(refIdx, objects, byId, csg, pos);
-      var code = OP.UNION;
-      if (ops[j].op === 'intersect') code = OP.INTER;
-      else if (ops[j].op === 'subtract') code = OP.SUB;
-      csg[pos++] = code;
-      csg[pos++] = 0;
-    }
-    return pos;
-  }
-
-  // ---- объекты сцены → буфер примитивов + CSG-программа ----
-  // Возвращает { primCount, csg, total }.
+  // ---- объекты сцены → буфер примитивов + дерево коробок ----
+  // Возвращает { primCount, csg, nodes, total }.
   GE.packScene = function (objects, renderer) {
     var data = renderer.primData;
-    var csg = renderer.csgData;
     var limit = data.length;      // float'ов
-    var maxCsg = csg.length;      // u32 (по 2 на инструкцию)
-
-    // id → индекс
-    var byId = {};
-    var ids = [];
-    for (var i = 0; i < objects.length; i++) {
-      var id = objects[i].id != null ? objects[i].id : 'obj' + i;
-      ids[i] = id;
-      byId[id] = i;
-    }
-
-    // на кого ссылаются — те не корни
-    var referenced = {};
-    for (i = 0; i < objects.length; i++) {
-      var ops = objects[i].ops;
-      if (ops) for (var j = 0; j < ops.length; j++) referenced[ops[j].ref] = true;
-    }
 
     // примитивы
     var primCount = 0;
     if (renderer) renderer.wireCount = 0;   // каркасы собираются заново вместе со сценой
-    for (i = 0; i < objects.length && (i + 1) * PRIM_FLOATS <= limit; i++) {
+    for (var i = 0; i < objects.length && (i + 1) * PRIM_FLOATS <= limit; i++) {
       writePrim(data, i * PRIM_FLOATS, objects[i], renderer, i);
       primCount = i + 1;
     }
 
-    // CSG-программа: по корням
-    var pos = 0;
-    for (i = 0; i < objects.length; i++) {
-      if (referenced[ids[i]]) continue;
-      pos = emitCSG(i, objects, byId, csg, pos);
-      if (pos + 2 > maxCsg) break;
-      csg[pos++] = OP.ROOT;
-      csg[pos++] = 0;
+    // Хеш упакованных примитивов: дерево перестраивается только когда сцена ПРАВДА
+    // изменилась. Иначе постройка занимала бы треть кадра (6859 сфер = 32 мс).
+    var hash = 2166136261;
+    var nf = primCount * PRIM_FLOATS;
+    for (var h = 0; h < nf; h++) {
+      hash = Math.imul(hash ^ (data[h] * 4096 | 0), 16777619) >>> 0;
     }
-    var csgCount = pos >> 1;
+    hash = (hash ^ primCount) >>> 0;
 
-    return { primCount: primCount, csg: csgCount, total: primCount };
+    // Дерево коробок строит процессор (js/scene/tree.js): узлы, коробки, программы
+    // булевых операций по узлам. Здесь только запись в буферы рендерера — раскладка
+    // одна и та же у шейдера и у рендерера, и задана она в этом файле.
+    // Примитивы, которые не поместились в буфер, в дерево не попадают.
+    if (renderer && hash !== renderer.treeHash) {
+      renderer.treeHash = hash;
+      var tree = GE.Tree.build(primCount === objects.length ? objects : objects.slice(0, primCount));
+      var n8 = tree.count * 8;
+      var mm = renderer.nodeMinMax;
+      var ax = renderer.nodeAux;
+      for (var k = 0; k < n8 && k < mm.length; k++) mm[k] = tree.minMax[k];
+      for (k = 0; k < n8 && k < ax.length; k++) ax[k] = tree.aux[k];
+      var objsN = tree.objs.length;
+      if (objsN > renderer.nodeObjData.length) objsN = renderer.nodeObjData.length;
+      for (k = 0; k < objsN; k++) renderer.nodeObjData[k] = tree.objs[k];
+      var csgN = tree.csgInstr * 2;
+      if (csgN > renderer.csgData.length) csgN = renderer.csgData.length;
+      for (k = 0; k < csgN; k++) renderer.csgData[k] = tree.csg[k];
+
+      renderer.nodeCount = Math.min(tree.count, renderer.maxNodes);
+      renderer.nodeObjCount = objsN / 2;
+      renderer.csgCount = csgN / 2;
+      renderer.treeStats = tree.stats;
+    }
+
+    return { primCount: primCount, csg: renderer ? renderer.csgCount : 0,
+      nodes: renderer ? renderer.nodeCount : 0, total: primCount };
   };
 
   // ---- кадр целиком: примитивы + CSG + значения камеры, солнца и окружения ----
@@ -261,10 +241,12 @@
     // живёт в том же проходе, что и сами сферы. Рёбра спрятаны — counts.z = 0.
     var showFaces = (gfx.faces === undefined || gfx.faces > 0.5) ? 1 : 0;
     var showEdges = (gfx.edges === undefined || gfx.edges > 0.5) ? 1 : 0;
+    // рёбра коробок отсева — отдельный флаг: рисуются поверх кадра, тела не трогают
+    var showBoxes = (gfx.boxes !== undefined && gfx.boxes > 0.5) ? 1 : 0;
     cu[32] = counts.primCount;
     cu[33] = counts.csg;
     cu[34] = showEdges ? (renderer.wireCount | 0) : 0;   // сколько каркасов рисует шейдер
-    cu[35] = (showFaces ? 1 : 0) | (showEdges ? 2 : 0);
+    cu[35] = (showFaces ? 1 : 0) | (showEdges ? 2 : 0) | (showBoxes ? 4 : 0);
 
     out[36] = env.exposure;
     out[37] = gfx.shadows > 0.5 ? 1 : 0;
@@ -282,6 +264,14 @@
     out[45] = sun.color[0] * sun.strength;                 // цвет солнца сразу с силой
     out[46] = sun.color[1] * sun.strength;
     out[47] = sun.color[2] * sun.strength;
+
+    // [52..55] — упрощение на расстоянии (см. shaders/primitives.wgsl → nodeProxy):
+    // коробка меньше этого числа пикселей — дальше не ищем, пересечение со всей
+    // коробкой. Для теней своё число: тень можно рисовать хуже, чем видимый край.
+    out[52] = gfx.lodCam > 0 ? gfx.lodCam : 1;
+    out[53] = gfx.lodShadow > 0 ? gfx.lodShadow : 1;
+    out[54] = counts.nodes;      // сколько узлов дерева — в него упираются рёбра коробок
+    out[55] = 0;
 
     return counts;
   };

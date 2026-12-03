@@ -41,6 +41,9 @@ game-engine.autoScale	auto scale	авто-масштаб
 game-engine.shadows	shadows	тени
 game-engine.facesOn	faces	грани
 game-engine.edgesOn	edges	рёбра
+game-engine.boxesOn	AABB boxes	tree boxes
+game-engine.lodCam	details: camera, px	подробность: камера, px
+game-engine.lodShadow	details: shadows, px	подробность: тени, px
 game-engine.debug	debug overlay	отладка поверх кадра
 game-engine.coreLimit	core limit	нагрузка на ядро
 game-engine.coreLimitHint	share of frame time the shader may use the GPU core; the rest stays idle for the page and the system	доля времени кадра, которую шейдеру можно занимать видеоядро; остальное — простой для страницы и системы

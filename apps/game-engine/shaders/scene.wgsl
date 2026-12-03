@@ -302,8 +302,12 @@ fn fs_main(v : VSOut) -> @location(0) vec4f {
     col = col + starField(rd, ro, dayFactor, cosSun);
   }
 
-  // ближайшая поверхность: примитив или земля
-  var hit = traceScene(ro, rd);
+  // мир на пиксель кадра при t = 1: нужен и дереву коробок (упрощение на расстоянии),
+  // и отладочным линиям
+  let kpx = 2.0 * tanHalf / size.y;
+
+  // ближайшая поверхность: дерево коробок (примитивы, сетки) или земля
+  var hit = traceScene(ro, rd, kpx);
   let tg = groundHit(ro, rd);
   if (tg > 0.0 && tg < hit.t) {
     hit = Hit(tg, vec3f(0.0, 1.0, 0.0), groundColor(ro + rd * tg, tg));
@@ -323,7 +327,7 @@ fn fs_main(v : VSOut) -> @location(0) vec4f {
     // а если ни диффуза, ни блика не будет (поверхность отвернута от солнца) — тоже незачем
     var shadow = 1.0;
     if (P.extra.y > 0.5 && P.frame2.x > 0.0 && (ndl0 > 0.0 || spec0 > 0.0)) {
-      shadow = shadowScene(pos, sunDir);
+      shadow = shadowScene(pos, sunDir, kpx);
     }
     let surface = shadeSurface(hit.normal, hit.albedo, rd, sun, ndl0, spec0, shadow);
 
@@ -340,11 +344,17 @@ fn fs_main(v : VSOut) -> @location(0) vec4f {
   // showAll — режим «только линии»: грани спрятаны, каркас рисуется у всех тел
   // (флаг граней лежит в counts.w, бит 0). Обводка сфер копится в wireCov прямо
   // при счёте сфер, поэтому цикл каркасов может быть и пустым.
+  let kpxWire = kpx;
   if (P.counts.z > 0u || wireCov > 0.0) {
-    let kpx = 2.0 * tanHalf / size.y;      // мир на пиксель кадра при t = 1
-    let w = wireOverlay(ro, rd, hit.t, kpx, P.mask.w, P.counts.z,
+    let w = wireOverlay(ro, rd, hit.t, kpxWire, P.mask.w, P.counts.z,
       (P.counts.w & 1u) == 0u);
     col = mix(col, w.rgb, w.a);
+  }
+  // рёбра коробок дерева: корень и узлы верхних уровней (counts.w бит 2).
+  // Число узлов приходит в lod.z — в него рёбра упираются при отладке.
+  if ((P.counts.w & 4u) != 0u) {
+    let bx = nodeEdgesOverlay(ro, rd, hit.t, kpxWire, P.mask.w, u32(P.lod.z));
+    col = mix(col, bx.rgb, bx.a);
   }
   let dither = (hash21(px + vec2f(P.time * 37.0, 11.0)) - 0.5) * (1.0 / 255.0);
   col = col + vec3f(dither, dither, dither);
