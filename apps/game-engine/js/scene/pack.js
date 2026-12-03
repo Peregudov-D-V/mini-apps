@@ -58,7 +58,11 @@
   GE.SUN_AZIMUTH = SUN_AZIMUTH;
 
   // ---- один примитив в буфер (32 float, см. shaders/primitives.wgsl) ----
-  function writePrim(d, o, obj, renderer, index) {
+  // ox/oy/oz — начало координат УЗЛА, в котором живёт объект (js/scene/tree.js):
+  // все положения вычитаются на него, поэтому внутри узла лежат маленькие числа,
+  // а не мировые координаты (у 1000 км шаг float32 уже 6 см).
+  function writePrim(d, o, obj, renderer, index, ox, oy, oz) {
+    ox = ox || 0; oy = oy || 0; oz = oz || 0;
     d[o] = KIND[obj.kind] || 0;
     d[o + 1] = obj.invert ? 1 : 0;
     d[o + 2] = obj.doubleSided ? 1 : 0;
@@ -73,24 +77,24 @@
 
     var k = obj.kind;
     if (k === 'sphere') {
-      d[o + 4] = obj.x; d[o + 5] = obj.y; d[o + 6] = obj.z; d[o + 7] = obj.r;
+      d[o + 4] = obj.x - ox; d[o + 5] = obj.y - oy; d[o + 6] = obj.z - oz; d[o + 7] = obj.r;
     } else if (k === 'box') {
-      d[o + 4] = obj.cx; d[o + 5] = obj.cy; d[o + 6] = obj.cz;
+      d[o + 4] = obj.cx - ox; d[o + 5] = obj.cy - oy; d[o + 6] = obj.cz - oz;
       d[o + 8] = obj.hx; d[o + 9] = obj.hy; d[o + 10] = obj.hz;
       var X = obj.X, Y = obj.Y;
       d[o + 12] = X[0]; d[o + 13] = X[1]; d[o + 14] = X[2];
       d[o + 16] = Y[0]; d[o + 17] = Y[1]; d[o + 18] = Y[2];
     } else if (k === 'cone' || k === 'cylinder') {
-      d[o + 4] = obj.ax; d[o + 5] = obj.ay; d[o + 6] = obj.az; d[o + 7] = obj.rA;
-      d[o + 8] = obj.bx; d[o + 9] = obj.by; d[o + 10] = obj.bz; d[o + 11] = obj.rB;
+      d[o + 4] = obj.ax - ox; d[o + 5] = obj.ay - oy; d[o + 6] = obj.az - oz; d[o + 7] = obj.rA;
+      d[o + 8] = obj.bx - ox; d[o + 9] = obj.by - oy; d[o + 10] = obj.bz - oz; d[o + 11] = obj.rB;
       d[o + 12] = obj.n1[0]; d[o + 13] = obj.n1[1]; d[o + 14] = obj.n1[2]; d[o + 15] = obj.d1;
       d[o + 16] = obj.n2[0]; d[o + 17] = obj.n2[1]; d[o + 18] = obj.n2[2]; d[o + 19] = obj.d2;
     } else if (k === 'plane') {
-      d[o + 4] = obj.px; d[o + 5] = obj.py; d[o + 6] = obj.pz;
+      d[o + 4] = obj.px - ox; d[o + 5] = obj.py - oy; d[o + 6] = obj.pz - oz;
       d[o + 8] = obj.nx; d[o + 9] = obj.ny; d[o + 10] = obj.nz;
       d[o + 20] = obj.radius || 0;      // e.x: 0 — бесконечная плоскость
     } else if (k === 'rect') {
-      d[o + 4] = obj.cx; d[o + 5] = obj.cy; d[o + 6] = obj.cz;
+      d[o + 4] = obj.cx - ox; d[o + 5] = obj.cy - oy; d[o + 6] = obj.cz - oz;
       var u = obj.u, v = obj.v;
       d[o + 8] = u[0]; d[o + 9] = u[1]; d[o + 10] = u[2];
       d[o + 12] = v[0]; d[o + 13] = v[1]; d[o + 14] = v[2];
@@ -107,10 +111,16 @@
       d[o + 8] = res.bboxMin[0]; d[o + 9] = res.bboxMin[1]; d[o + 10] = res.bboxMin[2];
       d[o + 11] = obj.scale || 1;
       d[o + 12] = res.bboxMax[0]; d[o + 13] = res.bboxMax[1]; d[o + 14] = res.bboxMax[2];
+      // сдвиг модели тоже приходит относительно узла: он лежит по осям поворота,
+      // поэтому смещение проецируется на каждую ось отдельно
+      var rx = (obj.x || 0) - ox, ry = (obj.y || 0) - oy, rz = (obj.z || 0) - oz;
       var bx = obj.X || [1, 0, 0], by = obj.Y || [0, 1, 0], bz = obj.Z || [0, 0, 1];
-      d[o + 16] = bx[0]; d[o + 17] = bx[1]; d[o + 18] = bx[2]; d[o + 19] = obj.x || 0;
-      d[o + 20] = by[0]; d[o + 21] = by[1]; d[o + 22] = by[2]; d[o + 23] = obj.y || 0;
-      d[o + 24] = bz[0]; d[o + 25] = bz[1]; d[o + 26] = bz[2]; d[o + 27] = obj.z || 0;
+      d[o + 16] = bx[0]; d[o + 17] = bx[1]; d[o + 18] = bx[2];
+      d[o + 19] = bx[0] * rx + bx[1] * ry + bx[2] * rz;
+      d[o + 20] = by[0]; d[o + 21] = by[1]; d[o + 22] = by[2];
+      d[o + 23] = by[0] * rx + by[1] * ry + by[2] * rz;
+      d[o + 24] = bz[0]; d[o + 25] = bz[1]; d[o + 26] = bz[2];
+      d[o + 27] = bz[0] * rx + bz[1] * ry + bz[2] * rz;
     }
 
     // Отладочный каркас: два флага (грани/рёбра), толщина линий и цвет рёбер — в e и f.
@@ -130,54 +140,109 @@
 
   // ---- объекты сцены → буфер примитивов + дерево коробок ----
   // Возвращает { primCount, csg, nodes, total }.
+  //
+  // Два шага по одной и той же сцене:
+  //   1) положить примитивы от начал узлов, которые уже известны (прошлая сборка дерева);
+  //   2) посчитать хеш и, если сцена правда изменилась, пересобрать дерево и переложить
+  //      примитивы уже от новых начал.
+  // Хеш берётся с того, что реально ляжет на GPU: вторая копия буфера для сверки
+  // (а это те же 32 float на тело) больше не нужна — js/gfx/renderer.js → contentChanged.
+  function packPrims(objects, renderer, count) {
+    var data = renderer.primData;
+    var orgs = renderer.treeOrgs;
+    var objNode = renderer.treeObjNode;
+    var hash = 2166136261;
+    if (renderer) renderer.wireCount = 0;   // каркасы собираются заново вместе со сценой
+
+    for (var i = 0; i < count; i++) {
+      var o = i * PRIM_FLOATS;
+      var ni = objNode ? objNode[i] : -1;
+      var ox = 0, oy = 0, oz = 0;
+      if (ni >= 0 && orgs) {
+        ox = orgs[ni * 3]; oy = orgs[ni * 3 + 1]; oz = orgs[ni * 3 + 2];
+      }
+      writePrim(data, o, objects[i], renderer, i, ox, oy, oz);
+      // тот же объём чисел, что и раньше, но без второй копии буфера в памяти
+      for (var k = 0; k < PRIM_FLOATS; k++) {
+        hash = Math.imul(hash ^ (data[o + k] * 4096 | 0), 16777619) >>> 0;
+      }
+    }
+    return (hash ^ count) >>> 0;
+  }
+
   GE.packScene = function (objects, renderer) {
     var data = renderer.primData;
-    var limit = data.length;      // float'ов
+    var cap = data.length / PRIM_FLOATS;      // сколько тел влезает в буфер
+    var count = Math.min(objects.length, cap);
 
-    // примитивы
-    var primCount = 0;
-    if (renderer) renderer.wireCount = 0;   // каркасы собираются заново вместе со сценой
-    for (var i = 0; i < objects.length && (i + 1) * PRIM_FLOATS <= limit; i++) {
-      writePrim(data, i * PRIM_FLOATS, objects[i], renderer, i);
-      primCount = i + 1;
-    }
+    // примитивы от известных начал узлов (после первой сборки — уже локальные)
+    var hash = packPrims(objects, renderer, count);
+    renderer.contentHash = hash;
 
-    // Хеш упакованных примитивов: дерево перестраивается только когда сцена ПРАВДА
-    // изменилась. Иначе постройка занимала бы треть кадра (6859 сфер = 32 мс).
-    var hash = 2166136261;
-    var nf = primCount * PRIM_FLOATS;
-    for (var h = 0; h < nf; h++) {
-      hash = Math.imul(hash ^ (data[h] * 4096 | 0), 16777619) >>> 0;
-    }
-    hash = (hash ^ primCount) >>> 0;
-
-    // Дерево коробок строит процессор (js/scene/tree.js): узлы, коробки, программы
-    // булевых операций по узлам. Здесь только запись в буферы рендерера — раскладка
-    // одна и та же у шейдера и у рендерера, и задана она в этом файле.
-    // Примитивы, которые не поместились в буфер, в дерево не попадают.
-    if (renderer && hash !== renderer.treeHash) {
+    // Дерево пересобирается только когда сцена ПРАВДА изменилась: любой сдвиг,
+    // размер или цвет меняют хеш. Сборка — самое дорогое здесь (у 6859 сфер 32 мс),
+    // и делать её каждый кадр нельзя.
+    if (hash !== renderer.treeHash) {
       renderer.treeHash = hash;
-      var tree = GE.Tree.build(primCount === objects.length ? objects : objects.slice(0, primCount));
+      var slice = count === objects.length ? objects : objects.slice(0, count);
+      var t0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : 0;
+      var tree = GE.Tree.build(slice);
+      var buildMs = (typeof performance !== 'undefined' && performance.now) ?
+        performance.now() - t0 : 0;
+      tree.stats.ms = buildMs;   // цена сборки — в отладочной строке
       var n8 = tree.count * 8;
       var mm = renderer.nodeMinMax;
       var ax = renderer.nodeAux;
-      for (var k = 0; k < n8 && k < mm.length; k++) mm[k] = tree.minMax[k];
-      for (k = 0; k < n8 && k < ax.length; k++) ax[k] = tree.aux[k];
-      var objsN = tree.objs.length;
-      if (objsN > renderer.nodeObjData.length) objsN = renderer.nodeObjData.length;
-      for (k = 0; k < objsN; k++) renderer.nodeObjData[k] = tree.objs[k];
-      var csgN = tree.csgInstr * 2;
-      if (csgN > renderer.csgData.length) csgN = renderer.csgData.length;
-      for (k = 0; k < csgN; k++) renderer.csgData[k] = tree.csg[k];
+      var lim = Math.min(n8, mm.length, ax.length);
+      mm.set(tree.minMax.subarray(0, lim));
+      ax.set(tree.aux.subarray(0, lim));
+
+      var objsN = Math.min(tree.objs.length, renderer.nodeObjData.length);
+      renderer.nodeObjData.set(tree.objs.subarray(0, objsN));
+
+      var csgN = Math.min(tree.csgInstr * 2, renderer.csgData.length);
+      renderer.csgData.set(tree.csg.subarray(0, csgN));
+
+      // начала узлов и система координат сцены переехали: примитивы перекладываются
+      // от новых начал сразу же, иначе первый кадр после пересборки был бы смещён
+      renderer.treeOrgs = tree.orgs;
+      renderer.treeObjNode = tree.objNode;
+      renderer.treeOrigin = tree.origin;
+      hash = packPrims(objects, renderer, count);
+      renderer.contentHash = hash;
+      renderer.treeHash = hash;
+      renderer.treeBuilds += 1;
 
       renderer.nodeCount = Math.min(tree.count, renderer.maxNodes);
-      renderer.nodeObjCount = objsN / 2;
+      renderer.nodeObjCount = objsN / 4;
       renderer.csgCount = csgN / 2;
       renderer.treeStats = tree.stats;
+      GE.treeFill = treeFillOf(tree.stats);   // последняя сборка — для отладки
+      if (GE.onTreeBuild) { try { GE.onTreeBuild(tree.stats); } catch (e) {} }
     }
 
-    return { primCount: primCount, csg: renderer ? renderer.csgCount : 0,
-      nodes: renderer ? renderer.nodeCount : 0, total: primCount };
+    return { primCount: count, csg: renderer.csgCount,
+      nodes: renderer.nodeCount, total: count };
+  };
+
+  // Таблица заполнения уровней: узел уровня k занимает одно из 8^k мест (на последнем —
+  // одно из 16 777 216). На экран идёт только одно число — доля n / 16 777 216,
+  // остальное доступно из консоли: GE.treeFill().
+  function treeFillOf(stats) {
+    return {
+      nodes: stats.nodes,
+      leaves: stats.leaves,
+      percent: stats.fill * 100,
+      levels: stats.levels,
+      depth: stats.depth,
+      collapses: stats.collapses
+    };
+  }
+
+  // Система координат сцены: начала узлов и камера приходят в той же системе,
+  // что и геометрия. Наружу отдаётся только она — остальное мир (солнце, звёзды).
+  GE.sceneOrigin = function (renderer) {
+    return (renderer && renderer.treeOrigin) || [0, 0, 0];
   };
 
   // ---- кадр целиком: примитивы + CSG + значения камеры, солнца и окружения ----
@@ -194,14 +259,19 @@
     var sun = scene.sun;
     var env = scene.env;
 
+    // Система координат сцены: её начало — центр корневой коробки (js/scene/tree.js).
+    // Камера приходит сюда же вычитанием в double, поэтому в float32 попадают уже
+    // небольшие числа — точность не тратится на абсолютное положение в мире.
+    var org = renderer.treeOrigin || [0, 0, 0];
+
     out[0] = w;
     out[1] = h;
     out[2] = camera.fov;
     out[3] = scene.time;
 
-    out[4] = camera.position[0];
-    out[5] = camera.position[1];
-    out[6] = camera.position[2];
+    out[4] = camera.position[0] - org[0];
+    out[5] = camera.position[1] - org[1];
+    out[6] = camera.position[2] - org[2];
     out[7] = 0;
 
     out[8] = camera.forward[0];
@@ -272,6 +342,13 @@
     out[53] = gfx.lodShadow > 0 ? gfx.lodShadow : 1;
     out[54] = counts.nodes;      // сколько узлов дерева — в него упираются рёбра коробок
     out[55] = 0;
+
+    // [56..59] — начало координат сцены: шейдер возвращает себе мир там, где он нужен
+    // (земля, звёзды, отладочные каркасы), а всё остальное живёт в системе сцены.
+    out[56] = org[0];
+    out[57] = org[1];
+    out[58] = org[2];
+    out[59] = 0;
 
     return counts;
   };

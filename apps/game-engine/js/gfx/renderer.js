@@ -14,11 +14,10 @@
 (function (GE) {
   'use strict';
 
-  var PARAMS_FLOATS = 56;   // 56 × f32 = 224 Б, см. shaders/params.wgsl
+  var PARAMS_FLOATS = 64;   // 64 × f32 = 256 Б, см. shaders/params.wgsl
   var PARAMS_TIME = 3;      // индекс игрового времени в значениях кадра (см. pack.js)
   var PARAMS_MASK = 48;     // .x шаг решётки (1 — весь кадр), .y и .z — смещение
   var PRIM_FLOATS = 32;     // примитив = 8 vec4f = 128 Б, см. shaders/primitives.wgsl
-  var MAX_PRIMS = 32768;    // потолок буфера примитивов: 4 МБ, куб сфер 32³ (32768)
   var MAX_CSG = 131072;     // потолок CSG-программы: инструкций (2 u32 на инструкцию)
   // потолок буфера сеток (узлы BVH + треугольники): 32 МБ — это примерно 300 тыс. треугольников
   var MESH_FLOATS_MAX = 8 * 1024 * 1024;
@@ -27,12 +26,12 @@
   var WIRE_MAX = 512;
   var WIRE_FLOATS = 24;
   // дерево коробок: узел = 4 vec4 (см. shaders/primitives.wgsl → traceScene):
-  //   [min.xyz, глубина], [max.xyz, вид],
+  //   [(начало.xyz относительно корня сцены), глубина], [(размер.xyz), вид],
   //   [детейBase, детей, программаBase, программа], [объектовBase, объектов, цвет, 0]
+  // Внутри узла всё считается от начала ЭТОЙ коробки: min локально равен нулю,
+  // а в буфер кладётся начало координат узла и его размер (см. js/scene/tree.js).
   // Потолки те же, что в js/scene/tree.js: больше он всё равно не построит.
   var NODE_FLOATS = 16;
-  var MAX_NODES = 60000;
-  var MAX_NODE_OBJS = 60000;   // пары (примитив, узел BVH) для сеток
   var CLEAR = { r: 0.02, g: 0.03, b: 0.04, a: 1 };
 
   function Renderer(gpu, canvas) {
@@ -47,7 +46,13 @@
     this.params = new Float32Array(this.buffer);
     this.paramsU32 = new Uint32Array(this.buffer);
 
-    this.primData = new Float32Array(MAX_PRIMS * PRIM_FLOATS);
+    // потолки сцены — из пределов устройства (js/gfx/gpu.js → GE.Limits), не из констант
+    var lim = GE.Limits || GE.limitsFor(null);
+    this.maxPrims = lim.prims;
+    this.maxNodes = lim.nodes;
+    this.maxObjs = lim.objs;
+
+    this.primData = new Float32Array(this.maxPrims * PRIM_FLOATS);
     this.primCount = 0;
     this.csgData = new Uint32Array(MAX_CSG * 2);
     this.csgCount = 0;
@@ -66,17 +71,18 @@
     this.lastWireCount = -1;
 
     // дерево коробок: заполняет js/scene/pack.js вместе с примитивами
-    this.nodeMinMax = new Float32Array(MAX_NODES * 8);   // [min.xyz, глубина], [max.xyz, вид]
-    this.nodeAux = new Uint32Array(MAX_NODES * 8);       // дети, программы, объекты, цвет
-    this.nodeObjData = new Uint32Array(MAX_NODE_OBJS * 2);
+    this.nodeMinMax = new Float32Array(this.maxNodes * 8);   // [начало.xyz, глубина], [размер.xyz, вид]
+    this.nodeAux = new Uint32Array(this.maxNodes * 8);       // дети, программы, объекты, цвет
+    this.nodeObjData = new Uint32Array(this.maxObjs * 4);    // (примитив, узел BVH, узел-начало, 0)
     this.nodeCount = 0;
     this.nodeObjCount = 0;
-    this.maxNodes = MAX_NODES;
-    this.treeStats = null;       // {groups, nodes, depth, kinds} — для отладочной строки
+    this.treeStats = null;       // {groups, nodes, depth, kinds, levels} — для отладочной строки
+    this.treeBuilds = 0;         // сколько раз дерево пересобиралось (см. js/scene/pack.js)
 
     // сверка кадра с прошлым: копия того, что уже ушло на GPU. Совпало — подавать нечего
     this.lastParams = new Float32Array(PARAMS_FLOATS);
-    this.lastPrims = new Float32Array(MAX_PRIMS * PRIM_FLOATS);
+    this.contentHash = 0;        // хеш упакованных примитивов (см. js/scene/pack.js)
+    this.lastContentHash = -1;
     this.lastCsg = new Uint32Array(MAX_CSG * 2);
     this.lastCount = -1;
     this.lastNodeCount = -1;
@@ -130,6 +136,9 @@
       GE.gpuFail('validation', verr);
       throw verr;
     }
+    // Полотно могло быть размечено ещё до сборки пайплайнов (первый кадр жизни):
+    // тогда текстурные группы не создались — создаём их сейчас (см. rebuildGroups)
+    if (this.texDyn && !this.bgDyn) this.rebuildGroups();
     return this;
   };
 
@@ -195,7 +204,7 @@
     // примитивы сцены: сферы, кубы, конусы, цилиндры, поверхности (shaders/primitives.wgsl)
     this.primBuffer = device.createBuffer({
       label: 'primitives (storage)',
-      size: MAX_PRIMS * PRIM_FLOATS * 4,
+      size: this.maxPrims * PRIM_FLOATS * 4,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
     });
 
@@ -221,20 +230,20 @@
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
     });
 
-    // дерево коробок: 3,8 МБ на 60000 узлов — главное, что срезает работу луча
+    // дерево коробок: 64 Б на узел (два буфера по 32 Б) — главное, что срезает работу луча
     this.nodeBuffer = device.createBuffer({
       label: 'tree nodes (storage)',
-      size: MAX_NODES * 8 * 4,
+      size: this.maxNodes * 8 * 4,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
     });
     this.nodeAuxBuffer = device.createBuffer({
       label: 'tree aux (storage)',
-      size: MAX_NODES * 8 * 4,
+      size: this.maxNodes * 8 * 4,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
     });
     this.nodeObjBuffer = device.createBuffer({
       label: 'tree objects (storage)',
-      size: MAX_NODE_OBJS * 2 * 4,
+      size: this.maxObjs * 4 * 4,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
     });
 
@@ -497,6 +506,11 @@
   };
 
   Renderer.prototype.rebuildGroups = function () {
+    // Первые кадры жизни: полотно уже размечено, а пайплайны ещё собираются
+    // (init — это await). Без этой проверки смена сцены в этот момент валила кадр
+    // на getBindGroupLayout у пустого пайплайна. Вернёмся сюда сами: как только
+    // пайплайны есть, размер полотна ещё раз попросит сборку — init кончает uploadAll.
+    if (!this.blitPipeline || !this.mergePipeline) return;
     var d = this.device;
     var blitLayout = this.blitPipeline.getBindGroupLayout(0);
     var mergeLayout = this.mergePipeline.getBindGroupLayout(0);
@@ -701,7 +715,8 @@
   Renderer.prototype.contentChanged = function () {
     var i, n, changed = this.forced || this.primCount !== this.lastCount ||
       this.meshVersion !== this.lastMeshVersion || this.wireCount !== this.lastWireCount ||
-      this.nodeCount !== this.lastNodeCount || this.nodeObjCount !== this.lastNodeObjCount;
+      this.nodeCount !== this.lastNodeCount || this.nodeObjCount !== this.lastNodeObjCount ||
+      this.contentHash !== this.lastContentHash;
 
     if (!changed) {
       for (i = 0; i < PARAMS_FLOATS; i++) {
@@ -714,12 +729,9 @@
       }
     }
 
-    if (!changed) {
-      n = this.primCount * PRIM_FLOATS;
-      for (i = 0; i < n; i++) {
-        if (this.primData[i] !== this.lastPrims[i]) { changed = true; break; }
-      }
-    }
+    // Примитивы не сверяются поштучно: их хеш уже посчитан при упаковке
+    // (js/scene/pack.js → GE.packScene) — это те же 32 float на тело, но без второй копии
+    // в памяти и без второго прохода по ним каждый кадр.
 
     if (!changed) {
       n = this.csgCount * 2;
@@ -737,7 +749,7 @@
     this.lastNodeObjCount = this.nodeObjCount;
     this.lastParams.set(this.params);
     this.lastCount = this.primCount;
-    if (this.primCount > 0) this.lastPrims.set(this.primData.subarray(0, this.primCount * PRIM_FLOATS));
+    this.lastContentHash = this.contentHash;
     if (this.csgCount > 0) this.lastCsg.set(this.csgData.subarray(0, this.csgCount * 2));
     return true;
   };
@@ -766,7 +778,7 @@
       queue.writeBuffer(this.nodeBuffer, 0, this.nodeMinMax, 0, this.nodeCount * 8);
       queue.writeBuffer(this.nodeAuxBuffer, 0, this.nodeAux, 0, this.nodeCount * 8);
       if (this.nodeObjCount > 0) {
-        queue.writeBuffer(this.nodeObjBuffer, 0, this.nodeObjData, 0, this.nodeObjCount * 2);
+        queue.writeBuffer(this.nodeObjBuffer, 0, this.nodeObjData, 0, this.nodeObjCount * 4);
       }
     }
   };
@@ -949,7 +961,6 @@
   };
 
   GE.PARAMS_FLOATS = PARAMS_FLOATS;
-  GE.MAX_PRIMS = MAX_PRIMS;
   GE.MAX_CSG = MAX_CSG;
   GE.PRIM_FLOATS = PRIM_FLOATS;
   GE.MESH_FLOATS_MAX = MESH_FLOATS_MAX;

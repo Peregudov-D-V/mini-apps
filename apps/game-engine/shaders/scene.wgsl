@@ -286,7 +286,11 @@ fn fs_main(v : VSOut) -> @location(0) vec4f {
   // пиксель → луч (как в исходной версии: базис и угол обзора приходят с процессора)
   let ndc = vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
   let tanHalf = P.frame.x;
+  // ro — в системе координат СЦЕНЫ (её начало наследуют узлы дерева и геометрия),
+  // roW — в мире: он нужен только тому, что к дереву не относится — земле, звёздам,
+  // отладочным каркасам. Всё, что касается точности, живёт в системе сцены.
   let ro = P.camPos.xyz;
+  let roW = ro + P.origin.xyz;
   let rd = normalize(P.camForward.xyz
     + P.camRight.xyz * (ndc.x * tanHalf * aspect)
     + P.camUp.xyz * (ndc.y * tanHalf));
@@ -299,7 +303,7 @@ fn fs_main(v : VSOut) -> @location(0) vec4f {
   // небо: градиент + диск солнца, звёзды — если включены и ночь
   var col = skyColor(rd, sun, cosSun, dayFactor, P.frame.z, P.frame.w);
   if (P.extra.z > 0.5) {
-    col = col + starField(rd, ro, dayFactor, cosSun);
+    col = col + starField(rd, roW, dayFactor, cosSun);
   }
 
   // мир на пиксель кадра при t = 1: нужен и дереву коробок (упрощение на расстоянии),
@@ -308,9 +312,9 @@ fn fs_main(v : VSOut) -> @location(0) vec4f {
 
   // ближайшая поверхность: дерево коробок (примитивы, сетки) или земля
   var hit = traceScene(ro, rd, kpx);
-  let tg = groundHit(ro, rd);
+  let tg = groundHit(roW, rd);
   if (tg > 0.0 && tg < hit.t) {
-    hit = Hit(tg, vec3f(0.0, 1.0, 0.0), groundColor(ro + rd * tg, tg));
+    hit = Hit(tg, vec3f(0.0, 1.0, 0.0), groundColor(roW + rd * tg, tg));
   }
 
   if (hit.t < T_MISS) {
@@ -346,7 +350,7 @@ fn fs_main(v : VSOut) -> @location(0) vec4f {
   // при счёте сфер, поэтому цикл каркасов может быть и пустым.
   let kpxWire = kpx;
   if (P.counts.z > 0u || wireCov > 0.0) {
-    let w = wireOverlay(ro, rd, hit.t, kpxWire, P.mask.w, P.counts.z,
+    let w = wireOverlay(roW, rd, hit.t, kpxWire, P.mask.w, P.counts.z,
       (P.counts.w & 1u) == 0u);
     col = mix(col, w.rgb, w.a);
   }

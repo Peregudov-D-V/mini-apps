@@ -25,7 +25,19 @@
       }
     }
 
-    var device = await adapter.requestDevice(features.length ? { requiredFeatures: features } : {});
+    // Пределы устройства, а не умолчания: без них WebGPU отдаёт 128 МБ на storage-буфер,
+    // и сцена упирается в потолок раньше, чем видеокарта. Просим у адаптера всё, что он
+    // объявил, — размеры буферов дерева и примитивов считаются уже из этих чисел.
+    var reqLimits = {};
+    if (adapter.limits) {
+      reqLimits.maxStorageBufferBindingSize = adapter.limits.maxStorageBufferBindingSize;
+      reqLimits.maxBufferSize = adapter.limits.maxBufferSize;
+    }
+    var desc = {};
+    if (features.length) desc.requiredFeatures = features;
+    if (adapter.limits) desc.requiredLimits = reqLimits;
+    var device = await adapter.requestDevice(desc);
+    GE.Limits = GE.limitsFor(device.limits || adapter.limits);
     GE.watchDevice(device);
 
     var context = canvas.getContext('webgpu');
@@ -41,6 +53,31 @@
 
     return { adapter: adapter, device: device, context: context, format: format, info: adapter.info || {},
       hasTiming: features.length > 0 };
+  };
+
+  // ---- сколько влезает -----------------------------------------------------
+  // Потолки сцены берутся из пределов устройства, а не из констант в коде:
+  //   примитив    128 Б (32 float)
+  //   узел дерева  64 Б (два буфера по 32 Б)
+  //   пара «сетка + узел BVH» 16 Б
+  // Дерево теоретически держит 8^8 = 16 777 216 листьев, но упор раньше наступает
+  // не в видеокарте, а в процессоре: сцена переупаковывается каждый кадр (32 float
+  // на тело), поэтому выше двух миллионов примитивов смысла поднимать потолок нет.
+  // Верхние границы — заведомо больше того, что даст любой драйвер.
+  GE.limitsFor = function (limits) {
+    var storage = (limits && limits.maxStorageBufferBindingSize) || 128 * 1024 * 1024;
+    var maxBuf = (limits && limits.maxBufferSize) || 256 * 1024 * 1024;
+    // один и тот же запас на каждый буфер: они отдельные, но мера одна
+    var budget = Math.min(storage, maxBuf);
+    function cap(v, lo, hi) { return Math.max(lo, Math.min(hi, Math.floor(v))); }
+    return {
+      bytes: budget,
+      prims: cap(budget / 128, 32768, 2097152),
+      nodes: cap(budget / 64, 60000, 4194304),
+      objs: cap(budget / 16, 60000, 2097152),
+      // теоретический предел дерева: 8 уровней по 8 октантов
+      leaves: 16777216
+    };
   };
 
   // ---- сведения о сбое: одно место для всех путей отказа -------------------
@@ -134,7 +171,10 @@
     if (device.addEventListener) {
       device.addEventListener('uncapturederror', function (e) {
         var err = e && e.error;
-        console.error('[webgpu] uncaught:', err);
+        // в журнал — текстом: сам объект ошибки в строке превращается в «[object
+        // GPUValidationError]», и по нему не видно, какой именно вызов сделан не так
+        var msg = (err && (err.message || String(err))) || 'unknown';
+        console.error('[webgpu] uncaught: ' + msg, err);
         GE.gpuFail('validation', err);
       });
     }

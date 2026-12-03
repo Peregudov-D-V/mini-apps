@@ -12,12 +12,13 @@ game-engine.sceneNote	a scene brings its own objects, environment and camera	с�
 game-engine.sceneDemo	test bench	стенд
 game-engine.sceneDemoNote	pedestal, steps, obelisks and orbiting spheres over a grid floor	пьедестал, ступени, обелиски и сферы на орбитах над землёй-сеткой
 game-engine.sceneBench	sphere cube	куб сфер
-game-engine.sceneBenchNote	a cube of spheres: the edge length sets the load — from 4³ to 32³	куб сфер: число сфер по ребру задаёт нагрузку — от 4³ до 32³
+game-engine.sceneBenchNote	a cube of spheres: the edge length sets the load — from 4³ to 128³ (2 097 152 leaves)	куб сфер: число сфер по ребру задаёт нагрузку — от 4³ до 128³ (2 097 152 листа)
 game-engine.benchEdge	spheres per edge	сфер по ребру
 game-engine.benchRate	spheres per second	сфер в секунду
 game-engine.benchFill	fill now	заполнить сразу
 game-engine.benchStatus	{0} / {1} spheres · {2}/s	{0} / {1} сфер · {2}/с
 game-engine.benchFull	the cube is full: {0} spheres	куб заполнен: {0} сфер
+game-engine.benchLimit	device ceiling: {0}³ of 256³ ({1} of 16 777 216 leaves)	предел устройства: {0}³ из 256³ ({1} из 16 777 216 листьев)
 game-engine.scenePrims	primitives & surfaces	примитивы и поверхности
 game-engine.scenePrimsNote	every primitive and surface, plus boolean ops: a drilled sphere and a dumbbell	все примитивы и поверхности, плюс булевы операции: просверленная сфера и гантель
 game-engine.primsTurn	box rotation	поворот куба

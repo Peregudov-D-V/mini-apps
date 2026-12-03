@@ -35,13 +35,17 @@
 // три оси с полуразмерами, цвет и верхний радиус (см. js/gfx/renderer.js → addWire)
 @group(0) @binding(4) var<storage, read> wires : array<vec4f>;
 // дерево коробок: узел = 4 vec4, два массива по 2 vec4 на узел (см. js/scene/tree.js):
-//   nodes     : [min.xyz, глубина], [max.xyz, вид узла]
+//   nodes     : [(начало.xyz относительно начала сцены), глубина], [(размер.xyz), вид узла]
 //   nodeAux   : [детейBase, детей, программаBase, программа],
 //               [объектовBase, объектов, цвет u32, 0]
-//   nodeObjs  : пары (примитив, узел BVH) — сетки, спущенные своим деревом
+//   nodeObjs  : (примитив, узел BVH, узел-начало координат модели, 0) — прямые сетки
+// У каждого узла СВОЁ начало координат: min коробки локально всегда 0, а в буфер
+// кладётся начало и размер. Поэтому геометрия внутри узла лежит маленькими числами
+// (js/scene/pack.js вычитает начало при упаковке), и точность не зависит от того,
+// насколько далеко сцена от нуля мира.
 @group(0) @binding(5) var<storage, read> nodes : array<vec4f>;
 @group(0) @binding(6) var<storage, read> nodeAux : array<vec4u>;
-@group(0) @binding(7) var<storage, read> nodeObjs : array<vec2u>;
+@group(0) @binding(7) var<storage, read> nodeObjs : array<vec4u>;
 
 struct Prim {
   m : vec4f,
@@ -418,8 +422,12 @@ fn boxEnter(ro : vec3f, rd : vec3f, bmin : vec3f, bmax : vec3f) -> vec2f {
 // отсев может ошибиться только в сторону лишней работы, но не в сторону дырки в тени.
 // ------------------------------------------------------------
 
-fn nodeMin(i : u32) -> vec3f { return nodes[i * 2u].xyz; }
-fn nodeMax(i : u32) -> vec3f { return nodes[i * 2u + 1u].xyz; }
+// начало координат узла: всё внутри него считается от этого места
+fn nodeOrigin(i : u32) -> vec3f { return nodes[i * 2u].xyz; }
+// размер коробки: min локально всегда 0, поэтому размер — это и есть вторая граница
+fn nodeSize(i : u32) -> vec3f { return nodes[i * 2u + 1u].xyz; }
+fn nodeMin(i : u32) -> vec3f { return vec3f(0.0, 0.0, 0.0); }
+fn nodeMax(i : u32) -> vec3f { return nodeSize(i); }
 fn nodeType(i : u32) -> u32 { return u32(nodes[i * 2u + 1u].w); }
 fn nodeDepth(i : u32) -> f32 { return nodes[i * 2u].w; }
 
@@ -430,7 +438,8 @@ fn nodeColor(i : u32) -> vec3f {
 }
 
 fn nodeRange(i : u32, ro : vec3f, rd : vec3f) -> vec2f {
-  return boxEnter(ro, rd, nodeMin(i), nodeMax(i));
+  // луч переводится в систему координат узла — и только потом проверяется коробка
+  return boxEnter(ro - nodeOrigin(i), rd, vec3f(0.0, 0.0, 0.0), nodeSize(i));
 }
 
 // прошёл ли луч мимо коробки. Зазор 1e-3 — под касание (луч глазом по краю
@@ -442,7 +451,7 @@ fn boxPass(bb : vec2f) -> bool {
 // сколько пикселей занимает коробка на расстоянии t (k — мир на пиксель при t = 1).
 // По этому числу работает упрощение: мельче регулятора — содержимое не ищем.
 fn nodePixels(i : u32, t : f32, k : f32) -> f32 {
-  let d = length(nodeMax(i) - nodeMin(i));
+  let d = length(nodeSize(i));
   return d / (k * max(t, 1e-4));
 }
 
@@ -1103,14 +1112,15 @@ fn nodeEdgesOverlay(ro : vec3f, rd : vec3f, tMax : f32, k : f32, pxScale : f32,
     if (!isRoot && nodeDepth(i) > BOX_EDGE_DEPTH_MAX) { continue; }
     let lo = nodeMin(i);
     let hi = nodeMax(i);
+    let rol = ro - nodeOrigin(i);          // рёбра тоже живут в системе узла
     let c = (lo + hi) * 0.5;
     let h = (hi - lo) * 0.5;
     // корень толще: его рёбра — рамка всей сцены
     let halfPx = max(select(1.2, 2.0, isRoot) * pxScale, 1.0) * 0.5;
 
     // отсечка: луч мимо коробки (с запасом на толщину линии) — рёбер не видно
-    let grow = vec3f(halfPx * k * max(dot(c - ro, rd), 0.0) * 2.0 + 1e-4);
-    let bb = boxEnter(ro, rd, lo - grow, hi + grow);
+    let grow = vec3f(halfPx * k * max(dot(c - rol, rd), 0.0) * 2.0 + 1e-4);
+    let bb = boxEnter(rol, rd, lo - grow, hi + grow);
     if (bb.y < max(bb.x, 0.0) || bb.x > limit) { continue; }
 
     var cor : array<vec3f, 8>;
@@ -1126,7 +1136,7 @@ fn nodeEdgesOverlay(ro : vec3f, rd : vec3f, tMax : f32, k : f32, pxScale : f32,
     if (kind == 3u) { col = vec3f(0.72, 0.60, 1.00); } // и то, и другое
     if (isRoot) { col = vec3f(1.00, 0.78, 0.25); }
     for (var e = 0; e < 12; e = e + 1) {
-      let cov = lineCover(ro, rd, cor[edge[e].x], cor[edge[e].y], halfPx, k);
+      let cov = lineCover(rol, rd, cor[edge[e].x], cor[edge[e].y], halfPx, k);
       if (cov.x > bestA && cov.y < limit) {
         bestA = cov.x;
         bestC = col;
@@ -1387,14 +1397,17 @@ fn runProgramShadow(base : u32, count : u32, ro : vec3f, rd : vec3f) -> bool {
   return false;
 }
 
-// прямые сетки узла: сетка + узел BVH, с которого начинать обход
+// прямые сетки узла: сетка + узел BVH, с которого начинать обход.
+// ro приходит в системе СЦЕНЫ, а геометрия модели — в системе своего узла-начала
+// (третье число в паре): поэтому луч переводится в неё отдельно для каждого входа.
 fn runDirect(base : u32, count : u32, ro : vec3f, rd : vec3f, bestIn : Hit) -> Hit {
   var best = bestIn;
   for (var k = 0u; k < count; k = k + 1u) {
     let e = nodeObjs[base + k];
+    let rol = ro - nodeOrigin(e.z);
     csgReset();
-    csgPushLeaf(e.x, ro, rd, false, e.y);
-    best = csgFoldHit(best, ro, rd);
+    csgPushLeaf(e.x, rol, rd, false, e.y);
+    best = csgFoldHit(best, rol, rd);
   }
   return best;
 }
@@ -1402,8 +1415,9 @@ fn runDirect(base : u32, count : u32, ro : vec3f, rd : vec3f, bestIn : Hit) -> H
 fn runDirectShadow(base : u32, count : u32, ro : vec3f, rd : vec3f) -> bool {
   for (var k = 0u; k < count; k = k + 1u) {
     let e = nodeObjs[base + k];
+    let rol = ro - nodeOrigin(e.z);
     csgReset();
-    csgPushLeaf(e.x, ro, rd, true, e.y);
+    csgPushLeaf(e.x, rol, rd, true, e.y);
     if (csgBlocked(rd)) { return true; }
   }
   return false;
@@ -1420,7 +1434,9 @@ fn traceScene(ro : vec3f, rd : vec3f, k : f32) -> Hit {
     if (sp == 0u) { break; }
     sp = sp - 1u;
     let ni = stack[sp];
-    let bb = nodeRange(ni, ro, rd);
+    // луч в системе узла: коробка проверяется от начала координат этой коробки
+    let rol = ro - nodeOrigin(ni);
+    let bb = boxEnter(rol, rd, vec3f(0.0, 0.0, 0.0), nodeSize(ni));
     if (!boxPass(bb)) { continue; }
     if (bb.x > best.t) { continue; }            // за ближайшим попаданием смотреть не надо
     // упрощение на расстоянии: коробка мельче регулятора — дальше не ищем.
@@ -1428,12 +1444,12 @@ fn traceScene(ro : vec3f, rd : vec3f, k : f32) -> Hit {
     if (ni != 0u && nodePixels(ni, bb.x, k) <= P.lod.x) {
       let t = max(bb.x, 0.0);
       if (t < best.t) {
-        best = Hit(t, boxFaceNormal(ro + rd * t, nodeMin(ni), nodeMax(ni)), nodeColor(ni));
+        best = Hit(t, boxFaceNormal(rol + rd * t, nodeMin(ni), nodeMax(ni)), nodeColor(ni));
       }
       continue;
     }
     let aux = nodeAux[ni * 2u];
-    if (aux.w > 0u) { best = runProgram(aux.z, aux.w, ro, rd, best); }
+    if (aux.w > 0u) { best = runProgram(aux.z, aux.w, rol, rd, best); }
     let aux2 = nodeAux[ni * 2u + 1u];
     if (aux2.y > 0u) { best = runDirect(aux2.x, aux2.y, ro, rd, best); }
     let cc = aux.y;
@@ -1460,14 +1476,15 @@ fn shadowScene(ro : vec3f, rd : vec3f, k : f32) -> f32 {
     if (sp == 0u) { break; }
     sp = sp - 1u;
     let ni = stack[sp];
-    let bb = nodeRange(ni, o, rd);
+    let rol = o - nodeOrigin(ni);
+    let bb = boxEnter(rol, rd, vec3f(0.0, 0.0, 0.0), nodeSize(ni));
     if (!boxPass(bb)) { continue; }
     if (ni != 0u && nodePixels(ni, bb.x, k) <= P.lod.y) {
       if (bb.y > 1e-3) { return 0.0; }
       continue;
     }
     let aux = nodeAux[ni * 2u];
-    if (aux.w > 0u && runProgramShadow(aux.z, aux.w, o, rd)) { return 0.0; }
+    if (aux.w > 0u && runProgramShadow(aux.z, aux.w, rol, rd)) { return 0.0; }
     let aux2 = nodeAux[ni * 2u + 1u];
     if (aux2.y > 0u && runDirectShadow(aux2.x, aux2.y, o, rd)) { return 0.0; }
     let cc = aux.y;

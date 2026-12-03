@@ -122,6 +122,10 @@
     var state = mode === 'static' ? ' · idle'
       : (mode === 'fill' ? ' · fill ' + fillK + '/' + fillPasses : '');
     var shown = mode === 'dynamic' ? renderer.pixelScale : 1;
+    // Заполнение дерева: на экран — только доля от теоретического предела
+    // (8^8 = 16 777 216 листьев). По уровням — GE.treeFill() в консоли.
+    var fill = renderer.treeStats ? renderer.treeStats.fill * 100 : 0;
+    var fillText = (fill >= 0.01 ? fill.toFixed(2) : fill.toPrecision(2)) + '%';
     // авто-масштаб: включён — какая полоса, что решил регулятор и какие
     // масштабы сейчас в игре (кадр движения / потолок из ползунка); выключен — просто масштаб
     var autoInfo = gfx.auto > 0.5
@@ -135,6 +139,9 @@
       'fov ' + Math.round(camera.fov * 180 / Math.PI) + '° · ' +
       renderer.renderW + '×' + renderer.renderH + ' · ' +
       shown.toFixed(2) + '× · ' + counts.total + ' prim · ' + counts.nodes + ' node\n' +
+      'tree ' + fillText + ' of ' + (renderer.treeStats ? renderer.treeStats.leaves : 16777216) +
+      ' · builds ' + renderer.treeBuilds +
+      (renderer.treeStats && renderer.treeStats.ms ? ' · ' + renderer.treeStats.ms.toFixed(1) + ' ms' : '') + '\n' +
       'cpu ' + s.cpu.toFixed(2) + ' · gpu ' + gpuMs + ' · core ' + occ + state +
       '\nwork ' + lastWork.toFixed(1) + ' ms · auto ' + autoInfo +
       (mode !== 'dynamic' ? ' · move back to ' + dynScale.toFixed(2) + '×' : '');
