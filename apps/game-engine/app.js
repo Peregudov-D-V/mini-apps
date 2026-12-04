@@ -141,7 +141,11 @@
       shown.toFixed(2) + '× · ' + counts.total + ' prim · ' + counts.nodes + ' node\n' +
       'tree ' + fillText + ' of ' + (renderer.treeStats ? renderer.treeStats.leaves : 16777216) +
       ' · builds ' + renderer.treeBuilds +
-      (renderer.treeStats && renderer.treeStats.ms ? ' · ' + renderer.treeStats.ms.toFixed(1) + ' ms' : '') + '\n' +
+      (renderer.treeStats && renderer.treeStats.ms ? ' · ' + renderer.treeStats.ms.toFixed(1) + ' ms' : '') +
+      // сторож систем координат (js/scene/pack.js): тело вне своей коробки —
+      // ошибка, из-за которой отсев режет геометрию; в норме этой части строки нет
+      (renderer.packOutside ? ' · ВНЕ КОРОБОК ' + renderer.packOutside +
+        ' (' + renderer.packGap.toFixed(2) + ')' : '') + '\n' +
       'cpu ' + s.cpu.toFixed(2) + ' · gpu ' + gpuMs + ' · core ' + occ + state +
       '\nwork ' + lastWork.toFixed(1) + ' ms · auto ' + autoInfo +
       (mode !== 'dynamic' ? ' · move back to ' + dynScale.toFixed(2) + '×' : '');

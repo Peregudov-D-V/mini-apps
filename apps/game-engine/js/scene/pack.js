@@ -58,9 +58,15 @@
   GE.SUN_AZIMUTH = SUN_AZIMUTH;
 
   // ---- один примитив в буфер (32 float, см. shaders/primitives.wgsl) ----
-  // ox/oy/oz — начало координат УЗЛА, в котором живёт объект (js/scene/tree.js):
-  // все положения вычитаются на него, поэтому внутри узла лежат маленькие числа,
-  // а не мировые координаты (у 1000 км шаг float32 уже 6 см).
+  // ox/oy/oz — начало координат УЗЛА, в котором живёт объект, В МИРОВЫХ числах
+  // (начало узла в системе сцены + начало сцены, см. packPrims). Все положения
+  // вычитаются на него, поэтому внутри узла лежат маленькие числа, а не мировые
+  // координаты (у 1000 км шаг float32 уже 6 см).
+  //
+  // Та же мера — для плоскостей среза конуса и цилиндра: в объекте они записаны
+  // мировыми числами (dot(n, p_мир) + d <= 0), а шейдер проверяет их на точке
+  // в системе узла. Без поправки срез «уезжает» на dot(n, начало узла), и тело
+  // обрезается не там (или пропадает целиком).
   function writePrim(d, o, obj, renderer, index, ox, oy, oz) {
     ox = ox || 0; oy = oy || 0; oz = oz || 0;
     d[o] = KIND[obj.kind] || 0;
@@ -87,8 +93,12 @@
     } else if (k === 'cone' || k === 'cylinder') {
       d[o + 4] = obj.ax - ox; d[o + 5] = obj.ay - oy; d[o + 6] = obj.az - oz; d[o + 7] = obj.rA;
       d[o + 8] = obj.bx - ox; d[o + 9] = obj.by - oy; d[o + 10] = obj.bz - oz; d[o + 11] = obj.rB;
-      d[o + 12] = obj.n1[0]; d[o + 13] = obj.n1[1]; d[o + 14] = obj.n1[2]; d[o + 15] = obj.d1;
-      d[o + 16] = obj.n2[0]; d[o + 17] = obj.n2[1]; d[o + 18] = obj.n2[2]; d[o + 19] = obj.d2;
+      var n1 = obj.n1 || [0, 1, 0], n2 = obj.n2 || [0, 1, 0];
+      d[o + 12] = n1[0]; d[o + 13] = n1[1]; d[o + 14] = n1[2];
+      d[o + 16] = n2[0]; d[o + 17] = n2[1]; d[o + 18] = n2[2];
+      // d считается от начала узла: точка в шейдере = мир − начало узла
+      d[o + 15] = (obj.d1 || 0) + n1[0] * ox + n1[1] * oy + n1[2] * oz;
+      d[o + 19] = (obj.d2 || 0) + n2[0] * ox + n2[1] * oy + n2[2] * oz;
     } else if (k === 'plane') {
       d[o + 4] = obj.px - ox; d[o + 5] = obj.py - oy; d[o + 6] = obj.pz - oz;
       d[o + 8] = obj.nx; d[o + 9] = obj.ny; d[o + 10] = obj.nz;
@@ -147,24 +157,50 @@
   //      примитивы уже от новых начал.
   // Хеш берётся с того, что реально ляжет на GPU: вторая копия буфера для сверки
   // (а это те же 32 float на тело) больше не нужна — js/gfx/renderer.js → contentChanged.
-  function packPrims(objects, renderer, count) {
+  // check — сторож (только сразу после пересборки дерева): тело, у которого точка
+  // из буфера оказалась ВНЕ коробки своего узла, — это ошибка систем координат,
+  // и она тихо режет геометрию при отсеве. Число таких тел и худший зазор
+  // попадают в отладочную строку (app.js), в обычных кадрах проверка не считается.
+  var CHECK_GAP = 1e-2;     // 1 см — ошибки округления float32 сюда не доходят
+
+  function packPrims(objects, renderer, count, check) {
     var data = renderer.primData;
     var orgs = renderer.treeOrgs;
     var objNode = renderer.treeObjNode;
+    if (check) { renderer.packOutside = 0; renderer.packGap = 0; }
+    // Начала узлов в дереве хранятся относительно начала СЦЕНЫ (js/scene/tree.js),
+    // а луч в шейдере приходит в системе сцены. Но геометрия в объектах — мировые
+    // числа, поэтому вычитать надо начало узла В МИРЕ: иначе содержимое уезжает
+    // от своей коробки на начало сцены, и отсев режет тела не там (или целиком).
+    var so = renderer.treeOrigin || [0, 0, 0];
     var hash = 2166136261;
     if (renderer) renderer.wireCount = 0;   // каркасы собираются заново вместе со сценой
 
     for (var i = 0; i < count; i++) {
       var o = i * PRIM_FLOATS;
       var ni = objNode ? objNode[i] : -1;
-      var ox = 0, oy = 0, oz = 0;
+      var ox = so[0], oy = so[1], oz = so[2];
       if (ni >= 0 && orgs) {
-        ox = orgs[ni * 3]; oy = orgs[ni * 3 + 1]; oz = orgs[ni * 3 + 2];
+        ox += orgs[ni * 3]; oy += orgs[ni * 3 + 1]; oz += orgs[ni * 3 + 2];
       }
       writePrim(data, o, objects[i], renderer, i, ox, oy, oz);
       // тот же объём чисел, что и раньше, но без второй копии буфера в памяти
       for (var k = 0; k < PRIM_FLOATS; k++) {
         hash = Math.imul(hash ^ (data[o + k] * 4096 | 0), 16777619) >>> 0;
+      }
+      // сторож систем координат: первая точка геометрии должна лежать в коробке узла.
+      // У сетки на этом месте не точка, а смещения в буфере сеток, — её не проверяем.
+      if (check && ni >= 0 && data[o] < 7) {
+        var mm = renderer.nodeMinMax;      // у узла: начало (0..2), глубина (3), размер (4..6)
+        var nb = ni * 8 + 4;
+        var worst = 0;
+        for (var a = 0; a < 3; a++) {
+          var v = data[o + 4 + a];
+          var gap = v < 0 ? -v : (v > mm[nb + a] ? v - mm[nb + a] : 0);
+          if (gap > worst) worst = gap;
+        }
+        if (worst > renderer.packGap) renderer.packGap = worst;
+        if (worst > CHECK_GAP) renderer.packOutside += 1;
       }
     }
     return (hash ^ count) >>> 0;
@@ -208,7 +244,7 @@
       renderer.treeOrgs = tree.orgs;
       renderer.treeObjNode = tree.objNode;
       renderer.treeOrigin = tree.origin;
-      hash = packPrims(objects, renderer, count);
+      hash = packPrims(objects, renderer, count, true);   // с проверкой систем координат
       renderer.contentHash = hash;
       renderer.treeHash = hash;
       renderer.treeBuilds += 1;
