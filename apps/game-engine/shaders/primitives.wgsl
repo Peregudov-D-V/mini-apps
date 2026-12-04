@@ -1368,7 +1368,9 @@ fn csgBlocked(rd : vec3f) -> bool {
 // коробка (тот же цвет, та же глубина): издалека это тот же пиксель за меньшую цену.
 // ------------------------------------------------------------
 
-const TREE_STACK_MAX : u32 = 128u;
+// Глубина стека обхода — уровень дерева, а не число детей (стек кадров (next, end),
+// см. traceScene). Дерево само по себе не глубже MAX_DEPTH = 8 (+ вложенные узлы сетки).
+const TREE_STACK_MAX : u32 = 24u;
 
 // объекты узла: программа CSG (листья и булевы операции, ROOT — слияние в best)
 fn runProgram(base : u32, count : u32, ro : vec3f, rd : vec3f, bestIn : Hit) -> Hit {
@@ -1426,14 +1428,20 @@ fn runDirectShadow(base : u32, count : u32, ro : vec3f, rd : vec3f) -> bool {
 fn traceScene(ro : vec3f, rd : vec3f, k : f32) -> Hit {
   var best = miss();
   if (P.counts.x == 0u) { return best; }      // сцена пуста — тел нет
-  var stack : array<u32, 128>;
+  // Стек — не узлы, а КАДРЫ «где мы среди детей»: (следующий, конец). Один кадр на
+  // уровень дерева, а не по записи на каждого ребёнка, поэтому хватает 24 мест вместо 128
+  // и переполнение больше ничего не теряет: дети узла лежат подряд, и обход идёт по
+  // диапазону. Приватная память кадра — главное, что платит каждый пиксель на телефоне.
+  var sNext : array<u32, TREE_STACK_MAX>;
+  var sEnd : array<u32, TREE_STACK_MAX>;
   var sp = 0u;
-  stack[0] = 0u;
-  sp = 1u;
+  sNext[0] = 0u; sEnd[0] = 1u; sp = 1u;     // первый кадр — сам корень (узел 0)
   loop {
     if (sp == 0u) { break; }
-    sp = sp - 1u;
-    let ni = stack[sp];
+    let top = sp - 1u;
+    if (sNext[top] >= sEnd[top]) { sp = top; continue; }   // этот уровень кончился
+    let ni = sNext[top];
+    sNext[top] = ni + 1u;
     // луч в системе узла: коробка проверяется от начала координат этой коробки
     let rol = ro - nodeOrigin(ni);
     let bb = boxEnter(rol, rd, vec3f(0.0, 0.0, 0.0), nodeSize(ni));
@@ -1453,11 +1461,10 @@ fn traceScene(ro : vec3f, rd : vec3f, k : f32) -> Hit {
     let aux2 = nodeAux[ni * 2u + 1u];
     if (aux2.y > 0u) { best = runDirect(aux2.x, aux2.y, ro, rd, best); }
     let cc = aux.y;
-    for (var c = 0u; c < cc; c = c + 1u) {
-      let ci = aux.x + c;
-      let nb = nodeRange(ci, ro, rd);
-      if (!boxPass(nb) || nb.x > best.t) { continue; }
-      if (sp < TREE_STACK_MAX - 1u) { stack[sp] = ci; sp = sp + 1u; }
+    if (cc > 0u && sp < TREE_STACK_MAX) {
+      sNext[sp] = aux.x;
+      sEnd[sp] = aux.x + cc;
+      sp = sp + 1u;
     }
   }
   return best;
@@ -1468,14 +1475,17 @@ fn traceScene(ro : vec3f, rd : vec3f, k : f32) -> Hit {
 fn shadowScene(ro : vec3f, rd : vec3f, k : f32) -> f32 {
   let o = ro + rd * 1e-3;   // чуть отодвинулись от своей же поверхности
   if (P.counts.x == 0u) { return 1.0; }
-  var stack : array<u32, 128>;
+  // тот же обход кадрами, что и у видимого луча (см. traceScene)
+  var sNext : array<u32, TREE_STACK_MAX>;
+  var sEnd : array<u32, TREE_STACK_MAX>;
   var sp = 0u;
-  stack[0] = 0u;
-  sp = 1u;
+  sNext[0] = 0u; sEnd[0] = 1u; sp = 1u;
   loop {
     if (sp == 0u) { break; }
-    sp = sp - 1u;
-    let ni = stack[sp];
+    let top = sp - 1u;
+    if (sNext[top] >= sEnd[top]) { sp = top; continue; }
+    let ni = sNext[top];
+    sNext[top] = ni + 1u;
     let rol = o - nodeOrigin(ni);
     let bb = boxEnter(rol, rd, vec3f(0.0, 0.0, 0.0), nodeSize(ni));
     if (!boxPass(bb)) { continue; }
@@ -1488,11 +1498,10 @@ fn shadowScene(ro : vec3f, rd : vec3f, k : f32) -> f32 {
     let aux2 = nodeAux[ni * 2u + 1u];
     if (aux2.y > 0u && runDirectShadow(aux2.x, aux2.y, o, rd)) { return 0.0; }
     let cc = aux.y;
-    for (var c = 0u; c < cc; c = c + 1u) {
-      let ci = aux.x + c;
-      let nb = nodeRange(ci, o, rd);
-      if (!boxPass(nb)) { continue; }
-      if (sp < TREE_STACK_MAX - 1u) { stack[sp] = ci; sp = sp + 1u; }
+    if (cc > 0u && sp < TREE_STACK_MAX) {
+      sNext[sp] = aux.x;
+      sEnd[sp] = aux.x + cc;
+      sp = sp + 1u;
     }
   }
   return 1.0;

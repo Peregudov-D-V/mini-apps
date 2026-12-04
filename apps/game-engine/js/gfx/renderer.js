@@ -78,6 +78,7 @@
     this.nodeObjCount = 0;
     this.treeStats = null;       // {groups, nodes, depth, kinds, levels} — для отладочной строки
     this.treeBuilds = 0;         // сколько раз дерево пересобиралось (см. js/scene/pack.js)
+    this.treeUploaded = -1;      // при какой сборке дерево последний раз уходило на GPU
 
     // сверка кадра с прошлым: копия того, что уже ушло на GPU. Совпало — подавать нечего
     this.lastParams = new Float32Array(PARAMS_FLOATS);
@@ -92,6 +93,18 @@
     this.pixelScale = 1;      // 0.01…4 — разрешение кадра движения, главный рычаг отладки
     this.timing = null;       // запрос времени GPU (если браузер дал timestamp-query)
     this.maxPixelWidth = 3840;
+
+    // Бюджет кадра в пикселях. Луч считается на каждый пиксель, поэтому цена кадра
+    // зависит не от размера окна, а от числа пикселей: телефон с плотным экраном
+    // (devicePixelRatio 2–3) при полной плотности получает в 3–4 раза больше работы,
+    // чем монитор того же размера, и это видно как «8 кадров в пустой сцене».
+    // Поэтому полотно ограничено площадью, а не только шириной: пропорции сохраняются,
+    // картинка мягче на один пиксель — зато кадр успевает. Коэффициент плотности
+    // на телефоне ниже 2: там экран смотрят с руки, а не с 60 см.
+    var coarse = typeof window.matchMedia === 'function' &&
+      window.matchMedia('(pointer: coarse)').matches;
+    this.dprCap = coarse ? 1.25 : 2;
+    this.maxPixels = coarse ? 700000 : 3000000;   // телефон ≈ 0.7 Мпикс, монитор ≈ 3 Мпикс
 
     // CSS-размер канваса: читаем не каждый кадр, а по событию изменения раскладки
     this.cssW = 0;
@@ -404,7 +417,7 @@
   // Полотно всегда в точности по размеру экрана (CSS × плотность): экран показывает
   // кадр один к одному, а «разрешение кадра движения» задаёт размер его текстуры.
   Renderer.prototype.resize = function () {
-    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    var dpr = Math.min(window.devicePixelRatio || 1, this.dprCap || 2);
     // плотность могла поменяться (окно перенесли на другой экран) — тогда перемеряем CSS-размер
     if (dpr !== this.lastDpr) {
       this.lastDpr = dpr;
@@ -428,11 +441,20 @@
       fullW = this.maxPixelWidth;
       fullH = Math.max(1, Math.round(fullH * k));
     }
+    // потолок по площади: ширина 4K-экрана уже пропустила бы 8 Мпикс работы на кадр
+    var budget = this.maxPixels || 0;
+    if (budget > 0 && fullW * fullH > budget) {
+      var kb = Math.sqrt(budget / (fullW * fullH));
+      fullW = Math.max(1, Math.round(fullW * kb));
+      fullH = Math.max(1, Math.round(fullH * kb));
+    }
 
-    // кадр движения: тот же кадр в масштабе (может быть и больше 1× — проверка слабого устройства)
+    // кадр движения: тот же кадр в масштабе (может быть и больше 1× — проверка слабого устройства).
+    // Считается от полного кадра, а не от размера окна: иначе после потолка по площади
+    // кадр движения оказался бы крупнее полного и работа шла бы зря.
     var scale = this.pixelScale || 1;
-    var dynW = Math.max(1, Math.round(cssW * dpr * scale));
-    var dynH = Math.max(1, Math.round((cssH || cssW * 0.5625) * dpr * scale));
+    var dynW = Math.max(1, Math.round(fullW * scale));
+    var dynH = Math.max(1, Math.round(fullH * scale));
     if (dynW > this.maxPixelWidth) {
       var kd = this.maxPixelWidth / dynW;
       dynW = this.maxPixelWidth;
@@ -773,13 +795,17 @@
     if (this.wireCount > 0) {
       queue.writeBuffer(this.wireBuffer, 0, this.wireData, 0, this.wireCount * WIRE_FLOATS);
     }
-    // дерево коробок: считается из тех же чисел, что и примитивы, — едет с ними
-    if (this.nodeCount > 0) {
+    // дерево коробок: считается из тех же чисел, что и примитивы, но меняется только
+    // при пересборке. На 37 тыс. узлов это 2.4 МБ на кадр — при 60 кадрах почти
+    // 150 МБ/с записи впустую, а на телефоне это заметная доля CPU-времени кадра.
+    // Поэтому дерево едет на GPU тогда же, когда пересобирается (treeBuilds).
+    if (this.nodeCount > 0 && this.treeUploaded !== this.treeBuilds) {
       queue.writeBuffer(this.nodeBuffer, 0, this.nodeMinMax, 0, this.nodeCount * 8);
       queue.writeBuffer(this.nodeAuxBuffer, 0, this.nodeAux, 0, this.nodeCount * 8);
       if (this.nodeObjCount > 0) {
         queue.writeBuffer(this.nodeObjBuffer, 0, this.nodeObjData, 0, this.nodeObjCount * 4);
       }
+      this.treeUploaded = this.treeBuilds;
     }
   };
 
