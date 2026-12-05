@@ -21,6 +21,17 @@
     sphere: 1, box: 2, cone: 3, cylinder: 4, plane: 5, rect: 6, mesh: 7
   };
 
+  // Пол — обычный примитив сцены, а не отдельная формула в шейдере:
+  // плита 200×200×10 м, верхняя грань на y = 0. Он лежит в буфере примитивов,
+  // входит в дерево коробок и освещается как любое тело. В списке объектов
+  // сцены его намеренно нет: пол общий для всех сцен и не должен попадать
+  // под «заполнить/очистить» бенчмарка (js/scene/bench.js → setCount).
+  var FLOOR = {
+    kind: 'box', cx: 0, cy: -5, cz: 0, hx: 100, hy: 5, hz: 100,
+    X: [1, 0, 0], Y: [0, 1, 0], color: [0.085, 0.092, 0.105],
+    faces: 1, edges: 0
+  };
+
   // азимут солнца зафиксирован: сцена смотрит так, что тени идут к камере
   var SUN_AZIMUTH = 215 * DEG;
 
@@ -178,12 +189,13 @@
 
     for (var i = 0; i < count; i++) {
       var o = i * PRIM_FLOATS;
+      var obj = i < objects.length ? objects[i] : FLOOR;   // последний — всегда пол
       var ni = objNode ? objNode[i] : -1;
       var ox = so[0], oy = so[1], oz = so[2];
       if (ni >= 0 && orgs) {
         ox += orgs[ni * 3]; oy += orgs[ni * 3 + 1]; oz += orgs[ni * 3 + 2];
       }
-      writePrim(data, o, objects[i], renderer, i, ox, oy, oz);
+      writePrim(data, o, obj, renderer, i, ox, oy, oz);
       // тот же объём чисел, что и раньше, но без второй копии буфера в памяти
       for (var k = 0; k < PRIM_FLOATS; k++) {
         hash = Math.imul(hash ^ (data[o + k] * 4096 | 0), 16777619) >>> 0;
@@ -209,7 +221,8 @@
   GE.packScene = function (objects, renderer) {
     var data = renderer.primData;
     var cap = data.length / PRIM_FLOATS;      // сколько тел влезает в буфер
-    var count = Math.min(objects.length, cap);
+    // + пол: он есть даже в пустой сцене (бенчмарк начинается без сфер — но не без земли)
+    var count = Math.min(objects.length + 1, cap);
 
     // примитивы от известных начал узлов (после первой сборки — уже локальные)
     var hash = packPrims(objects, renderer, count);
@@ -220,7 +233,9 @@
     // и делать её каждый кадр нельзя.
     if (hash !== renderer.treeHash) {
       renderer.treeHash = hash;
-      var slice = count === objects.length ? objects : objects.slice(0, count);
+      // в дерево идёт та же последовательность, что и в буфер: объекты сцены и пол последним
+      var keep = Math.min(objects.length, Math.max(0, count - 1));
+      var slice = keep === objects.length ? objects.concat([FLOOR]) : objects.slice(0, keep).concat([FLOOR]);
       var t0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : 0;
       var tree = GE.Tree.build(slice);
       var buildMs = (typeof performance !== 'undefined' && performance.now) ?
@@ -282,7 +297,7 @@
   };
 
   // ---- кадр целиком: примитивы + CSG + значения камеры, солнца и окружения ----
-  // scene: {objects, sun, env:{exposure, stars, grid}}, gfx: {shadows}
+  // scene: {objects, sun, env:{exposure}}, gfx: {shadows, sky, objects}
   GE.writeFrame = function (renderer, scene, camera, gfx) {
     var counts = GE.packScene(scene.objects, renderer);
     renderer.primCount = counts.primCount;
@@ -356,8 +371,14 @@
 
     out[36] = env.exposure;
     out[37] = gfx.shadows > 0.5 ? 1 : 0;
-    out[38] = env.stars > 0.5 ? 1 : 0;
-    out[39] = env.grid > 0.5 ? 1 : 0;
+    // [38..39] — свободны: звёзды теперь всегда часть неба, а сетка ушла
+    // вместе с полом (пол — обычный примитив, см. FLOOR выше).
+    out[38] = 0;
+    out[39] = 0;
+
+    // Рубильники проходов: небо и тела. Это настройки рендера, не сцены.
+    renderer.skyOn = gfx.sky === undefined ? true : gfx.sky > 0.5;
+    renderer.objectsOn = gfx.objects === undefined ? true : gfx.objects > 0.5;
 
     // [40..47] — постоянные кадра: всё, что не зависит от пикселя, считает процессор
     // (см. shaders/params.wgsl → frame и frame2)

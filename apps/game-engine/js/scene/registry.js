@@ -38,12 +38,6 @@
       // 0 — сцена сама не растёт: число тел задаёт ползунок «объектов» (так видно зависимость)
       return { key: 'rate', label: 'game-engine.benchRate', fb: 'spheres per second',
         min: 0, max: 100, step: 1, def: num(def, 0), fmt: FMT.rate };
-    },
-    stars: function (def) {
-      return { key: 'stars', label: 'game-engine.stars', fb: 'stars', def: num(def, 1) };
-    },
-    grid: function (def) {
-      return { key: 'grid', label: 'game-engine.grid', fb: 'floor grid', def: num(def, 1) };
     }
   };
 

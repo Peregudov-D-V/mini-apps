@@ -10,7 +10,7 @@ game-engine.prims	{0} prim · {1} B	{0} прим. · {1} Б
 game-engine.scene	Scene	Сцена
 game-engine.sceneNote	a scene brings its own objects, environment and camera	сцена приносит свои объекты, окружение и камеру
 game-engine.sceneDemo	test bench	стенд
-game-engine.sceneDemoNote	pedestal, steps, obelisks and orbiting spheres over a grid floor	пьедестал, ступени, обелиски и сферы на орбитах над землёй-сеткой
+game-engine.sceneDemoNote	pedestal, steps, obelisks and orbiting spheres over a 200 m floor slab	пьедестал, ступени, обелиски и сферы на орбитах над плитой пола 200 м
 game-engine.sceneBench	sphere cube	куб сфер
 game-engine.sceneBenchNote	a cube of spheres: the edge length sets the load — from 4³ to 128³ (2 097 152 leaves)	куб сфер: число сфер по ребру задаёт нагрузку — от 4³ до 128³ (2 097 152 листа)
 game-engine.benchEdge	spheres per edge	сфер по ребру
@@ -33,8 +33,10 @@ game-engine.polyError	model failed to load: {0}	модель не загрузи
 game-engine.sunHeight	sun height	высота солнца
 game-engine.speed	animation speed	скорость анимации
 game-engine.exposure	brightness	яркость
-game-engine.stars	stars	звёзды
-game-engine.grid	floor grid	сетка пола
+game-engine.skyBox	skybox	небо
+game-engine.objectsOn	objects	тела
+game-engine.bake	shader bake	запекание шейдера
+game-engine.off	off	выкл
 game-engine.gfx	Render settings	Настройки рендера
 game-engine.gfxNote	shared by all scenes: the pixel budget of the canvas and the price of light	общие для всех сцен: бюджет пикселей кадра и цена света
 game-engine.scale	render scale	масштаб рендера
@@ -79,7 +81,7 @@ game-engine.resume	Resume	Продолжить
 game-engine.repeat	(repeat ×{0})	(повтор ×{0})
 game-engine.reset	Reset	Сброс
 game-engine.cache	Reset cache	Сбросить кэш
-game-engine.note	Sun height sweeps day into night: shadows, sky and stars follow it.	Высота солнца ведёт день в ночь: за ней идут тени, небо и звёзды.
+game-engine.note	Sun height sweeps day into night: shadows and sky follow it.	Высота солнца ведёт день в ночь: за ней идут тени и небо.
 game-engine.gpuAsking	asking for an adapter…	запрос адаптера…
 game-engine.failTitle	the engine did not start	движок не запустился
 game-engine.fail1	Open the app by its web address: from a local disk a browser does not let it read the shader files.	Открывайте приложение по веб-адресу: с локального диска браузер не даёт читать файлы шейдеров.

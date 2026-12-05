@@ -46,7 +46,7 @@
   var SCALE_MAX = 4;         // верхний предел: 4× — проверка за старое слабое устройство
 
   // какие старые ползунки переехали в сцену-стенд при миграции
-  var LEGACY_SCENE_KEYS = ['sunHeight', 'speed', 'exposure', 'stars', 'grid'];
+  var LEGACY_SCENE_KEYS = ['sunHeight', 'speed', 'exposure'];
 
   function clampScale(v) {
     return Math.min(SCALE_MAX, Math.max(SCALE_MIN, isFinite(v) ? v : 1));
@@ -100,6 +100,14 @@
 
   // ---- настройки рендера поменялись: масштаб кадра и замеры заново ----
   function applyGfx() {
+    // Рубильники проходов живут в рендерере; включили тела после отказа —
+    // даём несобравшемуся шейдеру ещё один заход.
+    var wasObjects = renderer.objectsOn;
+    renderer.objectsOn = gfx.objects === undefined ? true : gfx.objects > 0.5;
+    renderer.skyOn = gfx.sky === undefined ? true : gfx.sky > 0.5;
+    if (!wasObjects && renderer.objectsOn) renderer.retryScene();
+    hud.setBake(bakeLine());   // рубильники — часть строки «запекание: небо · тела»
+
     renderer.pixelScale = clampScale(gfx.scale);
     renderer.resize();
     perf.reset();
@@ -368,6 +376,11 @@
     migrate();
     gfx = panels.readGfx();
 
+    // тексты шейдеров — сразу и параллельно, пока страница ещё собирается
+    GE.preloadShaders(['./shaders/blit.wgsl', './shaders/sky.wgsl',
+      './shaders/scene.wgsl', './shaders/primitives.wgsl',
+      './shaders/common.wgsl', './shaders/params.wgsl']);
+
     var defs = GE.Scenes.all();
     if (!defs.length) throw new Error('no scenes registered');
 
@@ -420,6 +433,24 @@
     if (fault) setTimeout(function () { provokeFault(fault); }, 1500);
   }
 
+  // строка запекания в шапке кадра: что уже готово и сколько это заняло
+  function bakeLine() {
+    var b = renderer ? renderer.bake : null;
+    var off = GE.t('game-engine.off', 'off');
+    function one(label, s, enabled) {
+      if (!enabled) return label + ' ' + off;
+      if (!s) return label + ' …';
+      if (s.state === 'fail') return label + ' ✕';
+      if (s.state === 'ok') {
+        return label + ' ' + (s.ms >= 1000 ? (s.ms / 1000).toFixed(1) + ' s' : Math.round(s.ms) + ' ms') + ' ✓';
+      }
+      return label + ' …';
+    }
+    return GE.t('game-engine.bake', 'shader bake') + ': ' +
+      one(GE.t('game-engine.skyBox', 'skybox'), b && b.sky, gfx.sky > 0.5) + ' · ' +
+      one(GE.t('game-engine.objectsOn', 'objects'), b && b.scene, gfx.objects > 0.5);
+  }
+
   // ---- движок: адаптер, устройство, рендерер и цикл кадров -------------------
   // Зовётся и при первом запуске, и при перезапуске после сбоя: всё, что живёт
   // на устройстве, строится заново.
@@ -437,7 +468,28 @@
 
     renderer = new GE.Renderer(gpu, canvas);
     GE.renderer = renderer;   // для проверки из консоли складки/поломки
+
+    // Запекание шейдеров: значок у галочки и строка в шапке кадра. Небо и тела
+    // собираются в разное время (небо — сразу, тела — в фоне), поэтому у каждого
+    // своё состояние. Отказ снимает только свою галочку и НЕ закрывает картинку
+    // плашкой: ошибка идёт в консоль и в телеметрию, небо остаётся на экране.
+    renderer.onBake = function (which, state, ms) {
+      panels.setBake(which, state, ms);
+      hud.setBake(bakeLine());
+      if (state !== 'fail') return;
+      if (which === 'scene' && gfx.objects > 0.5) {
+        gfx.objects = 0;
+        panels.saveGfx(gfx);
+        panels.syncGfx(gfx);
+      } else if (which === 'sky' && gfx.sky > 0.5) {
+        gfx.sky = 0;
+        panels.saveGfx(gfx);
+        panels.syncGfx(gfx);
+      }
+    };
+    hud.setBake(bakeLine());
     await renderer.init('./shaders/scene.wgsl');
+    hud.setBake(bakeLine());
     if (myRun !== engineRun) { stopDevice(gpu); return; }
     renderer.watchSize();
 
@@ -545,8 +597,15 @@
       // Разрешение и игровое время в неё не входят — они меняются сами по себе.
       var changed = renderer.contentChanged();
       var draw = changed;
+      var objectsOn = gfx.objects > 0.5;
 
-      if (changed) {
+      if (!objectsOn) {
+        // Тела выключены: ни кадра тел, ни маски, ни наполнения — только небо.
+        // Нагрузка — как у пустой сцены; упаковка сцены пока остаётся (её вынесем
+        // в отдельную настройку, когда возьмёмся за упаковку).
+        mode = 'static';
+        if (changed) renderer.renderSkyOnly();
+      } else if (changed) {
         if (mode !== 'dynamic') {
           // содержимое снова меняется: назад к рабочему масштабу движения — МГНОВЕННО,
           // одним кадром и без ступеней: движение не должно догонять разрешение.
@@ -603,7 +662,7 @@
       // порядке), остальные добираются следующими проходами: два прохода — вдвое больше
       // точек, чем в одном кадре, и так до целого кадра. Никаких видимых полос: доли
       // не складываются в ленту, а перемешиваются по всей площади сразу.
-      if (mode === 'fill') {
+      if (mode === 'fill' && objectsOn) {
         // Цена прошлого прохода × число проходов = цена целого кадра.
         // Первый проход — ещё и проверка плана: у малого масштаба замер упирается
         // в частоту экрана и завышает цену, а на слабом устройстве может наоборот
@@ -629,7 +688,7 @@
         fillK += 1;
         draw = true;
         if (fillK >= fillPasses) mode = 'static';   // кадр собран целиком
-      } else if (draw) {
+      } else if (draw && objectsOn) {
         renderer.uploadAll();
         renderer.render();
       }
@@ -662,7 +721,9 @@
       primsPrev = counts.total;
       // Для авто-масштаба — интервал без нарочного простоя «core limit»: это
       // выбранная пауза, а не нехватка мощности, и разрешение за неё не снижают
-      adapt(rawMs - idleWait, changed);
+      // При выключенных телах кадр не зависит от масштаба кадра — авто-масштабу
+      // нечего регулировать, и он не должен трогать разрешение.
+      adapt(rawMs - idleWait, objectsOn && changed);
       return draw;
     }
 

@@ -27,7 +27,7 @@
     this.objects = [];
     this.orbiters = [];
     this.time = 0;
-    this.env = { sunHeight: 30, exposure: 1, stars: 1, grid: 1 };
+    this.env = { sunHeight: 30, exposure: 1 };
     this.sun = GE.sunFor(30);
     this.reset();
   }
@@ -96,8 +96,6 @@
 
     this.env.sunHeight = p.sunHeight;
     this.env.exposure = p.exposure;
-    this.env.stars = p.stars;
-    this.env.grid = p.grid;
     this.sun = GE.sunFor(p.sunHeight);
 
     var t = this.time;
@@ -122,16 +120,12 @@
     label: 'game-engine.sceneDemo',
     fb: 'test bench',
     note: 'game-engine.sceneDemoNote',
-    noteFb: 'pedestal, steps, obelisks and orbiting spheres over a grid floor',
+    noteFb: 'pedestal, steps, obelisks and orbiting spheres over a 200 m floor slab',
     camera: { target: [0, 1.5, 0], yaw: 0.75, pitch: 0.32, distance: 12.5 },
     params: [
       GE.SceneParts.sun(30),
       GE.SceneParts.speed(1),
       GE.SceneParts.exposure(1)
-    ],
-    toggles: [
-      GE.SceneParts.stars(1),
-      GE.SceneParts.grid(1)
     ],
     actions: [],
     create: function () { return new DemoScene(); }

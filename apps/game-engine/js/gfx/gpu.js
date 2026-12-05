@@ -135,9 +135,13 @@
       sendFail(rep);
     }
 
-    // экран: каждая беда, счётчик повторов в надписи
-    for (var i = 0; i < failHandlers.length; i++) {
-      try { failHandlers[i](rep); } catch (e) {}
+    // экран: каждая беда, счётчик повторов в надписи.
+    // soft — беда, которая не должна закрывать картинку: шейдер, собранный
+    // в фоне, убирает только свою галочку (см. renderer.js → addSceneVariant).
+    if (!(extra && extra.soft)) {
+      for (var i = 0; i < failHandlers.length; i++) {
+        try { failHandlers[i](rep); } catch (e) {}
+      }
     }
     return rep;
   };
@@ -202,8 +206,11 @@
     return module;
   };
 
-  // компиляция шейдера с человеческой диагностикой вместо тишины
-  GE.assertCompiles = async function (module, label) {
+  // компиляция шейдера с человеческой диагностикой вместо тишины.
+  // quiet — не сообщать самому (надпись на экране или телеметрию): вызывающий
+  // сам решит, куда девать ошибку. Так шейдер тел, собранный в фоне, не закрывает
+  // картинку неба плашкой.
+  GE.assertCompiles = async function (module, label, quiet) {
     if (!module.getCompilationInfo) return;
     var info = await module.getCompilationInfo();
     var errors = [];
@@ -223,7 +230,7 @@
       err.line = (first && first.lineNum) || 0;
       err.col = (first && first.linePos) || 0;
       err.shader = true;
-      GE.gpuFail('shader', err);   // сюда же: надпись и запись в телеметрию
+      if (!quiet) GE.gpuFail('shader', err);   // надпись и запись в телеметрию
       throw err;
     }
   };

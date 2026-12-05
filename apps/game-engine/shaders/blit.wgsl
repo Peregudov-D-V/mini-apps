@@ -9,6 +9,9 @@
 //              Само небо — готовая картинка из отдельного прохода (shaders/sky.wgsl),
 //              поэтому здесь только две выборки и смешивание: градиент, солнце
 //              и звёзды уже нарисованы и не считаются на каждый кадр заново.
+// fs_sky_only — только небо: тела выключены, кадр тел не читается вовсе (ни маски,
+//              ни выборки). Нагрузка — как у пустой сцены: один проход неба в кеше
+//              и одна выборка на пиксель экрана.
 // fs_copy    — просто текстура кадра в другую текстуру (растяжка при наполнении).
 // fs_merge   — слияние «своего» прохода с уже собранным кадром: точки решётки
 //              берутся из маленькой текстуры (её пиксель — это точка полного кадра,
@@ -74,6 +77,16 @@ fn fs_present(v : VSOut) -> @location(0) vec4f {
 
   // яркость с процессора + дизеринг против полос на градиентах
   col = col * max(P.extra.x, 0.05);
+  let px = v.uv * size;
+  let dither = (hash21(px + vec2f(P.time * 37.0, 11.0)) - 0.5) * (1.0 / 255.0);
+  col = col + vec3f(dither, dither, dither);
+  return vec4f(clamp(col, vec3f(0.0, 0.0, 0.0), vec3f(1.0, 1.0, 1.0)), 1.0);
+}
+
+@fragment
+fn fs_sky_only(v : VSOut) -> @location(0) vec4f {
+  let size = max(P.resolution, vec2f(1.0, 1.0));
+  var col = textureSample(skyTex, samp, v.uv).rgb * max(P.extra.x, 0.05);
   let px = v.uv * size;
   let dither = (hash21(px + vec2f(P.time * 37.0, 11.0)) - 0.5) * (1.0 / 255.0);
   col = col + vec3f(dither, dither, dither);

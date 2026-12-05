@@ -72,7 +72,7 @@ h1{margin:0;font-size:17px;font-weight:600;flex:1;min-width:0;letter-spacing:.04
 .frame-top{border-bottom:1px solid var(--line-soft)}
 .frame-bottom{border-top:1px solid var(--line-soft);justify-content:flex-start}
 
-.file{color:var(--amber)}
+.file{color:var(--amber);flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .badge{padding:2px 8px;border-radius:999px;border:1px solid var(--line);background:var(--bg);color:var(--dim)}
 
 .viewport{position:relative;aspect-ratio:16/9;min-height:200px;background:var(--bg);overflow:hidden;touch-action:none}
@@ -261,6 +261,19 @@ select:hover{border-color:var(--cyan)}
   content:"";position:absolute;left:4.5px;top:1.5px;width:4px;height:8px;
   border:solid var(--bg);border-width:0 1.5px 1.5px 0;transform:rotate(45deg);
 }
+
+/* значок запекания шейдера у галочки: печём — крутится, готово — ✓, отказ — ✕ */
+.bake{flex:0 0 auto;width:11px;height:11px;border-radius:50%;position:relative;opacity:.45;
+  background:var(--line);box-sizing:border-box}
+.bake[data-state="baking"]{background:transparent;border:1.5px solid var(--line);
+  border-top-color:var(--cyan);opacity:1;animation:bake-spin .8s linear infinite}
+.bake[data-state="ok"]{background:transparent}
+.bake[data-state="ok"]::after{content:"✓";position:absolute;left:0;right:0;top:-3px;
+  font-size:11px;line-height:14px;text-align:center;color:#35c07f;font-weight:700}
+.bake[data-state="fail"]{background:transparent;opacity:1}
+.bake[data-state="fail"]::after{content:"✕";position:absolute;left:0;right:0;top:-2px;
+  font-size:10px;line-height:14px;text-align:center;color:#f0606d;font-weight:700}
+@keyframes bake-spin{to{transform:rotate(360deg)}}
 
 .row-actions{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
 .row-actions[hidden]{display:none}

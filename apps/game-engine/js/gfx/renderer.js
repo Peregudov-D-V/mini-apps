@@ -33,6 +33,13 @@
   // Потолки те же, что в js/scene/tree.js: больше он всё равно не построит.
   var NODE_FLOATS = 16;
   var CLEAR = { r: 0.02, g: 0.03, b: 0.04, a: 1 };
+  // Фон, когда небо выключено: им же заливается текстура неба, поэтому и дымка
+  // тел, и подложка кадра уходят в тот же серый — дыр в картинке нет.
+  var SKY_GRAY = { r: 0.24, g: 0.25, b: 0.27, a: 1 };
+
+  function nowMs() {
+    return (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+  }
 
   function Renderer(gpu, canvas) {
     this.gpu = gpu;
@@ -130,7 +137,18 @@
     this.bgDyn = null; this.bgA = null; this.bgB = null;          // «текстура → текстура»
     this.bgFromA = null; this.bgFromB = null;   // слияние прохода
     this.bgPresentDyn = null; this.bgPresentA = null; this.bgPresentB = null;   // экран с небом
+    this.bgSkyScreen = null;    // экран, когда тела выключены: только небо
     this.scenePipes = {};       // варианты прохода тел: {"w-", "--", "wb", …}
+
+    // Рубильники проходов (их ставит js/scene/pack.js из настроек рендера):
+    // objectsOn — считается ли кадр тел; skyOn — рисуется ли небо (иначе серый фон).
+    this.objectsOn = true;
+    this.skyOn = true;
+
+    // Запекание шейдеров: у неба и у тел своё состояние — 'idle' | 'baking' | 'ok' | 'fail'.
+    // По нему панель рисует значок рядом с галочкой, а строка в шапке кадра — время.
+    this.bake = { sky: { state: 'idle', ms: 0 }, scene: { state: 'idle', ms: 0 } };
+    this.onBake = null;
     this.sceneUrl = './shaders/scene.wgsl';
 
     this.mergeParams = new Float32Array(4);   // шаг решётки и смещение (см. shaders/blit.wgsl)
@@ -198,49 +216,81 @@
       bindGroupLayouts: [this.sceneBGL]
     });
 
-    // проходы «текстура → экран» и слияние наполнения — из одного маленького шейдера
-    var blitCode = await GE.loadShader('./shaders/blit.wgsl');
-    var blitModule = await GE.shaderModule(device, blitCode, 'blit.wgsl');
+    // ---- этап 1: два простых шейдера (миксирующий и небо) -------------------
+    // Они пекутся первыми и ЖДУТСЯ: как только они готовы, на экране уже есть
+    // картинка. Тяжёлый проход тел собирается в фоне (см. addSceneVariant), поэтому
+    // первый кадр больше не ждёт его компиляцию. Тексты файлов тянем разом.
+    var tSky = nowMs();
+    this.setBake('sky', 'baking');
+
+    var codes = await Promise.all([
+      GE.loadShader('./shaders/blit.wgsl'),
+      GE.loadShader('./shaders/sky.wgsl')
+    ]);
+    var blitModule = await GE.shaderModule(device, codes[0], 'blit.wgsl');
     await GE.assertCompiles(blitModule, 'blit.wgsl');
 
-    this.blitPipeline = device.createRenderPipeline({
-      label: 'blit',
-      layout: 'auto',
-      vertex: { module: blitModule, entryPoint: 'vs_main' },
-      fragment: { module: blitModule, entryPoint: 'fs_copy', targets: [{ format: this.format }] },
-      primitive: { topology: 'triangle-list' }
-    });
-
-    this.mergePipeline = device.createRenderPipeline({
-      label: 'merge',
-      layout: 'auto',
-      vertex: { module: blitModule, entryPoint: 'vs_main' },
-      fragment: { module: blitModule, entryPoint: 'fs_merge', targets: [{ format: this.format }] },
-      primitive: { topology: 'triangle-list' }
-    });
-
-    // Экран: кадр тел + небо поверх него по маске неба (shaders/blit.wgsl → fs_present).
-    this.presentPipeline = device.createRenderPipeline({
-      label: 'present',
-      layout: 'auto',
-      vertex: { module: blitModule, entryPoint: 'vs_main' },
-      fragment: { module: blitModule, entryPoint: 'fs_present', targets: [{ format: this.format }] },
-      primitive: { topology: 'triangle-list' }
-    });
+    // проходы «текстура → экран» и слияние наполнения — из одного маленького шейдера.
+    // createRenderPipelineAsync не блокирует поток страницы, пока драйвер собирает
+    // программу; три пайплайна идут параллельно.
+    var blitPipes = await Promise.all([
+      this.createPipeline({
+        label: 'blit',
+        layout: 'auto',
+        vertex: { module: blitModule, entryPoint: 'vs_main' },
+        fragment: { module: blitModule, entryPoint: 'fs_copy', targets: [{ format: this.format }] },
+        primitive: { topology: 'triangle-list' }
+      }),
+      this.createPipeline({
+        label: 'merge',
+        layout: 'auto',
+        vertex: { module: blitModule, entryPoint: 'vs_main' },
+        fragment: { module: blitModule, entryPoint: 'fs_merge', targets: [{ format: this.format }] },
+        primitive: { topology: 'triangle-list' }
+      }),
+      // Экран: кадр тел + небо поверх него по маске неба (fs_present).
+      this.createPipeline({
+        label: 'present',
+        layout: 'auto',
+        vertex: { module: blitModule, entryPoint: 'vs_main' },
+        fragment: { module: blitModule, entryPoint: 'fs_present', targets: [{ format: this.format }] },
+        primitive: { topology: 'triangle-list' }
+      }),
+      // Экран без тел: только небо (тела выключены — кадр тел не читается вовсе).
+      this.createPipeline({
+        label: 'present sky',
+        layout: 'auto',
+        vertex: { module: blitModule, entryPoint: 'vs_main' },
+        fragment: { module: blitModule, entryPoint: 'fs_sky_only', targets: [{ format: this.format }] },
+        primitive: { topology: 'triangle-list' }
+      })
+    ]);
+    this.blitPipeline = blitPipes[0];
+    this.mergePipeline = blitPipes[1];
+    this.presentPipeline = blitPipes[2];
+    this.presentSkyPipeline = blitPipes[3];
 
     // Небо отдельным проходом (shaders/sky.wgsl). Считается редко — только когда
-    // меняются камера или солнце (и мерцание звёзд ночью), см. drawSky/skyKey.
-    var skyCode = await GE.loadShader('./shaders/sky.wgsl');
-    var skyModule = await GE.shaderModule(device, skyCode, 'sky.wgsl');
-    await GE.assertCompiles(skyModule, 'sky.wgsl');
-
-    this.skyPipeline = device.createRenderPipeline({
-      label: 'sky',
-      layout: 'auto',
-      vertex: { module: skyModule, entryPoint: 'vs_main' },
-      fragment: { module: skyModule, entryPoint: 'fs_sky', targets: [{ format: this.format }] },
-      primitive: { topology: 'triangle-list' }
-    });
+    // меняются камера или солнце, см. drawSky/skyKey. Ошибка здесь не убивает
+    // движок: небо выключается (галочка снимается), на его месте серый фон.
+    try {
+      var skyModule = await GE.shaderModule(device, codes[1], 'sky.wgsl');
+      await GE.assertCompiles(skyModule, 'sky.wgsl', true);
+      this.skyPipeline = await this.createPipeline({
+        label: 'sky',
+        layout: 'auto',
+        vertex: { module: skyModule, entryPoint: 'vs_main' },
+        fragment: { module: skyModule, entryPoint: 'fs_sky', targets: [{ format: this.format }] },
+        primitive: { topology: 'triangle-list' }
+      });
+      this.setBake('sky', 'ok', nowMs() - tSky);
+    } catch (err) {
+      this.skyPipeline = null;
+      this.skyOn = false;
+      this.setBake('sky', 'fail', nowMs() - tSky);
+      console.error('[sky] шейдер не собрался', err);
+      GE.gpuFail('shader', err, { soft: true });
+    }
 
     this.sampler = device.createSampler({
       label: 'frame sampler',
@@ -309,25 +359,39 @@
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
     });
 
-    // Два варианта прохода тел на старте. Галочка «рёбра» включена по умолчанию,
-    // а «рёбра коробок» выключена — поэтому вариант с коробками собирается только
-    // тогда, когда его впервые попросят (см. pipelineFor).
-    await this.addSceneVariant(true, false);
-    await this.addSceneVariant(false, false);
-
     // небо отдельным проходом: единственная привязка — значения кадра
-    this.bgSky = device.createBindGroup({
-      label: 'sky bindings',
-      layout: this.skyPipeline.getBindGroupLayout(0),
-      entries: [{ binding: 0, resource: { buffer: this.uniformBuffer } }]
-    });
+    if (this.skyPipeline) {
+      this.bgSky = device.createBindGroup({
+        label: 'sky bindings',
+        layout: this.skyPipeline.getBindGroupLayout(0),
+        entries: [{ binding: 0, resource: { buffer: this.uniformBuffer } }]
+      });
+    }
 
     // текстура неба и группы привязок: без неё не собрать привязки ни тел, ни экрана
     this.ensureSky(Math.max(1, this.dynW), Math.max(1, this.dynH));
+    this.rebuildSkyGroup();
     this.rebuildGroups();
 
     this.uploadAll();
     this.initTiming();
+
+    // ---- этап 2: тяжёлый проход тел — В ФОНЕ -------------------------------
+    // Не ждём и не начинаем заранее: первый кадр сам попросит тот вариант,
+    // который нужен текущим галочкам (см. pipelineFor) — одним шейдером меньше
+    // на старте, и он не соревнуется за процессор с лишней сборкой.
+  };
+
+  // Создание пайплайна без блокировки страницы: createRenderPipelineAsync отдаёт
+  // promise, а драйвер собирает программу в своём процессе. Если браузер такого
+  // не умеет — обычный вызов, обёрнутый в promise (разница только в блокировке).
+  Renderer.prototype.createPipeline = function (desc) {
+    var d = this.device;
+    if (typeof d.createRenderPipelineAsync === 'function') {
+      return d.createRenderPipelineAsync(desc);
+    }
+    try { return Promise.resolve(d.createRenderPipeline(desc)); }
+    catch (e) { return Promise.reject(e); }
   };
 
   // ---- небо отдельным проходом -----------------------------------------
@@ -343,47 +407,109 @@
     this.skyW = w;
     this.skyH = h;
     this.skyKey = -1;            // картинки нет — нарисовать
+    // На новую текстуру смотрят обе группы экрана: и «только небо», и обычная
+    // (кадр тел + небо). Без второго группа тел осталась бы со старой текстурой —
+    // и кадр после возврата тел был бы пустым.
+    this.rebuildSkyGroup();
+    this.rebuildGroups();
     return true;
   };
 
-  // Ключ неба: всё, от чего зависит картинка. Не входит разрешение (0,1) — оно
-  // и так задаёт размер текстуры — и время, если звёзд не видно (днём дизеринг
-  // и так даёт живую картинку, а мерцание звёзд меняется только ночью).
+  // Экран, когда тела выключены: только небо. Своя раскладка — кадр тел сюда
+  // не входит вовсе (ни маска, ни выборка), поэтому и группа без него.
+  Renderer.prototype.rebuildSkyGroup = function () {
+    if (!this.presentSkyPipeline || !this.skyView || !this.sampler) {
+      this.bgSkyScreen = null;
+      return;
+    }
+    this.bgSkyScreen = this.device.createBindGroup({
+      label: 'present sky',
+      layout: this.presentSkyPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 1, resource: this.sampler },
+        { binding: 4, resource: { buffer: this.uniformBuffer } },
+        { binding: 5, resource: this.skyView }
+      ]
+    });
+  };
+
+  // Ключ неба: всё, от чего зависит картинка. Не входят разрешение (0,1) —
+  // оно и так задаёт размер текстуры — и время: звёзды больше не мерцают,
+  // небо статично, поэтому на неподвижной камере его можно не считать вовсе.
   Renderer.prototype.skyKeyNow = function () {
+    if (!this.skyOn) return -2;    // небо выключено: серый фон, формулы не нужны
     var u = this.paramsU32;
     var h = 2166136261;
     function add(i) { h = Math.imul(h ^ (u[i] | 0), 16777619); }
     var idx = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
-      20, 21, 22, 23, 24, 25, 26, 27, 36, 38, 40, 41, 42, 43, 44, 45, 46, 47,
+      20, 21, 22, 23, 24, 25, 26, 27, 36, 40, 41, 42, 43, 44, 45, 46, 47,
       56, 57, 58];
     for (var k = 0; k < idx.length; k++) add(idx[k]);
-    // ночью звёзды мерцают — картинка зависит ещё и от времени
-    if (u[38] > 0 && this.params[41] < 1.0) add(3);
     return h >>> 0;
   };
 
   // Нарисовать небо в его текстуру (только когда оно устарело).
   // resW/resH — размер кадра, по которому считаются лучи (у неба — того же кадра).
+  // Небо выключено (или его шейдер не собрался) — текстура просто заливается
+  // ровным серым: по ней и дымка тел, и подложка кадра, так что серый виден везде.
   Renderer.prototype.drawSky = function (encoder, resW, resH) {
     this.params[0] = resW;
     this.params[1] = resH;
     this.device.queue.writeBuffer(this.uniformBuffer, 0, this.params);
 
+    var gray = !this.skyOn || !this.skyPipeline;
     var pass = encoder.beginRenderPass({
-      label: 'sky',
+      label: gray ? 'sky (off)' : 'sky',
       colorAttachments: [{
         view: this.skyView,
+        clearValue: gray ? SKY_GRAY : CLEAR,
+        loadOp: 'clear',
+        storeOp: 'store'
+      }]
+    });
+    if (!gray) {
+      pass.setPipeline(this.skyPipeline);
+      pass.setBindGroup(0, this.bgSky);
+      pass.draw(3);
+    }
+    pass.end();
+
+    this.skyKey = this.skyKeyNow();
+  };
+
+  // Экран без тел: тела выключены — кадр тел не считается, маска не пишется,
+  // объекты не перебираются. Небо (оно в кеше) в полном размере — одним проходом.
+  Renderer.prototype.renderSkyOnly = function () {
+    this.ensureSky(this.fullW, this.fullH);
+    var encoder = this.device.createCommandEncoder({ label: 'sky frame' });
+    if (this.skyKey !== this.skyKeyNow()) this.drawSky(encoder, this.fullW, this.fullH);
+    this.presentSky(encoder);
+    this.renderW = this.fullW;
+    this.renderH = this.fullH;
+    // в этом проходе нет меток времени (нет и прохода тел) — старое число не выдаём
+    if (this.timing) this.timing.ms = null;
+    this.submit(encoder);
+  };
+
+  Renderer.prototype.presentSky = function (encoder) {
+    if (!this.bgSkyScreen) return;
+    this.params[0] = this.fullW;
+    this.params[1] = this.fullH;
+    this.device.queue.writeBuffer(this.uniformBuffer, 0, this.params);
+
+    var pass = encoder.beginRenderPass({
+      label: 'present sky',
+      colorAttachments: [{
+        view: this.context.getCurrentTexture().createView(),
         clearValue: CLEAR,
         loadOp: 'clear',
         storeOp: 'store'
       }]
     });
-    pass.setPipeline(this.skyPipeline);
-    pass.setBindGroup(0, this.bgSky);
+    pass.setPipeline(this.presentSkyPipeline);
+    pass.setBindGroup(0, this.bgSkyScreen);
     pass.draw(3);
     pass.end();
-
-    this.skyKey = this.skyKeyNow();
   };
 
   // ---- варианты прохода тел ---------------------------------------------
@@ -393,9 +519,9 @@
     return (wires ? 'w' : '-') + (boxes ? 'b' : '-');
   }
 
-  // Собрать вариант прохода тел (если он уже собран — ничего не делает,
-  // если собирается — возвращает тот же самый счётчик готовности).
-  // Возвращает Promise, который кончается, когда вариант готов рисовать.
+  // Собрать вариант прохода тел. Возвращает promise, который кончается, когда
+  // вариант готов (true) или не собрался (false). Ошибку не выпускаем наружу:
+  // этот promise никто не ждёт — иначе браузер ругался бы на необработанный отказ.
   Renderer.prototype.addSceneVariant = function (wires, boxes) {
     var key = sceneKey(wires, boxes);
     var have = this.scenePipes[key];
@@ -403,32 +529,73 @@
 
     var self = this;
     var device = this.device;
-    var slot = { key: key, pipeline: null, bindGroup: null, ready: null };
+    var slot = { key: key, pipeline: null, failed: false, ready: null };
     this.scenePipes[key] = slot;
 
     slot.ready = (async function () {
       var name = 'scene.wgsl[' + key + ']';
-      var code = await GE.loadShader(self.sceneUrl, { WIRES: wires, BOXES: boxes });
-      var module = await GE.shaderModule(device, code, name);
-      await GE.assertCompiles(module, name);
+      var t0 = nowMs();
+      // «печём» показываем, только пока нет ни одного готового варианта:
+      // переключение галочки на живой картинке не должно мигать значком
+      if (!self.pipeline) self.setBake('scene', 'baking');
+      try {
+        var code = await GE.loadShader(self.sceneUrl, { WIRES: wires, BOXES: boxes });
+        var module = await GE.shaderModule(device, code, name);
+        await GE.assertCompiles(module, name, true);
 
-      // единственная цель: rgb — цвет поверхности, a — маска неба
-      var pipe = device.createRenderPipeline({
-        label: 'scene ' + key,
-        layout: self.sceneLayout,
-        vertex: { module: module, entryPoint: 'vs_main' },
-        fragment: { module: module, entryPoint: 'fs_main', targets: [{ format: self.format }] },
-        primitive: { topology: 'triangle-list' }
-      });
-      slot.pipeline = pipe;
-      // первый вариант становится «общим» — им же рисуется, пока нет нужного
-      if (!self.pipeline) self.pipeline = pipe;
+        // единственная цель: rgb — цвет поверхности, a — маска неба
+        var pipe = await self.createPipeline({
+          label: 'scene ' + key,
+          layout: self.sceneLayout,
+          vertex: { module: module, entryPoint: 'vs_main' },
+          fragment: { module: module, entryPoint: 'fs_main', targets: [{ format: self.format }] },
+          primitive: { topology: 'triangle-list' }
+        });
+        slot.pipeline = pipe;
+        // первый вариант становится «общим» — им же рисуется, пока нет нужного
+        if (!self.pipeline) self.pipeline = pipe;
+        self.setBake('scene', 'ok', nowMs() - t0);
 
-      // вариант собрался позже кадра — тот кадр надо повторить уже с ним
-      self.forceDraw();
-      return true;
+        // вариант собрался позже кадра — тот кадр надо повторить уже с ним
+        self.forceDraw();
+        return true;
+      } catch (err) {
+        // Шейдер тел не собрался: картинка неба остаётся, галочка «объекты»
+        // снимается (см. app.js), ошибка — в консоль и в телеметрию, без плашки.
+        slot.failed = true;
+        if (!self.pipeline) self.setBake('scene', 'fail', nowMs() - t0);
+        console.error('[scene ' + key + '] шейдер не собрался', err);
+        GE.gpuFail('shader', err, { soft: true });
+        return false;
+      }
     })();
     return slot.ready;
+  };
+
+  // Сборка всех вариантов, которые не собрались, — заново: так галочка «объекты»
+  // после неудачи пробует ещё раз, а не остаётся мёртвой до перезагрузки.
+  Renderer.prototype.retryScene = function () {
+    var self = this;
+    var compiling = false;
+    Object.keys(this.scenePipes).forEach(function (k) {
+      var s = self.scenePipes[k];
+      if (s.failed) { delete self.scenePipes[k]; return; }
+      if (!s.pipeline) compiling = true;   // вариант ещё печётся — его не трогаем
+    });
+    // Готовый вариант уже есть — тела просто возвращаются на экран, и состояние
+    // остаётся «готово» с прежним временем. Собирать заново — только после отказа.
+    if (this.pipeline) this.setBake('scene', 'ok', this.bake.scene.ms);
+    else if (!compiling) this.setBake('scene', 'idle');
+    this.forceDraw();
+  };
+
+  // Состояние запекания: 'baking' / 'ok' / 'fail'. Слушатель — панель и шапка кадра.
+  Renderer.prototype.setBake = function (which, state, ms) {
+    var b = this.bake[which];
+    if (!b) return;
+    b.state = state;
+    if (ms !== undefined) b.ms = ms;
+    if (this.onBake) { try { this.onBake(which, state, b.ms); } catch (e) {} }
   };
 
   // Какие рубильники просит кадр (их пишет js/scene/pack.js в counts.w):
@@ -437,18 +604,29 @@
     var flags = this.paramsU32[35] | 0;
     var wires = (flags & 2) !== 0;
     var boxes = (flags & 4) !== 0;
-    var keys = [sceneKey(wires, boxes), sceneKey(wires, false), sceneKey(false, false)];
+    // Порядок предпочтений: точный вариант, затем без рёбер коробок, затем без каркасов.
+    var want = [
+      { key: sceneKey(wires, boxes), wires: wires, boxes: boxes },
+      { key: sceneKey(wires, false), wires: wires, boxes: false },
+      { key: sceneKey(false, false), wires: false, boxes: false }
+    ];
 
     var slot = null;
-    for (var i = 0; i < keys.length; i++) {
-      var s = this.scenePipes[keys[i]];
+    for (var i = 0; i < want.length; i++) {
+      var s = this.scenePipes[want[i].key];
       if (s && s.pipeline) { slot = s; break; }
     }
-    // Нужного варианта ещё нет — собираем его на будущее и пока рисуем тем,
-    // что есть (лучше кадр без отладочных линий, чем пропуск кадра).
-    var want = this.scenePipes[keys[0]];
-    if (!want || !want.pipeline) this.addSceneVariant(wires, boxes);
-    return slot;
+    if (slot) return slot;
+
+    // Ничего готового нет: начинаем первый вариант, которого ещё нет.
+    // Несобравшийся вариант сам не повторяем (это делает retryScene), но если
+    // отказал точный — следующий по списку всё равно даёт картинку без отладки.
+    for (var j = 0; j < want.length; j++) {
+      var w = this.scenePipes[want[j].key];
+      if (!w) { this.addSceneVariant(want[j].wires, want[j].boxes); break; }
+      if (!w.failed) break;          // уже печётся — ждём
+    }
+    return null;
   };
 
   Renderer.prototype.createSceneGroup = function () {
@@ -488,9 +666,12 @@
     this.bgDyn = null; this.bgA = null; this.bgB = null;
     this.bgFromA = null; this.bgFromB = null;
     this.bgPresentDyn = null; this.bgPresentA = null; this.bgPresentB = null;
+    this.bgSkyScreen = null;
     this.scenePipes = {};
     this.pipeline = null; this.blitPipeline = null; this.mergePipeline = null;
-    this.presentPipeline = null; this.skyPipeline = null; this.timing = null;
+    this.presentPipeline = null; this.presentSkyPipeline = null;
+    this.skyPipeline = null; this.timing = null;
+    this.bake = { sky: { state: 'idle', ms: 0 }, scene: { state: 'idle', ms: 0 } };
   };
 
   // ---- нарочная поломка: проверка того, что сбой виден, а перезапуск работает ----
@@ -1158,7 +1339,7 @@
   // затем всё вместе — на экран
   Renderer.prototype.render = function () {
     this.ensureTextures();
-    if (this.ensureSky(this.dynW, this.dynH)) this.rebuildGroups();
+    this.ensureSky(this.dynW, this.dynH);   // группа экрана пересоберётся сама, если размер сменился
     var encoder = this.device.createCommandEncoder({ label: 'frame' });
     if (this.skyKey !== this.skyKeyNow()) this.drawSky(encoder, this.dynW, this.dynH);
     this.drawScene(encoder, this.viewDyn, this.dynW, this.dynH, this.dynW, this.dynH, true, 1, 0, 0);
@@ -1181,7 +1362,7 @@
   Renderer.prototype.renderFill = function (step, k) {
     this.ensureTextures();
     // в наполнении кадр собирается в полном разрешении — и небо тоже полное
-    if (this.ensureSky(this.fullW, this.fullH)) this.rebuildGroups();
+    this.ensureSky(this.fullW, this.fullH);
     var s = Math.max(1, Math.round(step || 1));
     var cells = s * s;
     var encoder = this.device.createCommandEncoder({ label: 'fill' });

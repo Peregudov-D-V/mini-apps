@@ -14,7 +14,7 @@
   function PrimitivesScene() {
     this.objects = [];
     this.time = 0;
-    this.env = { sunHeight: 34, exposure: 1, stars: 0, grid: 1 };
+    this.env = { sunHeight: 34, exposure: 1 };
     this.sun = GE.sunFor(34);
     this.reset();
   }
@@ -122,8 +122,6 @@
 
     this.env.sunHeight = p.sunHeight;
     this.env.exposure = p.exposure;
-    this.env.stars = p.stars;
-    this.env.grid = p.grid;
     this.sun = GE.sunFor(p.sunHeight);
 
     // поворот куба: ползунок + лёгкое покачивание
@@ -166,10 +164,6 @@
       { key: 'lw', label: 'game-engine.primsLine', fb: 'line width',
         min: 1, max: 3, step: 0.1, def: 1.5,
         fmt: function (v) { return v.toFixed(1) + ' px'; } }
-    ],
-    toggles: [
-      GE.SceneParts.stars(0),
-      GE.SceneParts.grid(1)
     ],
     actions: [],
     create: function () { return new PrimitivesScene(); }

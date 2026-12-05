@@ -10,8 +10,11 @@
   // auto — включён по умолчанию: без него слабое устройство сразу встаёт
   // v — версия набора настроек: по ней разовая миграция старых значений (см. app.js)
   // faces и edges — видимость поверхностей и каркаса (переключатели в панели сцены)
+  // sky и objects — рубильники проходов: небо и тела. Выключенный проход не работает
+  // вовсе (небо — серый фон, тела — ни кадра тел, ни маски). Значок рядом с галочкой —
+  // состояние запекания шейдера (см. renderer.js → setBake).
   var GFX_DEFAULTS = { scale: 1, auto: 1, shadows: 1, debug: 1, duty: 1, faces: 1, edges: 1, boxes: 0,
-    lodCam: 1, lodShadow: 1, v: 2 };
+    sky: 1, objects: 1, lodCam: 1, lodShadow: 1, v: 2 };
 
   // масштаб кадра: 0.01 — предел, на котором видно только счётчик работы;
   // 3× и 4× — не для красоты: так проверяют движок за старое слабое устройство
@@ -37,6 +40,8 @@
   var LOD_MAX = 16;
 
   var GFX_TOGGLES = [
+    { key: 'sky', label: 'game-engine.skyBox', fb: 'skybox', bake: 'sky' },
+    { key: 'objects', label: 'game-engine.objectsOn', fb: 'objects', bake: 'scene' },
     { key: 'auto', label: 'game-engine.autoScale', fb: 'auto scale' },
     { key: 'shadows', label: 'game-engine.shadows', fb: 'shadows' },
     { key: 'debug', label: 'game-engine.debug', fb: 'debug overlay' }
@@ -95,7 +100,16 @@
     this.dutySelect = null;
     this.lodSliders = [];
     this.gfxBoxes = [];
+    this.bakes = {};             // 'sky' / 'scene' -> значок запекания у галочки
   }
+
+  // состояние запекания шейдера у галочки: печём (крутится), готово (✓), отказ (✕)
+  Panels.prototype.setBake = function (which, state, ms) {
+    var el = this.bakes[which];
+    if (!el) return;
+    el.dataset.state = state;
+    el.title = (ms > 0 ? Math.round(ms) + ' ms' : '') || GE.t('game-engine.bake', 'shader bake');
+  };
 
   // ---- настройки рендера --------------------------------------------------
 
@@ -240,6 +254,16 @@
 
       lab.appendChild(box);
       lab.appendChild(text);
+
+      // значок запекания: печём — крутится, готово — зелёная галочка, не собралось — крестик
+      if (def.bake) {
+        var mark = document.createElement('i');
+        mark.className = 'bake';
+        mark.dataset.state = 'idle';
+        mark.title = GE.t('game-engine.bake', 'shader bake');
+        lab.appendChild(mark);
+        self.bakes[def.bake] = mark;
+      }
       tools.appendChild(lab);
 
       self.gfxBoxes.push({ key: def.key, box: box });

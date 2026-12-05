@@ -94,7 +94,7 @@
     this.time = 0;
     this.fillOnStart = WANT_FILL;   // ?fill=1 — куб набивается на первом кадре
     this.spin = WANT_SPIN;          // &spin=1 — камера идёт по кругу (замер полной сцены)
-    this.env = { sunHeight: 42, exposure: 1, stars: 0, grid: 1 };
+    this.env = { sunHeight: 42, exposure: 1 };
     this.sun = GE.sunFor(42);
     this.reset();
   }
@@ -154,8 +154,6 @@
 
     this.env.sunHeight = p.sunHeight;
     this.env.exposure = p.exposure;
-    this.env.stars = p.stars;
-    this.env.grid = p.grid;
     this.sun = GE.sunFor(p.sunHeight);
 
     // ползунок «сфер по ребру»: сменили — куб сразу такого размера и полный
@@ -217,10 +215,6 @@
       GE.SceneParts.rate(0),
       GE.SceneParts.sun(42),
       GE.SceneParts.exposure(1)
-    ],
-    toggles: [
-      GE.SceneParts.stars(0),
-      GE.SceneParts.grid(1)
     ],
     actions: [
       { key: 'fill', label: 'game-engine.benchFill', fb: 'fill now',

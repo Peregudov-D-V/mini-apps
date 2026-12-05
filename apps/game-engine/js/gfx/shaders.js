@@ -102,7 +102,17 @@
     });
   }
 
-  // defines — { WIRES: 1, BOXES: 0 } (отсутствие имени и 0 — одно и то же)
+  // Заранее и параллельно скачать и склеить тексты: сборка программ всё равно
+  // ждёт файлы, но ждать все сразу дешевле, чем по очереди (браузер тянет их
+  // одновременно, и склейка #include идёт без повторных сетевы́х кругов).
+  // Отказ здесь не смертелен: настоящая ошибка всплывёт при сборке шейдера.
+  GE.preloadShaders = function (urls) {
+    return Promise.all((urls || []).map(function (u) {
+      return GE.loadShader(u).then(function () { return true; }, function () { return false; });
+    }));
+  };
+
+  // defines — { WIRES: 1, BOXES: 0 } (отсутствие имени и 0 одно и то же)
   GE.loadShader = function (url, defines) {
     var href = new URL(url, location.href).href;
     var keys = Object.keys(defines || {}).filter(function (k) {

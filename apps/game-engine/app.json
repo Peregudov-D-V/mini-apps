@@ -5,11 +5,11 @@
   "description": "WebGPU engine skeleton: analytic ray tracing, switchable CPU scenes, a sphere-cube benchmark and polygonal OBJ models with a BVH",
   "descriptionRu": "Каркас движка на WebGPU: аналитическая трассировка лучей, переключаемые сцены на процессоре, бенчмарк из куба сфер и полигональные модели OBJ с деревом BVH",
   "created": "2026-11-26",
-  "updated": "2026-12-04",
-  "version": "1.28.0",
+  "updated": "2026-12-05",
+  "version": "1.29.0",
   "status": "draft",
   "entry": "index.html",
   "icon": "icon.png",
-  "tags": ["engine", "webgpu", "shader", "graphics", "3d", "benchmark", "obj", "mesh", "touch", "aabb", "lod", "sky"],
+  "tags": ["engine", "webgpu", "shader", "graphics", "3d", "benchmark", "obj", "mesh", "touch", "aabb", "lod", "sky", "bake"],
   "meta": {}
 }

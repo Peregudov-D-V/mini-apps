@@ -23,7 +23,7 @@
   function PolyScene() {
     this.objects = [];
     this.time = 0;
-    this.env = { sunHeight: 36, exposure: 1, stars: 0, grid: 1 };
+    this.env = { sunHeight: 36, exposure: 1 };
     this.sun = GE.sunFor(36);
     this.models = [];
     this.loading = true;
@@ -82,8 +82,6 @@
 
     this.env.sunHeight = p.sunHeight;
     this.env.exposure = p.exposure;
-    this.env.stars = p.stars;
-    this.env.grid = p.grid;
     this.sun = GE.sunFor(p.sunHeight);
 
     // поворот: ползунок + медленное вращение
@@ -127,10 +125,6 @@
       GE.SceneParts.exposure(1),
       { key: 'turn', label: 'game-engine.polyTurn', fb: 'model rotation',
         min: -180, max: 180, step: 1, def: 0, fmt: GE.SceneFmt.deg }
-    ],
-    toggles: [
-      GE.SceneParts.stars(0),
-      GE.SceneParts.grid(1)
     ],
     actions: [],
     create: function () { return new PolyScene(); }
