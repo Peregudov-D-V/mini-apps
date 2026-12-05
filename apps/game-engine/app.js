@@ -218,6 +218,38 @@
     renderer.resize();
   }
 
+
+  // ---- мостик для эталонных кадров (js/test/frames.js) ----------------------
+  // Тест ведёт приложение теми же путями, что и игрок: открывает сцену, ставит
+  // настройки, останавливает время. Наружу отдаётся только это состояние —
+  // своего пути отрисовки у теста нет, иначе он проверял бы не то, что на экране.
+  GE.view = {
+    scene: function (id) { switchScene(id); },
+    sceneId: function () { return active ? active.def.id : ''; },
+    inst: function () { return active ? active.inst : null; },
+    settings: function () { return active ? active.settings : null; },
+    get gfx() { return gfx; },
+    get camera() { return camera; },
+    applyGfx: applyGfx,
+    pause: function (v) { hud.setPaused(!!v); },
+    paused: function () { return hud.paused(); },
+    gfxSnapshot: function () {
+      var o = {};
+      for (var k in gfx) o[k] = gfx[k];
+      return o;
+    },
+    // вернуть как было: настройки рендера, открытую сцену, паузу
+    restore: function (sceneId, snapshot) {
+      for (var k in snapshot) {
+        if (Object.prototype.hasOwnProperty.call(snapshot, k)) gfx[k] = snapshot[k];
+      }
+      panels.saveGfx(gfx);
+      panels.syncGfx(gfx);
+      if (sceneId && GE.Scenes.get(sceneId)) switchScene(sceneId);
+      applyGfx();
+    }
+  };
+
   // ---- вспомогательное вокруг сбоев ------------------------------------------
 
   // запись о сбое из gpu.js → вид исключения для надписи на экране
@@ -416,6 +448,7 @@
     });
 
     wireCacheButton();
+    wireFrameTest();
 
     // вернулись на вкладку — начинаем мерить заново и перерисовываем.
     // Слушатель один на страницу: перезапуск движка не должен навешивать новые.
@@ -449,6 +482,39 @@
     return GE.t('game-engine.bake', 'shader bake') + ': ' +
       one(GE.t('game-engine.skyBox', 'skybox'), b && b.sky, gfx.sky > 0.5) + ' · ' +
       one(GE.t('game-engine.objectsOn', 'objects'), b && b.scene, gfx.objects > 0.5);
+  }
+
+
+  // ---- кнопки эталонных кадров: проверка и запись ---------------------------
+  function wireFrameTest() {
+    var btnRun = document.getElementById('btn-frames');
+    var btnRef = document.getElementById('btn-frames-ref');
+    var line = document.getElementById('frames-status');
+    if (!btnRun || !GE.FrameTest) return;
+
+    function say(text) { if (line) line.textContent = text; }
+    function fail(e) { say('✕ ' + ((e && e.message) ? e.message : e)); }
+
+    btnRun.addEventListener('click', function () {
+      btnRun.disabled = true;
+      say(GE.t('game-engine.framesRunning', 'checking frames…'));
+      GE.FrameTest.run().then(function (res) {
+        if (!res) { say(''); return; }
+        var text = res.map(function (r) {
+          if (r.err) return r.id + ' ✕ ' + r.err;
+          return r.id + ' ' + (r.ok ? '✓' : '✕') + ' ' + r.mean + ' / ' + r.bad + '%';
+        }).join(' · ');
+        say(text);
+      }).catch(fail).then(function () { btnRun.disabled = false; });
+    });
+
+    btnRef.addEventListener('click', function () {
+      btnRef.disabled = true;
+      say(GE.t('game-engine.framesSaving', 'saving references…'));
+      GE.FrameTest.downloadRefs().then(function (n) {
+        say(GE.t('game-engine.framesSaved', 'saved {0} PNG → tests/ref/', [String(n)]));
+      }).catch(fail).then(function () { btnRef.disabled = false; });
+    });
   }
 
   // ---- движок: адаптер, устройство, рендерер и цикл кадров -------------------

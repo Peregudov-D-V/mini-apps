@@ -116,3 +116,10 @@ game-engine.up	Up	Вверх
 game-engine.down	Down	Вниз
 game-engine.hintTouchKey	touch	палец
 game-engine.hintTouch	joystick moves, the right half looks around, the buttons change the lens angle and raise the target	джойстик двигает, правая половина облетает камерой, кнопки меняют угол обзора и поднимают цель
+game-engine.frames	Reference frames	Эталонные кадры
+game-engine.framesNote	fixed scenes and camera: the picture is compared pixel by pixel with tests/ref (any change that alters the picture needs fresh references)	сцены и камера заданы числами: кадр сравнивается с tests/ref по пикселям (правка, меняющая картинку, требует новых эталонов)
+game-engine.framesRun	Check frames	Проверить кадры
+game-engine.framesSave	Save references	Записать эталоны
+game-engine.framesRunning	checking frames…	проверяю кадры…
+game-engine.framesSaving	saving references…	записываю эталоны…
+game-engine.framesSaved	saved {0} PNG → tests/ref/	сохранено {0} PNG → tests/ref/

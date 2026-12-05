@@ -116,6 +116,14 @@
       <li><b data-i18n="game-engine.hintTouchKey">touch</b><span data-i18n="game-engine.hintTouch">joystick moves, the right half looks around, the buttons change the lens angle and raise the target</span></li>
     </ul>
 
+    <h2 data-i18n="game-engine.frames">Reference frames</h2>
+    <p class="sub" data-i18n="game-engine.framesNote">fixed scenes and camera: the picture is compared pixel by pixel with tests/ref (any render change needs fresh references)</p>
+    <div class="row-actions">
+      <button id="btn-frames" class="ghost" type="button" data-i18n="game-engine.framesRun">Check frames</button>
+      <button id="btn-frames-ref" class="ghost" type="button" data-i18n="game-engine.framesSave">Save references</button>
+    </div>
+    <p class="note" id="frames-status"></p>
+
     <div class="row-actions">
       <button id="btn-pause" class="ghost" type="button" data-i18n="game-engine.pause">Pause</button>
       <button id="btn-reset" class="ghost" type="button" data-i18n="game-engine.reset">Reset</button>
@@ -145,6 +153,7 @@
 <script src="js/scene/obj.js"></script>
 <script src="js/scene/mesh.js"></script>
 <script src="js/scene/poly.js"></script>
+<script src="js/test/frames.js"></script>
 <script src="js/ui/hud.js"></script>
 <script src="js/ui/touch.js"></script>
 <script src="js/ui/panels.js"></script>

@@ -29,7 +29,7 @@
   var FLOOR = {
     kind: 'box', cx: 0, cy: -5, cz: 0, hx: 100, hy: 5, hz: 100,
     X: [1, 0, 0], Y: [0, 1, 0], color: [0.085, 0.092, 0.105],
-    faces: 1, edges: 0
+    faces: 1, edges: 0, noWire: true   // каркас у пола не рисуем даже при «рёбрах»
   };
 
   // азимут солнца зафиксирован: сцена смотрит так, что тени идут к камере
@@ -156,7 +156,7 @@
       // у прямоугольника и сетки e/f заняты геометрией, поэтому флаг граней — в g.w
       d[o + 31] = obj.faces === 0 ? 0 : 1;
     }
-    if (k !== 'plane' && renderer) renderer.addWire(obj, index);
+    if (k !== 'plane' && renderer) renderer.addWire(obj, index, ox, oy, oz);
   }
 
   // ---- объекты сцены → буфер примитивов + дерево коробок ----
@@ -189,7 +189,7 @@
 
     for (var i = 0; i < count; i++) {
       var o = i * PRIM_FLOATS;
-      var obj = i < objects.length ? objects[i] : FLOOR;   // последний — всегда пол
+      var obj = i < count - 1 ? objects[i] : FLOOR;   // последнее место — всегда пол
       var ni = objNode ? objNode[i] : -1;
       var ox = so[0], oy = so[1], oz = so[2];
       if (ni >= 0 && orgs) {
@@ -221,8 +221,11 @@
   GE.packScene = function (objects, renderer) {
     var data = renderer.primData;
     var cap = data.length / PRIM_FLOATS;      // сколько тел влезает в буфер
-    // + пол: он есть даже в пустой сцене (бенчмарк начинается без сфер — но не без земли)
-    var count = Math.min(objects.length + 1, cap);
+    // + пол: он есть даже в пустой сцене (бенчмарк начинается без сфер — но не без земли).
+    // Место под него держим всегда: шейдер считает пол последним примитивом (counts.x - 1),
+    // и в переполненном буфере последним должен остаться именно он, а не чужое тело.
+    var keep = Math.min(objects.length, Math.max(0, cap - 1));
+    var count = keep + 1;
 
     // примитивы от известных начал узлов (после первой сборки — уже локальные)
     var hash = packPrims(objects, renderer, count);
@@ -233,9 +236,12 @@
     // и делать её каждый кадр нельзя.
     if (hash !== renderer.treeHash) {
       renderer.treeHash = hash;
-      // в дерево идёт та же последовательность, что и в буфер: объекты сцены и пол последним
-      var keep = Math.min(objects.length, Math.max(0, count - 1));
-      var slice = keep === objects.length ? objects.concat([FLOOR]) : objects.slice(0, keep).concat([FLOOR]);
+      // В дерево идёт только сцена — без плиты пола. Плита шириной 200 м сделала бы
+      // корневой коробкой весь горизонт: вместе с ней раздувались бы начало координат
+      // сцены (центр корневой коробки) и все отладочные коробки, а коробка пола
+      // никогда не упрощалась бы по расстоянию. Пол шейдер проверяет отдельно и всегда
+      // (shaders/primitives.wgsl → traceScene): это одна проверка коробки на луч.
+      var slice = keep === objects.length ? objects : objects.slice(0, keep);
       var t0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : 0;
       var tree = GE.Tree.build(slice);
       var buildMs = (typeof performance !== 'undefined' && performance.now) ?
