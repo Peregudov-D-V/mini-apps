@@ -6,7 +6,7 @@ game-engine.fps	fps	fps
 game-engine.frame	frame	кадр
 game-engine.res	resolution	разрешение
 game-engine.upload	cpu → gpu	загрузка CPU → GPU
-game-engine.prims	{0} prim · {1} B	{0} прим. · {1} Б
+game-engine.prims	{0} cost · {1} prim · {2} B	{0} стоим. · {1} прим. · {2} Б
 game-engine.scene	Scene	Сцена
 game-engine.sceneNote	a scene brings its own objects, environment and camera	сцена приносит свои объекты, окружение и камеру
 game-engine.sceneDemo	test bench	стенд

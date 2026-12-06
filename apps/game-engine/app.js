@@ -32,6 +32,7 @@
   var fullCost = 0;          // во сколько обходится полный кадр, мс (замер наполнения)
   var fillFixed = false;     // план наполнения уже поправлен по первому проходу
   var primsPrev = 0;         // сколько тел было в прошлом кадре
+  var costPrev = 0;          // цена прошлого кадра в единицах стоимости (js/scene/cost.js)
 
   // ---- движок и его перезапуск ----
   var gpu = null;            // адаптер и устройство: после сбоя их делают заново
@@ -48,7 +49,7 @@
   // Версия ЭТОГО файла. Поднимается вместе с app.json: страница сравнивает её
   // с версией на сервере и, если они разные, значит в браузере остался старый
   // код из кеша — тогда кеш чистится и страница перезагружается сама (syncBuild).
-  var BUILD = '1.31.0';
+  var BUILD = '1.33.0';
 
   // какие старые ползунки переехали в сцену-стенд при миграции
   var LEGACY_SCENE_KEYS = ['sunHeight', 'speed', 'exposure'];
@@ -151,10 +152,17 @@
       // угол обзора ведёт dolly zoom: по нему видно, где сейчас камера между телевиком и широким углом
       'fov ' + Math.round(camera.fov * 180 / Math.PI) + '° · ' +
       renderer.renderW + '×' + renderer.renderH + ' · ' +
-      shown.toFixed(2) + '× · ' + counts.total + ' prim · ' + counts.nodes + ' node\n' +
+      // цена кадра — в условных единицах стоимости (js/scene/cost.js), а не в телах:
+      // 12 сфер и одна модель на 20 тыс. треугольников — не «13 тел»
+      shown.toFixed(2) + '× · ' + Math.round(counts.cost || counts.total) + ' cost' +
+      ' · ' + counts.total + ' prim · ' + counts.nodes + ' node\n' +
       'tree ' + fillText + ' of ' + (renderer.treeStats ? renderer.treeStats.leaves : 16777216) +
       ' · builds ' + renderer.treeBuilds +
       (renderer.treeStats && renderer.treeStats.ms ? ' · ' + renderer.treeStats.ms.toFixed(1) + ' ms' : '') +
+      // сколько тел в сцене динамичные: остальные лежат в буфере с первого кадра
+      // (js/scene/pack.js → dynamic: 0)
+      (renderer.treeStats && renderer.treeStats.dynamic < counts.total - 1 ?
+        ' · dyn ' + renderer.treeStats.dynamic : '') +
       // сторож систем координат (js/scene/pack.js): тело вне своей коробки —
       // ошибка, из-за которой отсев режет геометрию; в норме этой части строки нет
       (renderer.packOutside ? ' · ВНЕ КОРОБОК ' + renderer.packOutside +
@@ -171,6 +179,9 @@
     var inst = def.create();
 
     active = { def: def, settings: settings, inst: inst };
+    // другая сцена — другой набор тел: статичная часть могла не сдвинуться ни на метр,
+    // и по ключам этого не видно, поэтому просим полную перекладку явно
+    GE.repackAll = true;
     GE.Store.setText('activeScene', def.id);
     hud.setScene(def);
     GE.failCtx.scene = def.id;   // сбой запишет, какая сцена была открыта
@@ -723,7 +734,7 @@
       active.inst.update(paused ? 0 : dt, active.settings);
 
       var counts = GE.writeFrame(renderer, active.inst, camera, gfx);
-      GE.failCtx.prims = counts.total;   // перегруз пишется числом тел: по нему видно причину
+      GE.failCtx.prims = counts.cost || counts.total;   // перегруз пишется стоимостью кадра
 
       // ---- что рисуем в этом кадре -----------------------------------------------
       // Сверка содержимого на процессоре: объекты, камера, солнце, окружение.
@@ -760,8 +771,8 @@
         // один такой кадр мог бы подвесить телефон на секунды. Опускаем разрешение
         // по числу тел (не ниже десятой доли) — авто-масштаб потом поднимет обратно.
         // Только при включённом авто-масштабе: со снятым флагом разрешение не трогаем.
-        if (autoOn && counts.total > primsPrev * 2 && counts.total > 256) {
-          var keep = Math.max(0.1, Math.sqrt(primsPrev / counts.total));
+        if (autoOn && (counts.cost || counts.total) > costPrev * 2 && counts.cost > 256) {
+          var keep = Math.max(0.1, Math.sqrt(costPrev / counts.cost));
           var fitPrims = clampScale(renderer.pixelScale * keep);
           if (fitPrims < dynScale) dynScale = fitPrims;
           if (renderer.pixelScale > fitPrims) { renderer.pixelScale = fitPrims; renderer.resize(); }
@@ -835,7 +846,7 @@
       if (draw) { lastInt = rawMs; intScale = renderer.pixelScale; }
       if (document.visibilityState !== 'hidden') {
         perf.push(rawMs, cpuMs, draw ? renderer.gpuMs() : null,
-          counts.total, renderer.renderW * renderer.renderH,
+          counts.cost || counts.total, renderer.renderW * renderer.renderH,
           draw ? lastBusy : 0, draw ? 1 : 0);
       }
       perf.draw();
@@ -845,13 +856,14 @@
       if (nowT - uiAt >= 200) {
         uiAt = nowT;
         hud.setInfo(renderer.renderW, renderer.renderH, frames,
-          counts.total, renderer.primBytes());
+          counts.total, renderer.primBytes(), counts.cost);
         hud.setPerf(perf.stats, mode === 'dynamic' ? renderer.pixelScale : 1);
         if (active.inst.status) panels.setStatus(active.inst.status(active.settings));
         hud.setDebug(gfx.debug > 0.5 ? debugText(counts) : '');
       }
 
       primsPrev = counts.total;
+      costPrev = counts.cost || counts.total;
       // Для авто-масштаба — интервал без нарочного простоя «core limit»: это
       // выбранная пауза, а не нехватка мощности, и разрешение за неё не снижают
       // При выключенных телах кадр не зависит от масштаба кадра — авто-масштабу

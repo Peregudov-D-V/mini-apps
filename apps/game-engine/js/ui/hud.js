@@ -83,13 +83,15 @@
 
   // ---- метрики ------------------------------------------------------------
 
-  HUD.prototype.setInfo = function (w, h, frame, primCount, primBytes) {
+  HUD.prototype.setInfo = function (w, h, frame, primCount, primBytes, cost) {
     this.el.res.textContent = w + '×' + h;
     this.el.frameSize.textContent = w + '×' + h;
     this.el.frame.textContent = String(frame);
     if (primCount !== undefined) {
-      this.el.up.textContent = GE.t('game-engine.prims', '{0} prim · {1} B',
-        [String(primCount), String(primBytes)]);
+      // цена кадра (js/scene/cost.js) стоит первой: она и есть мера нагрузки,
+      // а число тел — справочно: 512 сфер и 8 моделей — это не «520 тел»
+      this.el.up.textContent = GE.t('game-engine.prims', '{0} cost · {1} prim · {2} B',
+        [String(Math.round(cost || primCount)), String(primCount), String(primBytes)]);
     }
   };
 

@@ -10,7 +10,14 @@
 
    ops — булевы зависимости: { op:'union'|'intersect'|'subtract', ref:<id другого объекта> }.
    Объект без ops и без ссылок на него — корень (рисуется). Объект, на который ссылаются, —
-   часть; он рисуется только внутри того, кто на него ссылается. */
+   часть; он рисуется только внутри того, кто на него ссылается.
+
+   dynamic — договор со сдвигом сцены: 0 значит «это тело не меняется никогда»
+   (ни положение, ни размер, ни цвет). Такое тело кладётся в буфер один раз и дальше
+   не перекладывается и не входит в ключи кадра. Нет поля — тело динамическое, как
+   раньше: считается, кладётся и проверяется каждый кадр. Если сцена поменяла
+   СТАТИЧНУЮ часть целиком (пересобрала план, сменила модель, переставила всё),
+   она поднимает GE.repackAll — иначе движок про это не узнает. */
 (function (GE) {
   'use strict';
 
@@ -29,7 +36,8 @@
   var FLOOR = {
     kind: 'box', cx: 0, cy: -5, cz: 0, hx: 100, hy: 5, hz: 100,
     X: [1, 0, 0], Y: [0, 1, 0], color: [0.085, 0.092, 0.105],
-    faces: 1, edges: 0, noWire: true   // каркас у пола не рисуем даже при «рёбрах»
+    faces: 1, edges: 0, noWire: true,  // каркас у пола не рисуем даже при «рёбрах»
+    dynamic: 0                         // пол не двигается никогда: кладём один раз
   };
 
   // азимут солнца зафиксирован: сцена смотрит так, что тени идут к камере
@@ -67,6 +75,109 @@
   };
 
   GE.SUN_AZIMUTH = SUN_AZIMUTH;
+
+  // ---- ключи кадра: геометрия (дерево) и вид (только кадр) ----
+  // Дерево коробок зависит от того, ГДЕ тело и КАКОГО оно размера: вид, положение,
+  // поворот, масштаб, булевы связи. Цвет, рубильники граней, толщина и цвет линий на
+  // коробки не влияют — их смена просит новый кадр, но НЕ новую сборку дерева.
+  // Поэтому ключей два: geo (пересобирать ли дерево) и look (рисовать ли кадр заново).
+  // Оба считаются по полям сцены, а не по буферу: иначе после пересборки дерева
+  // начала узлов меняются, ключ меняется вместе с ними и дерево пересобиралось бы вечно.
+  var FNV = 16777619;
+  var fbits = new Float32Array(1);
+  var ibits = new Int32Array(fbits.buffer);
+  var DEF_X = [1, 0, 0], DEF_Y = [0, 1, 0], DEF_Z = [0, 0, 1], DEF_N = [0, 1, 0];
+
+  // float → точные биты: у 1 000 000 сцена проверяет шаг в доли миллиметра
+  function hMix(h, v) { fbits[0] = v; return Math.imul(h ^ ibits[0], FNV) >>> 0; }
+  function hText(h, s) {
+    s = '' + s;
+    for (var i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), FNV) >>> 0;
+    return h;
+  }
+  function hVec(h, v, def) {
+    var a = v || def;
+    return hMix(hMix(hMix(h, a[0]), a[1]), a[2]);
+  }
+
+  // геометрия объекта — всё, из чего считается его коробка
+  function hashGeo(obj, h) {
+    var k = obj.kind, i;
+    h = hMix(h, KIND[k] || 0);
+    if (k === 'sphere') {
+      h = hMix(h, obj.x); h = hMix(h, obj.y); h = hMix(h, obj.z); h = hMix(h, obj.r);
+    } else if (k === 'box') {
+      h = hMix(h, obj.cx); h = hMix(h, obj.cy); h = hMix(h, obj.cz);
+      h = hMix(h, obj.hx); h = hMix(h, obj.hy); h = hMix(h, obj.hz);
+      h = hVec(h, obj.X, DEF_X); h = hVec(h, obj.Y, DEF_Y);
+    } else if (k === 'cone' || k === 'cylinder') {
+      h = hMix(h, obj.ax); h = hMix(h, obj.ay); h = hMix(h, obj.az); h = hMix(h, obj.rA);
+      h = hMix(h, obj.bx); h = hMix(h, obj.by); h = hMix(h, obj.bz); h = hMix(h, obj.rB);
+      h = hVec(h, obj.n1, DEF_N); h = hMix(h, obj.d1 || 0);
+      h = hVec(h, obj.n2, DEF_N); h = hMix(h, obj.d2 || 0);
+    } else if (k === 'plane') {
+      h = hMix(h, obj.px); h = hMix(h, obj.py); h = hMix(h, obj.pz);
+      h = hMix(h, obj.nx); h = hMix(h, obj.ny); h = hMix(h, obj.nz);
+      h = hMix(h, obj.radius || 0);
+    } else if (k === 'rect') {
+      h = hMix(h, obj.cx); h = hMix(h, obj.cy); h = hMix(h, obj.cz);
+      h = hVec(h, obj.u, DEF_X); h = hVec(h, obj.v, DEF_Y);
+      h = hMix(h, obj.hw); h = hMix(h, obj.hh);
+    } else if (k === 'mesh') {
+      h = hMix(h, obj.x || 0); h = hMix(h, obj.y || 0); h = hMix(h, obj.z || 0);
+      h = hMix(h, obj.scale || 1);
+      h = hVec(h, obj.X, DEF_X); h = hVec(h, obj.Y, DEF_Y); h = hVec(h, obj.Z, DEF_Z);
+      // сама модель: сменили файл — другая геометрия (моделей в сцене единицы)
+      if (obj.mesh && obj.mesh.uid != null) h = hText(h, obj.mesh.uid);
+    }
+    // булевы связи: от них зависит, какие тела попадут в один узел
+    var ops = obj.ops;
+    if (ops && ops.length) {
+      h = hMix(h, ops.length);
+      for (i = 0; i < ops.length; i++) {
+        var op = ops[i];
+        h = hMix(h, op.op === 'subtract' ? 3 : (op.op === 'intersect' ? 2 : 1));
+        h = hText(h, op.ref != null ? op.ref : '');
+      }
+    }
+    return h;
+  }
+
+  // вид объекта — всё, что видно, но на коробки не влияет
+  function hashLook(obj, h) {
+    var c = obj.color;
+    h = hMix(h, c ? c[0] : 0.8);
+    h = hMix(h, c ? c[1] : 0.8);
+    h = hMix(h, c ? c[2] : 0.8);
+    h = hMix(h, obj.invert ? 1 : 0);
+    h = hMix(h, obj.doubleSided ? 1 : 0);
+    h = hMix(h, obj.matId || 0);
+    h = hMix(h, obj.faces === 0 ? 0 : 1);
+    h = hMix(h, obj.edges ? 1 : 0);
+    h = hMix(h, obj.lineWidth || 1.5);
+    var ec = obj.edgeColor;
+    if (ec) { h = hMix(h, ec[0]); h = hMix(h, ec[1]); h = hMix(h, ec[2]); }
+    return h;
+  }
+
+  // ключи всей сцены. Статичные тела в них не входят: по договору они не меняются.
+  // dyn — сколько тел оказалось динамичными (0 — в кадре нечему меняться).
+  function hashScene(objects, count) {
+    var geo = 2166136261, look = 2166136261, dyn = 0;
+    for (var i = 0; i < count; i++) {
+      var obj = objects[i];
+      if (obj.dynamic === 0) continue;
+      dyn += 1;
+      geo = hashGeo(obj, geo);
+      look = hashLook(obj, look);
+    }
+    return { geo: geo, look: look, dyn: dyn };
+  }
+
+  // Флаг для сцен: «статичная часть сцены собрана заново» (план куба, набор тел,
+  // модель). Подняла — packScene всё перекладёт и пересоберёт дерево, иначе
+  // статичные тела остались бы в буфере от прошлого состава.
+  GE.repackAll = false;
 
   // ---- один примитив в буфер (32 float, см. shaders/primitives.wgsl) ----
   // ox/oy/oz — начало координат УЗЛА, в котором живёт объект, В МИРОВЫХ числах
@@ -174,7 +285,9 @@
   // попадают в отладочную строку (app.js), в обычных кадрах проверка не считается.
   var CHECK_GAP = 1e-2;     // 1 см — ошибки округления float32 сюда не доходят
 
-  function packPrims(objects, renderer, count, check) {
+  // full — переложить заново ВСЁ: после пересборки дерева (начала узлов другие)
+  // и после смены вида (цвет статичного тела тоже должен доехать до буфера).
+  function packPrims(objects, renderer, count, check, full) {
     var data = renderer.primData;
     var orgs = renderer.treeOrgs;
     var objNode = renderer.treeObjNode;
@@ -184,7 +297,7 @@
     // числа, поэтому вычитать надо начало узла В МИРЕ: иначе содержимое уезжает
     // от своей коробки на начало сцены, и отсев режет тела не там (или целиком).
     var so = renderer.treeOrigin || [0, 0, 0];
-    var hash = 2166136261;
+    var epoch = renderer.packEpoch;
     if (renderer) renderer.wireCount = 0;   // каркасы собираются заново вместе со сценой
 
     for (var i = 0; i < count; i++) {
@@ -195,11 +308,14 @@
       if (ni >= 0 && orgs) {
         ox += orgs[ni * 3]; oy += orgs[ni * 3 + 1]; oz += orgs[ni * 3 + 2];
       }
-      writePrim(data, o, obj, renderer, i, ox, oy, oz);
-      // тот же объём чисел, что и раньше, но без второй копии буфера в памяти
-      for (var k = 0; k < PRIM_FLOATS; k++) {
-        hash = Math.imul(hash ^ (data[o + k] * 4096 | 0), 16777619) >>> 0;
+      if (obj.dynamic === 0) {
+        // статичное тело уже лежит в буфере (метка той же эпохи) — писать нечего.
+        // Каркас всё равно досыпаем: у него свой лимит (WIRE_MAX) и свой порядок,
+        // а иначе переключатель «рёбра» терял бы линии у неподвижных тел.
+        if (!full && obj.__pk === epoch) { renderer.addWire(obj, i, ox, oy, oz); continue; }
+        obj.__pk = epoch;
       }
+      writePrim(data, o, obj, renderer, i, ox, oy, oz);
       // сторож систем координат: первая точка геометрии должна лежать в коробке узла.
       // У сетки на этом месте не точка, а смещения в буфере сеток, — её не проверяем.
       if (check && ni >= 0 && data[o] < 7) {
@@ -215,7 +331,6 @@
         if (worst > CHECK_GAP) renderer.packOutside += 1;
       }
     }
-    return (hash ^ count) >>> 0;
   }
 
   GE.packScene = function (objects, renderer) {
@@ -227,15 +342,36 @@
     var keep = Math.min(objects.length, Math.max(0, cap - 1));
     var count = keep + 1;
 
-    // примитивы от известных начал узлов (после первой сборки — уже локальные)
-    var hash = packPrims(objects, renderer, count);
-    renderer.contentHash = hash;
+    // 1) ключи кадра — по полям сцены и ДО упаковки: сначала решаем, пересобирать ли
+    //    дерево и перекладывать ли всё заново. Сравнивать упакованные числа нельзя:
+    //    после пересборки дерева начала узлов меняются, ключ менялся бы вместе с ними
+    //    и дерево пересобиралось бы каждый кадр.
+    var force = false;
+    if (GE.repackAll) { GE.repackAll = false; force = true; }
+    if (keep !== renderer.packCount) { renderer.packCount = keep; force = true; }
 
-    // Дерево пересобирается только когда сцена ПРАВДА изменилась: любой сдвиг,
-    // размер или цвет меняют хеш. Сборка — самое дорогое здесь (у 6859 сфер 32 мс),
-    // и делать её каждый кадр нельзя.
-    if (hash !== renderer.treeHash) {
-      renderer.treeHash = hash;
+    // В сцене нет ни одного динамичного тела и состав тот же — по договору меняться
+    // нечему: ни упаковки, ни ключей, ни сборки. Это обычный кадр бенчмарка
+    // (32 тыс. статичных сфер) и он не стоит ничего. Всё, что сцена меняет пачкой,
+    // она объявляет через GE.repackAll (force).
+    if (!force && renderer.dynBodies === 0) {
+      return { primCount: count, csg: renderer.csgCount,
+        nodes: renderer.nodeCount, total: count, cost: renderer.frameCost || 0 };
+    }
+
+    if (force) renderer.contentSerial = (renderer.contentSerial + 1) >>> 0;
+    var keys = hashScene(objects, keep);
+    renderer.dynBodies = keys.dyn;
+    // Сборка — самое дорогое здесь (у 6859 сфер 32 мс), поэтому только по делу:
+    // сдвинулась геометрия (geo) или сцена пересобрала статичную часть целиком (force).
+    // Цвет и рубильники в этом ключе нет: они меняют картинку, но не коробки.
+    var rebuild = force || keys.geo !== renderer.geoKey;
+    var lookMoved = force || keys.look !== renderer.lookKey;
+    renderer.lookKey = keys.look;
+    renderer.contentHash = (keys.geo ^ keys.look ^ count ^ renderer.contentSerial) >>> 0;
+
+    if (rebuild) {
+      renderer.geoKey = keys.geo;
       // В дерево идёт только сцена — без плиты пола. Плита шириной 200 м сделала бы
       // корневой коробкой весь горизонт: вместе с ней раздувались бы начало координат
       // сцены (центр корневой коробки) и все отладочные коробки, а коробка пола
@@ -265,21 +401,26 @@
       renderer.treeOrgs = tree.orgs;
       renderer.treeObjNode = tree.objNode;
       renderer.treeOrigin = tree.origin;
-      hash = packPrims(objects, renderer, count, true);   // с проверкой систем координат
-      renderer.contentHash = hash;
-      renderer.treeHash = hash;
-      renderer.treeBuilds += 1;
+      renderer.packEpoch += 1;    // начала узлов новые: статичное переложить заново
+      renderer.treeBuilds += 1;   // по нему renderer.uploadAll видит, что дерево новое
 
       renderer.nodeCount = Math.min(tree.count, renderer.maxNodes);
       renderer.nodeObjCount = objsN / 4;
       renderer.csgCount = csgN / 2;
       renderer.treeStats = tree.stats;
+      // цена кадра в условных единицах (js/scene/cost.js): пол тоже всегда трассируется
+      renderer.frameCost = (tree.stats.cost || 0) + (GE.Cost ? GE.Cost.of(FLOOR) : 0);
       GE.treeFill = treeFillOf(tree.stats);   // последняя сборка — для отладки
       if (GE.onTreeBuild) { try { GE.onTreeBuild(tree.stats); } catch (e) {} }
     }
 
+    // 2) примитивы. Полная перекладка — только после пересборки дерева и после смены
+    //    вида (цвет статичного тела тоже должен доехать до буфера). В остальных
+    //    случаях перекладываются только динамичные тела, а статичные стоят в буфере.
+    packPrims(objects, renderer, count, rebuild, rebuild || lookMoved);
+
     return { primCount: count, csg: renderer.csgCount,
-      nodes: renderer.nodeCount, total: count };
+      nodes: renderer.nodeCount, total: count, cost: renderer.frameCost || 0 };
   };
 
   // Таблица заполнения уровней: узел уровня k занимает одно из 8^k мест (на последнем —

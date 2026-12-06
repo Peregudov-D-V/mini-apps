@@ -212,6 +212,13 @@
       var boxes = new Array(n);
       for (i = 0; i < n; i++) boxes[i] = boxOf(objects[i]);
 
+      // цена тел (js/scene/cost.js): по ней решается, что делить дальше, что унести
+      // в свой узел и сколько всего стоит кадр. Нет модуля — всё по единице.
+      var costs = GE.Cost ? GE.Cost.scene(objects) : null;
+      var costOf = costs ? costs.per : null;
+      var costHeavy = (GE.Cost && GE.Cost.HEAVY) || 1e9;
+      var costStop = (GE.Cost && GE.Cost.SPLIT_STOP) || 0;
+
       var groupOf = new Array(n);
       var groups = [];
       var a, gg2;
@@ -233,6 +240,13 @@
           if (b.mx[a] > grp.mx[a]) grp.mx[a] = b.mx[a];
         }
       }
+      // цена группы — цена её ПРОГРАММЫ (корень + всё, что он вызывает): участники
+      // булевой операции отдельно не считаются, они уже внутри цены корня
+      for (i = 0; i < groups.length; i++) {
+        var g0 = groups[i];
+        g0.cost = costOf ? costOf[g0.root] : g0.members.length;
+        if (!(g0.cost > 0)) g0.cost = 1;
+      }
       // объект, на который ссылаются, своей группы не создаёт — он уже в чужой
 
       // ---- узлы ----
@@ -244,7 +258,8 @@
           groups: [], objs: [],
           progBase: 0, progCount: 0,
           objBase: 0, objCount: 0,
-          color: [0.8, 0.8, 0.8], type: T_EMPTY
+          color: [0.8, 0.8, 0.8], type: T_EMPTY,
+          cost: 0
         });
         return nodes.length - 1;
       }
@@ -272,6 +287,7 @@
       var queue = [{ node: rootIdx, groups: groups }];
       var mirrorMaxDepth = 0;
       var collapses = 0;      // сколько узлов не создано: содержимое переехало в родителя
+      var kidsHeavy = 0;      // сколько тяжёлых групп увезли в свой узел
 
       // Плоскость деления узла — медиана ЦЕНТРОВ коробок, а не середина коробки узла:
       // у геометрического центра октанты в реальной сцене часто пустые (вся мебель
@@ -407,12 +423,21 @@
         var rest = [];
         var buckets = {};
         var mirrors = [];
+        var heavy = [];
         var grps = task.groups;
+
+        // цена этого узла — сумма цен его групп (каждая группа живёт ровно в одном узле)
+        var nodeCost = 0;
+        for (var gci = 0; gci < grps.length; gci++) nodeCost += grps[gci].cost || 0;
+        node.cost = nodeCost;
 
         // один объект в узле — дальше делить незачем (иначе цепочка из 8 узлов, каждый
         // вокруг одного и того же тела)
         var single = grps.length === 1 ? mirrorable(grps[0]) : null;
         if (grps.length <= 1 && !single) { node.groups = grps; continue; }
+        // Дешёвое поддерево тоже оставляем как есть: лишний узел — это лишний шаг
+        // обхода для КАЖДОГО луча, а промах по нему и так стоит одного теста коробки.
+        if (!single && nodeCost <= costStop) { node.groups = grps; continue; }
 
         var s = splitsOf(grps, node);
         if (!single) {
@@ -421,6 +446,10 @@
             if (node.depth >= MAX_DEPTH || grp.inf) { rest.push(grp); continue; }
             var meshObj = mirrorable(grp);
             if (meshObj) { mirrors.push({ grp: grp, obj: meshObj }); continue; }
+            // Тяжёлое тело уносим в свой узел: его коробка обтягивает ТОЛЬКО его,
+            // и лучи, идущие мимо, не платят за его программу (у булевых операций
+            // это интерпретатор интервалов, у сетки — обход треугольников).
+            if (grp.cost >= costHeavy) { heavy.push(grp); continue; }
             var oct = centerOctant(grp, s);
             (buckets[oct] || (buckets[oct] = [])).push(grp);
           }
@@ -430,13 +459,15 @@
 
         var keys = Object.keys(buckets).map(Number).sort(function (x, y) { return x - y; });
         var room = MAX_NODES - nodes.length;
-        if (keys.length + mirrors.length > room) {
+        if (keys.length + heavy.length + mirrors.length > room) {
           // места нет: остальное остаётся в этом же узле (правильность важнее глубины)
           for (var kk = 0; kk < keys.length; kk++) {
             var lost = buckets[keys[kk]];
             for (var q = 0; q < lost.length; q++) rest.push(lost[q]);
           }
           keys = [];
+          for (var hq = 0; hq < heavy.length; hq++) rest.push(heavy[hq]);
+          heavy = [];
           for (var mm = 0; mm < mirrors.length; mm++) {
             rest.push(mirrors[mm].grp);
             mirrors[mm].skip = true;
@@ -446,7 +477,7 @@
         // Пустых узлов не бывает, а узел с ЕДИНСТВЕННЫМ ребёнком не нужен: его коробка
         // просто становится коробкой этого ребёнка, и деление продолжается в нём же.
         // Так путь к одинокому телу — одна коробка, а не лестница из восьми.
-        if (rest.length === 0 && keys.length + mirrors.length === 1) {
+        if (rest.length === 0 && keys.length + heavy.length + mirrors.length === 1) {
           collapses += 1;
           if (keys.length === 1) {
             var only = buckets[keys[0]];
@@ -455,6 +486,15 @@
             node.mx = cbox.mx;
             node.depth += 1;          // уровень пройден: он не пустой
             queue.push({ node: task.node, groups: only });
+            continue;
+          }
+          if (heavy.length === 1) {
+            // единственный ребёнок — тяжёлая группа: узел становится её коробкой
+            var honly = heavy[0];
+            node.mn = honly.mn.slice();
+            node.mx = honly.mx.slice();
+            node.depth += 1;
+            node.groups = [honly];
             continue;
           }
           // единственный ребёнок — сетка: спускаемся своим деревом BVH прямо в этом узле
@@ -472,6 +512,16 @@
           var ob = octantBox(node, s, keys[k]);
           var cb = growToGroups(ob, buckets[keys[k]]);
           addNode(cb.mn, cb.mx, node.depth + 1);
+          kidCount += 1;
+        }
+        // тяжёлые группы — по своему узлу каждой; они листья: внутри одной группы
+        // делить нечего (коробка группы уже обтягивает всё, что в ней есть)
+        for (var hh = 0; hh < heavy.length; hh++) {
+          var hg = heavy[hh];
+          var hidx = addNode(hg.mn.slice(), hg.mx.slice(), node.depth + 1);
+          nodes[hidx].groups = [hg];
+          nodes[hidx].cost = hg.cost;
+          kidsHeavy += 1;
           kidCount += 1;
         }
         // корни зеркал сеток идут сразу за октантами — дети узла остаются подряд
@@ -506,6 +556,7 @@
       var objPairs = [];
       for (i = 0; i < nodes.length; i++) {
         var nd = nodes[i];
+        var dynHere = 0;      // есть ли в узле хоть одно динамичное тело
         if (nd.groups.length) {
           nd.progBase = csg.length / 2;
           for (gg2 = 0; gg2 < nd.groups.length; gg2++) {
@@ -513,7 +564,10 @@
             emitCSG(nd.groups[gg2].root, objects, byId, csg, csg.length);
             csg.push(4, 0);      // OP_ROOT — слить листья в ответ узла
             var mem = nd.groups[gg2].members;
-            for (var mi = 0; mi < mem.length; mi++) objNode[mem[mi]] = i;
+            for (var mi = 0; mi < mem.length; mi++) {
+              objNode[mem[mi]] = i;
+              if (objects[mem[mi]].dynamic !== 0) dynHere = 1;
+            }
           }
           nd.progCount = csg.length / 2 - nd.progBase;
           // цвет узла — средний по объектам: этим цветом рисуется коробка на расстоянии
@@ -532,7 +586,10 @@
           for (var oo = 0; oo < nd.objs.length && objPairs.length / 4 < MAX_OBJS; oo++) {
             var ent = nd.objs[oo];
             objPairs.push(ent[0], ent[1], ent[2], 0);
-            if (ent[0] >= 0 && ent[0] < n) objNode[ent[0]] = ent[2];
+            if (ent[0] >= 0 && ent[0] < n) {
+              objNode[ent[0]] = ent[2];
+              if (objects[ent[0]].dynamic !== 0) dynHere = 1;
+            }
           }
           nd.objCount = objPairs.length / 4 - nd.objBase;   // сколько реально поместилось
           var mc = objects[nd.objs[0][0]].color;
@@ -543,7 +600,27 @@
         else if (nd.childCount > 0) nd.type = T_NODES;
         else if (nd.progCount > 0 || nd.objCount > 0) nd.type = T_OBJS;
         else nd.type = T_EMPTY;
+        nd.dyn = dynHere;
       }
+
+      // ---- статичные и динамические ветки -------------------------------------
+      // Узел динамический, если в его ПОДДЕРЕВЕ есть хоть одно динамичное тело.
+      // Всё остальное — статика: её коробки и содержимое по договору не меняются,
+      // и её не надо ни обходить, ни обновлять. Дети в этом дереве всегда идут
+      // после родителя (обход в ширину), поэтому один обратный проход поднимает
+      // признак до корня.
+      for (i = nodes.length - 1; i >= 0; i--) {
+        var dn = nodes[i];
+        var dy = dn.dyn ? 1 : 0;
+        for (var cj = 0; !dy && cj < dn.childCount; cj++) {
+          if (nodes[dn.childBase + cj].dyn) dy = 1;
+        }
+        dn.dyn = dy;
+      }
+      var dynNodes = 0;
+      for (i = 0; i < nodes.length; i++) if (nodes[i].dyn) dynNodes += 1;
+      var dynBodies = 0;
+      for (i = 0; i < n; i++) if (objects[i].dynamic !== 0) dynBodies += 1;
 
       // ---- система координат сцены: начало — центр корневой коробки ----
       // Все начала узлов хранятся относительно него, и камера приходит сюда же
@@ -582,7 +659,9 @@
         aux[o2] = d2.childBase; aux[o2 + 1] = d2.childCount;
         aux[o2 + 2] = d2.progBase; aux[o2 + 3] = d2.progCount;
         aux[o2 + 4] = d2.objBase; aux[o2 + 5] = d2.objCount;
-        aux[o2 + 6] = packColor(d2.color); aux[o2 + 7] = 0;
+        // .z — цвет узла, .w — динамическая ветка (шейдер пока не читает: место под
+        // частичное обновление дерева на процессоре)
+        aux[o2 + 6] = packColor(d2.color); aux[o2 + 7] = d2.dyn ? 1 : 0;
         if (d2.depth > depthMax) depthMax = d2.depth;
         var lv = Math.min(MAX_DEPTH, d2.depth | 0);
         levelNodes[lv] += 1;
@@ -622,7 +701,14 @@
           collapses: collapses,
           levels: levels,
           leaves: LEAVES,
-          fill: count / LEAVES              // n / 16 777 216 — то, что видно на экране
+          fill: count / LEAVES,             // n / 16 777 216 — то, что видно на экране
+          // стоимость кадра в этих единицах (js/scene/cost.js) и сколько тяжёлых
+          // групп получили свой узел
+          cost: costs ? costs.total : 0,
+          heavy: kidsHeavy,
+          // сколько тел в сцене помечено динамичными и сколько узлов затронуто
+          dynamic: dynBodies,
+          dynNodes: dynNodes
         }
       };
     }
