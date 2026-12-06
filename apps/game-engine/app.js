@@ -45,6 +45,11 @@
   var SCALE_MIN = 0.01;      // предел авто-масштаба: кадр в единицы пикселей
   var SCALE_MAX = 4;         // верхний предел: 4× — проверка за старое слабое устройство
 
+  // Версия ЭТОГО файла. Поднимается вместе с app.json: страница сравнивает её
+  // с версией на сервере и, если они разные, значит в браузере остался старый
+  // код из кеша — тогда кеш чистится и страница перезагружается сама (syncBuild).
+  var BUILD = '1.31.0';
+
   // какие старые ползунки переехали в сцену-стенд при миграции
   var LEGACY_SCENE_KEYS = ['sunHeight', 'speed', 'exposure'];
 
@@ -278,36 +283,90 @@
   // так обновляется и HTTP-кэш самого браузера, иначе новая app.js
   // могла остаться старой до 10 минут, а затем открываем страницу по новому адресу.
   // Настройки сцены (localStorage) при этом не трогаются.
+  // Зовётся кнопкой и автоматически при смене версии (см. syncBuild).
+  function clearCacheAndReload(stamp) {
+    var jobs = [];
+    if (window.caches && caches.keys) {
+      jobs.push(caches.keys().then(function (keys) {
+        return Promise.all(keys.map(function (k) { return caches.delete(k); }));
+      }));
+    }
+    if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+      jobs.push(navigator.serviceWorker.getRegistrations().then(function (list) {
+        return Promise.all(list.map(function (reg) { return reg.unregister(); }));
+      }));
+    }
+    // все ресурсы этой страницы: тот же адрес, но с обходом кэша и записью в него
+    var urls = [];
+    try {
+      urls = performance.getEntriesByType('resource').map(function (e) { return e.name; })
+        .filter(function (u) { return u.indexOf(location.origin) === 0; });
+    } catch (e) {}
+    for (var i = 0; i < urls.length; i++) {
+      jobs.push(fetch(urls[i], { cache: 'reload' }).catch(function () {}));
+    }
+    Promise.all(jobs).catch(function () {}).then(function () {
+      location.replace(versionedUrl(stamp));
+    });
+  }
+
+  // адрес страницы с новой меткой версии; прежние параметры (?crash=, ?touch=)
+  // сохраняются — иначе авто-обновление стёрло бы нарочно включённое из адреса
+  function versionedUrl(stamp) {
+    var query = location.search.replace(/^\?/, '').split('&');
+    var keep = [];
+    for (var i = 0; i < query.length; i++) {
+      if (!query[i]) continue;
+      if (query[i].split('=')[0] === 'v') continue;
+      keep.push(query[i]);
+    }
+    keep.push('v=' + stamp);
+    return location.pathname + '?' + keep.join('&');
+  }
+
   function wireCacheButton() {
     var btnCache = document.getElementById('btn-cache');
     if (!btnCache) return;
     btnCache.addEventListener('click', function () {
       btnCache.disabled = true;
-      var stamp = Date.now();
-      var jobs = [];
-      if (window.caches && caches.keys) {
-        jobs.push(caches.keys().then(function (keys) {
-          return Promise.all(keys.map(function (k) { return caches.delete(k); }));
-        }));
-      }
-      if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
-        jobs.push(navigator.serviceWorker.getRegistrations().then(function (list) {
-          return Promise.all(list.map(function (reg) { return reg.unregister(); }));
-        }));
-      }
-      // все ресурсы этой страницы: тот же адрес, но с обходом кэша и записью в него
-      var urls = [];
-      try {
-        urls = performance.getEntriesByType('resource').map(function (e) { return e.name; })
-          .filter(function (u) { return u.indexOf(location.origin) === 0; });
-      } catch (e) {}
-      for (var i = 0; i < urls.length; i++) {
-        jobs.push(fetch(urls[i], { cache: 'reload' }).catch(function () {}));
-      }
-      Promise.all(jobs).catch(function () {}).then(function () {
-        location.replace(location.pathname + '?v=' + stamp);
-      });
+      clearCacheAndReload(Date.now());
     });
+  }
+
+  // ---- версия сборки: обновление само чистит кэш --------------------------
+  // Зачем. Скрипты и тексты шейдеров лежат в HTTP-кэше браузера: после правки
+  // страница молча работает старым кодом, а движок всё равно печёт шейдер по
+  // старому тексту — «ничего не изменилось», хотя на сервере файл новый.
+  // Кнопка «Сбросить кэш» это лечит, но нажимать её руками каждый раз забывается.
+  //
+  // Теперь при запуске (и при каждой перезагрузке страницы) своя версия BUILD
+  // сверяется с версией на сервере (app.json): не совпали — чистим кеш и
+  // перезагружаемся. Метка buildTry помнит попытку: если сервер упорно отдаёт
+  // ту же версию, второй перезагрузки не будет (иначе получилось бы кольцо).
+  // В песочнице (window.GEDesk) проверка выключена: там своя перезагрузка по
+  // номеру правки, и вторая только мешала бы.
+  async function syncBuild() {
+    if (window.GEDesk) return false;
+    if (location.protocol === 'file:') return false;   // без http файлы не скачать
+    var fresh = '';
+    try {
+      var res = await fetch('./app.json', { cache: 'no-store' });
+      if (!res.ok) return false;
+      fresh = String((await res.json()).version || '');
+    } catch (e) { return false; }
+    if (!fresh) return false;
+    var tried = GE.Store.text('buildTry', '');
+    if (fresh === BUILD) {
+      GE.Store.setText('build', fresh);        // страница на актуальной версии
+      if (tried) GE.Store.setText('buildTry', '');
+      return false;
+    }
+    if (tried === fresh) {                    // под эту версию кеш уже чистили
+      GE.Store.setText('build', fresh);        // дальше работаем этой версией
+      return false;
+    }
+    GE.Store.setText('buildTry', fresh);
+    return true;
   }
 
   // ---- нарочная поломка шейдера (только по адресу) ---------------------------
@@ -405,6 +464,14 @@
   // Обвязка (ползунки, камера, кнопки) делается один раз; движок поднимается
   // отдельной функцией, потому что после сбоя его надо собрать заново.
   async function boot() {
+    // сначала версия: если в кеше остался старый код (BUILD не совпал с app.json),
+    // дальше поднимать движок незачем — чистим кеш и перезагружаемся
+    if (await syncBuild()) {
+      hud.setGpuStatus(GE.t('game-engine.newBuild', 'new build — reloading with a clean cache…'));
+      clearCacheAndReload(Date.now());
+      return;
+    }
+
     migrate();
     gfx = panels.readGfx();
 

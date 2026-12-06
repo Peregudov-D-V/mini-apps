@@ -93,6 +93,7 @@ game-engine.errNoAdapter	No GPU adapter: WebGPU may be disabled or there is no s
 game-engine.errLost	GPU device lost	GPU-устройство потеряно
 game-engine.restart	Restart engine	Перезапустить движок
 game-engine.gpuRestart	restarting the engine…	перезапуск движка…
+game-engine.newBuild	new build — reloading with a clean cache…	новая сборка — перезагружаюсь с чистым кешем…
 game-engine.failShader	the shader did not compile	шейдер не собрался
 game-engine.failValid	the GPU rejected a call	видеоядро отклонило вызов
 game-engine.failLost	the GPU stopped responding	видеоядро перестало отвечать
