@@ -18,7 +18,9 @@
 //   прямоуг.: a = (центр.xyz, 0), b = (базис U.xyz, 0), c = (базис V.xyz, 0), d = (полуW, полуH, 0, 0)
 //   сетка:    a = (смещение треугольников, число, смещение узлов BVH, число узлов) — в float'ах буфера meshBuf
 //             b = (bmin.xyz модели, масштаб), c = (bmax.xyz, 0),
-//             d/e/f = (оси поворота X/Y/Z, сдвиг по этой оси в w); см. js/scene/mesh.js
+//             d/e/f = (оси поворота X/Y/Z, сдвиг центра модели по этой оси в w); см. js/scene/mesh.js
+//             Сдвиг в w — это проекция центра модели на свою же ось (dot(ось, центр − начало узла)),
+//             поэтому при развороте луча он вычитается ПОСЛЕ проекции.
 //             Поворот и сдвиг применяются к лучу, а не к вершинам: модель можно крутить
 //             без пересылки буфера. Масштаб равномерный.
 //             Сетка — тоже лист, как плоскость: булевы операции над её объёмом не считаются.
@@ -500,9 +502,14 @@ fn meshLeaf(pid : u32, roW : vec3f, rdW : vec3f, base : i32, shadow : bool, star
   let p = prims[pid];
   if (p.g.w < 0.5 || !facesOn()) { return 0; }   // грани выключены — остаётся каркас
   let scl = max(p.b.w, 1e-6);
-  let rel = roW - vec3f(p.d.w, p.e.w, p.f.w);
-  // мир -> модель: оси поворота лежат в d/e/f как столбцы
-  let ro = vec3f(dot(p.d.xyz, rel), dot(p.e.xyz, rel), dot(p.f.xyz, rel)) / scl;
+  // мир -> модель: оси поворота лежат в d/e/f как столбцы, а смещение модели
+  // (d.w/e.w/f.w) — проекциями на эти же оси (js/scene/pack.js). Значит вычитать его
+  // надо ПОСЛЕ проекции: dot(ось, мир − сдвиг) = dot(ось, мир) − dot(ось, сдвиг).
+  // Вычесть его из мировых чисел раньше — всё равно что убрать оси: модель уезжает
+  // от своей коробки (на нулевом повороте сходится, потому что оси совпадают с миром).
+  let ro = vec3f(dot(p.d.xyz, roW) - p.d.w,
+                 dot(p.e.xyz, roW) - p.e.w,
+                 dot(p.f.xyz, roW) - p.f.w) / scl;
   let rd = vec3f(dot(p.d.xyz, rdW), dot(p.e.xyz, rdW), dot(p.f.xyz, rdW)) / scl;
 
   let rootBox = boxEnter(ro, rd, p.b.xyz, p.c.xyz);
@@ -845,8 +852,10 @@ fn tubeSilhouette(ro : vec3f, rd : vec3f, cA : vec3f, cB : vec3f, rA : f32, rB :
 fn meshWire(pid : u32, roW : vec3f, rdW : vec3f, halfPx : f32, k : f32, limit : f32) -> vec2f {
   let p = prims[pid];
   let scl = max(p.b.w, 1e-6);
-  let rel = roW - vec3f(p.d.w, p.e.w, p.f.w);
-  let ro = vec3f(dot(p.d.xyz, rel), dot(p.e.xyz, rel), dot(p.f.xyz, rel)) / scl;
+  // смещение модели — проекциями на оси поворота, поэтому после проекции (см. meshLeaf)
+  let ro = vec3f(dot(p.d.xyz, roW) - p.d.w,
+                 dot(p.e.xyz, roW) - p.e.w,
+                 dot(p.f.xyz, roW) - p.f.w) / scl;
   let rd = normalize(vec3f(dot(p.d.xyz, rdW), dot(p.e.xyz, rdW), dot(p.f.xyz, rdW)));
   let limitM = limit / scl;
 
