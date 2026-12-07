@@ -22,8 +22,10 @@
   // потолок буфера сеток (узлы BVH + треугольники): 32 МБ — это примерно 300 тыс. треугольников
   var MESH_FLOATS_MAX = 8 * 1024 * 1024;
   // отладочные каркасы: 6 vec4 на тело — вид и толщина, центр и радиус, три оси
-  // с полуразмерами, цвет и верхний радиус (см. shaders/primitives.wgsl → wireOverlay)
-  var WIRE_MAX = 512;
+  // с полуразмерами, цвет и верхний радиус (см. shaders/wires.wgsl → wireOverlay).
+  // Потолок буфера — 1024 записи (96 КБ): сколько из них реально читает шейдер,
+  // задаёт ползунок «предел каркасов» в отладочном разделе (по умолчанию 512).
+  var WIRE_MAX = 1024;
   var WIRE_FLOATS = 24;
   // дерево коробок: узел = 4 vec4 (см. shaders/primitives.wgsl → traceScene):
   //   [(начало.xyz относительно корня сцены), глубина], [(размер.xyz), вид],
@@ -76,6 +78,7 @@
     this.wireData = new Float32Array(WIRE_MAX * WIRE_FLOATS);
     this.wireCount = 0;
     this.lastWireCount = -1;
+    this.wireOverflow = 0;   // сколько тел не влезло в буфер каркасов (видно в отладке)
 
     // дерево коробок: заполняет js/scene/pack.js вместе с примитивами
     this.nodeMinMax = new Float32Array(this.maxNodes * 8);   // [начало.xyz, глубина], [размер.xyz, вид]
@@ -138,6 +141,15 @@
     this.texB = null; this.viewB = null;
     this.texSmall = null; this.viewSmall = null;
 
+    // Буфер расстояний (r32float) — «глубина» для прохода линий: проход граней
+    // кладёт сюда расстояние до найденной поверхности (−1 — небо), а проход линий
+    // по нему отсекает рёбра, которые закрыты телом. Размеров три, как и у кадра:
+    // кадр движения, полный кадр и проход наполнения.
+    this.texTDyn = null; this.viewTDyn = null;
+    this.texTFull = null; this.viewTFull = null;
+    this.texTSmall = null; this.viewTSmall = null;
+    this.distFormat = 'r32float';
+
     // небо отдельным проходом (shaders/sky.wgsl): своя текстура того же размера,
     // что кадр, свой ключ — при каком положении камеры/солнца она нарисована
     this.skyTex = null; this.skyView = null;
@@ -155,11 +167,18 @@
     this.objectsOn = true;
     this.skyOn = true;
 
-    // Запекание шейдеров: у неба и у тел своё состояние — 'idle' | 'baking' | 'ok' | 'fail'.
+    // Запекание шейдеров: у неба, тел и линий своё состояние — 'idle' | 'baking' | 'ok' | 'fail'.
     // По нему панель рисует значок рядом с галочкой, а строка в шапке кадра — время.
-    this.bake = { sky: { state: 'idle', ms: 0 }, scene: { state: 'idle', ms: 0 } };
+    this.bake = { sky: { state: 'idle', ms: 0 }, scene: { state: 'idle', ms: 0 },
+                  wire: { state: 'idle', ms: 0 } };
     this.onBake = null;
     this.sceneUrl = './shaders/scene.wgsl';
+    this.wireUrl = './shaders/wire.wgsl';
+    this.wirePipe = null;        // проход линий (собирается по требованию, один раз)
+    this.wireFailed = false;
+    this.wireGroup = null;
+    this.wireBGL = null;
+    this.wireLayout = null;
 
     this.mergeParams = new Float32Array(4);   // шаг решётки и смещение (см. shaders/blit.wgsl)
 
@@ -224,6 +243,29 @@
     this.sceneLayout = device.createPipelineLayout({
       label: 'scene',
       bindGroupLayouts: [this.sceneBGL]
+    });
+
+    // Раскладка прохода ЛИНИЙ (shaders/wire.wgsl): те же буферы сцены, но вместо
+    // неба — буфер расстояний. Сама раскладка статична, поэтому линии — ОДИН пайплайн,
+    // без вариантов: какие рубильники включены, решается в шейдере на кадр.
+    this.wireBGL = device.createBindGroupLayout({
+      label: 'wire',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+        { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+        { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+        { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+        { binding: 5, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+        { binding: 6, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+        { binding: 7, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+        // расстояние до поверхности из прохода граней — фильтрация не нужна (textureLoad)
+        { binding: 8, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } }
+      ]
+    });
+    this.wireLayout = device.createPipelineLayout({
+      label: 'wire',
+      bindGroupLayouts: [this.wireBGL]
     });
 
     // ---- этап 1: два простых шейдера (миксирующий и небо) -------------------
@@ -524,16 +566,18 @@
 
   // ---- варианты прохода тел ---------------------------------------------
 
-  // Ключ варианта: w — каркасы тел, b — рёбра коробок дерева
-  function sceneKey(wires, boxes) {
-    return (wires ? 'w' : '-') + (boxes ? 'b' : '-');
+  // Ключ варианта прохода граней. Регулятор один — каркас СФЕР: в сфере луч уже
+  // побывал, и её кольца считаются там же почти бесплатно (shaders/wires.wgsl →
+  // sphereOutline). Всё остальное — в проходе линий, у которого вариантов нет.
+  function sceneKey(sphere) {
+    return sphere ? 'w' : '-';
   }
 
-  // Собрать вариант прохода тел. Возвращает promise, который кончается, когда
+  // Собрать вариант прохода граней. Возвращает promise, который кончается, когда
   // вариант готов (true) или не собрался (false). Ошибку не выпускаем наружу:
-  // этот promise никто не ждёт — иначе браузер ругался бы на необработанный отказ.
-  Renderer.prototype.addSceneVariant = function (wires, boxes) {
-    var key = sceneKey(wires, boxes);
+  // этот promise никто не ждёт — иначе браузер ругался бы на оставленный отказ.
+  Renderer.prototype.addSceneVariant = function (sphere) {
+    var key = sceneKey(sphere);
     var have = this.scenePipes[key];
     if (have) return have.ready;
 
@@ -549,16 +593,20 @@
       // переключение галочки на живой картинке не должно мигать значком
       if (!self.pipeline) self.setBake('scene', 'baking');
       try {
-        var code = await GE.loadShader(self.sceneUrl, { WIRES: wires, BOXES: boxes });
+        var code = await GE.loadShader(self.sceneUrl, { SPHERE: sphere });
         var module = await GE.shaderModule(device, code, name);
         await GE.assertCompiles(module, name, true);
 
-        // единственная цель: rgb — цвет поверхности, a — маска неба
+        // две цели: rgb — цвет поверхности (предумноженный на маску), a — маска неба,
+        // и r32float — расстояние до поверхности для прохода линий
         var pipe = await self.createPipeline({
           label: 'scene ' + key,
           layout: self.sceneLayout,
           vertex: { module: module, entryPoint: 'vs_main' },
-          fragment: { module: module, entryPoint: 'fs_main', targets: [{ format: self.format }] },
+          fragment: {
+            module: module, entryPoint: 'fs_main',
+            targets: [{ format: self.format }, { format: self.distFormat }]
+          },
           primitive: { topology: 'triangle-list' }
         });
         slot.pipeline = pipe;
@@ -596,6 +644,8 @@
     // остаётся «готово» с прежним временем. Собирать заново — только после отказа.
     if (this.pipeline) this.setBake('scene', 'ok', this.bake.scene.ms);
     else if (!compiling) this.setBake('scene', 'idle');
+    // линии собираются одним пайплайном: после отказа пробуем ещё раз
+    if (this.wireFailed) { this.wireFailed = false; this.setBake('wire', 'idle'); }
     this.forceDraw();
   };
 
@@ -608,35 +658,100 @@
     if (this.onBake) { try { this.onBake(which, state, b.ms); } catch (e) {} }
   };
 
-  // Какие рубильники просит кадр (их пишет js/scene/pack.js в counts.w):
-  // бит 1 — видны рёбра (каркас), бит 2 — рисуются рёбра коробок дерева.
+  // Готовый шейдер для текущих галочек. Порядок такой:
+  //   1) точный вариант есть — рисуем им;
+  //   2) точного нет — просим его СОБРАТЬ и пока рисуем подходящим (без каркаса
+  //      сфер): секунда-две без колец у сфер лучше, чем пустой кадр.
+  // Раньше второй шаг срабатывал только когда готовых вариантов не было ВООБЩЕ,
+  // поэтому точный вариант после первого же собранного больше не запрашивался,
+  // и галочки на живой картинке могли ничего не менять.
   Renderer.prototype.pipelineFor = function () {
     var flags = this.paramsU32[35] | 0;
-    var wires = (flags & 2) !== 0;
-    var boxes = (flags & 4) !== 0;
-    // Порядок предпочтений: точный вариант, затем без рёбер коробок, затем без каркасов.
-    var want = [
-      { key: sceneKey(wires, boxes), wires: wires, boxes: boxes },
-      { key: sceneKey(wires, false), wires: wires, boxes: false },
-      { key: sceneKey(false, false), wires: false, boxes: false }
-    ];
+    var sphere = (flags & 2) !== 0;   // каркас сфер считается в проходе граней
+    var want = this.scenePipes[sceneKey(sphere)];
+    if (want && want.pipeline) return want;
+    if (!want) this.addSceneVariant(sphere);
 
-    var slot = null;
-    for (var i = 0; i < want.length; i++) {
-      var s = this.scenePipes[want[i].key];
-      if (s && s.pipeline) { slot = s; break; }
-    }
-    if (slot) return slot;
-
-    // Ничего готового нет: начинаем первый вариант, которого ещё нет.
-    // Несобравшийся вариант сам не повторяем (это делает retryScene), но если
-    // отказал точный — следующий по списку всё равно даёт картинку без отладки.
-    for (var j = 0; j < want.length; j++) {
-      var w = this.scenePipes[want[j].key];
-      if (!w) { this.addSceneVariant(want[j].wires, want[j].boxes); break; }
-      if (!w.failed) break;          // уже печётся — ждём
-    }
+    var other = this.scenePipes[sceneKey(!sphere)];
+    if (other && other.pipeline) return other;
     return null;
+  };
+
+  // ---- проход линий (shaders/wire.wgsl) ----------------------------------
+
+  // Один пайплайн, без вариантов: какие группы линий включены, решается
+  // в шейдере на кадр (counts.w). Собирается по требованию — если все три
+  // галочки выключены, его никто не попросит.
+  Renderer.prototype.addWirePass = function () {
+    if (this.wirePipe || this.wireFailed || this.wireBaking) return;
+    var self = this;
+    var device = this.device;
+    this.wireBaking = true;
+    var t0 = nowMs();
+    self.setBake('wire', 'baking');
+    GE.loadShader(self.wireUrl, {}).then(function (code) {
+      return GE.shaderModule(device, code, 'wire.wgsl');
+    }).then(function (module) {
+      return GE.assertCompiles(module, 'wire.wgsl', true).then(function () { return module; });
+    }).then(function (module) {
+      return self.createPipeline({
+        label: 'wire',
+        layout: self.wireLayout,
+        vertex: { module: module, entryPoint: 'vs_main' },
+        fragment: {
+          module: module, entryPoint: 'fs_main',
+          targets: [{
+            format: self.format,
+            // линия ложится НА уже нарисованный кадр: обычное альфа-смешивание
+            // цвета и (1−покрытие) для маски неба — см. шапку shaders/wire.wgsl
+            blend: {
+              color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+              alpha: { srcFactor: 'zero', dstFactor: 'one-minus-src-alpha', operation: 'add' }
+            }
+          }]
+        },
+        primitive: { topology: 'triangle-list' }
+      });
+    }).then(function (pipe) {
+      self.wirePipe = pipe;
+      self.wireBaking = false;
+      self.setBake('wire', 'ok', nowMs() - t0);
+      self.forceDraw();            // пайплайн готов позже кадра — перерисовать
+    }).catch(function (err) {
+      self.wireBaking = false;
+      self.wireFailed = true;
+      self.setBake('wire', 'fail', nowMs() - t0);
+      console.error('[wire] шейдер не собрался', err);
+      GE.gpuFail('shader', err, { soft: true });
+    });
+  };
+
+  // Группа привязок прохода линий: буферы сцены + буфер расстояний нужного размера.
+  Renderer.prototype.createWireGroup = function (view) {
+    if (!this.wireBGL || !this.uniformBuffer || !view) return null;
+    return this.device.createBindGroup({
+      label: 'wire bindings',
+      layout: this.wireBGL,
+      entries: [
+        { binding: 0, resource: { buffer: this.uniformBuffer } },
+        { binding: 1, resource: { buffer: this.primBuffer } },
+        { binding: 2, resource: { buffer: this.csgBuffer } },
+        { binding: 3, resource: { buffer: this.meshBuffer } },
+        { binding: 4, resource: { buffer: this.wireBuffer } },
+        { binding: 5, resource: { buffer: this.nodeBuffer } },
+        { binding: 6, resource: { buffer: this.nodeAuxBuffer } },
+        { binding: 7, resource: { buffer: this.nodeObjBuffer } },
+        { binding: 8, resource: view }
+      ]
+    });
+  };
+
+  // Три группы — по одной на каждый размер кадра (движение, полный, наполнение):
+  // в наполнении проходы чередуют текстуры, и собирать группу каждый кадр незачем
+  Renderer.prototype.refreshWireGroups = function () {
+    this.wireGroupDyn = this.createWireGroup(this.viewTDyn);
+    this.wireGroupFull = this.createWireGroup(this.viewTFull);
+    this.wireGroupSmall = this.createWireGroup(this.viewTSmall);
   };
 
   Renderer.prototype.createSceneGroup = function () {
@@ -663,7 +778,8 @@
   // Перед перезапуском: отпустить текстуры и ссылки. Само устройство гасит app.js —
   // оно владеет всем, что здесь нарисовано.
   Renderer.prototype.dispose = function () {
-    var tex = [this.texDyn, this.texA, this.texB, this.texSmall];
+    var tex = [this.texDyn, this.texA, this.texB, this.texSmall,
+      this.texTDyn, this.texTFull, this.texTSmall];
     for (var i = 0; i < tex.length; i++) {
       try { if (tex[i]) tex[i].destroy(); } catch (e) {}
     }
@@ -671,6 +787,9 @@
     this.texA = null; this.viewA = null;
     this.texB = null; this.viewB = null;
     this.texSmall = null; this.viewSmall = null;
+    this.texTDyn = null; this.viewTDyn = null;
+    this.texTFull = null; this.viewTFull = null;
+    this.texTSmall = null; this.viewTSmall = null;
     if (this.skyTex) { try { this.skyTex.destroy(); } catch (e) {} }
     this.skyTex = null; this.skyView = null; this.bgSky = null;
     this.bgDyn = null; this.bgA = null; this.bgB = null;
@@ -681,7 +800,10 @@
     this.pipeline = null; this.blitPipeline = null; this.mergePipeline = null;
     this.presentPipeline = null; this.presentSkyPipeline = null;
     this.skyPipeline = null; this.timing = null;
-    this.bake = { sky: { state: 'idle', ms: 0 }, scene: { state: 'idle', ms: 0 } };
+    this.wirePipe = null; this.wireFailed = false; this.wireBaking = false;
+    this.wireGroupDyn = null; this.wireGroupFull = null; this.wireGroupSmall = null;
+    this.bake = { sky: { state: 'idle', ms: 0 }, scene: { state: 'idle', ms: 0 },
+                  wire: { state: 'idle', ms: 0 } };
   };
 
   // ---- нарочная поломка: проверка того, что сбой виден, а перезапуск работает ----
@@ -769,6 +891,11 @@
   Renderer.prototype.readTiming = function () {
     var t = this.timing;
     if (!t || t.busy) return;
+    // Метки читаются не каждый кадр: mapAsync — это запрос к драйверу (снимок
+    // буфера), и в кадре он может стоить заметного стопора. Каждого второго кадра
+    // хватает: число видно в панели, а рывки, если они есть, — по-другому
+    t.tick = ((t.tick | 0) + 1) % 2;
+    if (t.tick !== 0) return;
     t.busy = true;
 
     t.read.mapAsync(GPUMapMode.READ).then(function () {
@@ -912,6 +1039,25 @@
       this.smallH = smallH;
     }
 
+    // буферы расстояний — под те же три размера, что и кадры. Формат r32float:
+    // в него ложится расстояние в метрах (небо — −1), а не z-координата,
+    // поэтому сравнивать с тепом луча можно напрямую
+    if (dynNew || !this.texTDyn) {
+      if (this.texTDyn) this.texTDyn.destroy();
+      this.texTDyn = tex(d, 'dist (dynamic)', this.dynW, this.dynH, this.distFormat);
+      this.viewTDyn = this.texTDyn.createView();
+    }
+    if (fullNew || !this.texTFull) {
+      if (this.texTFull) this.texTFull.destroy();
+      this.texTFull = tex(d, 'dist (full)', this.fullW, this.fullH, this.distFormat);
+      this.viewTFull = this.texTFull.createView();
+    }
+    if (smallNew || !this.texTSmall) {
+      if (this.texTSmall) this.texTSmall.destroy();
+      this.texTSmall = tex(d, 'dist (fill step)', smallW, smallH, this.distFormat);
+      this.viewTSmall = this.texTSmall.createView();
+    }
+
     // небо живёт в своей текстуре (см. render / renderFill): его размер зависит
     // от того, что сейчас рисуется — кадр движения или полный кадр
     if (dynNew || fullNew || smallNew) this.rebuildGroups();
@@ -973,6 +1119,8 @@
     // привязки прохода тел: в них входит картинка неба (дымка)
     var sceneGroup = this.createSceneGroup();
     if (sceneGroup) this.bindGroup = sceneGroup;
+    // привязки прохода линий: буфер расстояний меняется вместе с размером кадра
+    this.refreshWireGroups();
     function mergeGroup(accView) {
       return d.createBindGroup({
         label: 'merge',
@@ -1004,6 +1152,8 @@
     if (!this.sceneBGL) return;
     var g = this.createSceneGroup();
     if (g) this.bindGroup = g;
+    // группа линий держит тот же буфер сеток — он мог вырасти
+    if (this.viewTDyn) this.refreshWireGroups();
   };
 
   // буфер под модели растёт по мере надобности: пустой он никому не нужен
@@ -1071,7 +1221,7 @@
   // переключатель «видимость граней» прячет поверхности, и тогда каркас нужен всем.
   // Попросило ли тело рёбра — в w0.w (шейдер по нему решает, рисовать ли линии).
   Renderer.prototype.addWire = function (obj, primIndex, ox, oy, oz) {
-    if (this.wireCount >= WIRE_MAX) return -1;
+    if (this.wireCount >= WIRE_MAX) { this.wireOverflow += 1; return -1; }
     // у плоскости каркаса нет: её граница — не ребра (см. README)
     if (obj.kind === 'plane') return -1;
     // пол-плита: его рёбра прошли бы по всему горизонту (рубильник «рёбра» — общий)
@@ -1234,7 +1384,7 @@
 
   // Проход сцены в заданную текстуру. resW/resH — размер кадра, по которому считаются
   // лучи: у прохода наполнения текстура меньше кадра, но точки ложатся в её сетку.
-  Renderer.prototype.drawScene = function (encoder, view, w, h, resW, resH, clear, step, ox, oy) {
+  Renderer.prototype.drawScene = function (encoder, view, tView, w, h, resW, resH, clear, step, ox, oy) {
     this.params[0] = resW;
     this.params[1] = resH;
     this.params[PARAMS_MASK] = step || 1;
@@ -1252,17 +1402,31 @@
     var encoderMarks = !!timing && timing.mode === 'encoder';
     if (encoderMarks) encoder.writeTimestamp(timing.set, 0);
 
+    // кадр и буфер расстояний чистятся вместе: −1 в расстоянии значит «здесь небо»
     var pass = encoder.beginRenderPass({
       label: clear ? 'scene' : 'scene (fill)',
-      colorAttachments: [{
-        view: view,
-        clearValue: CLEAR,
-        loadOp: clear ? 'clear' : 'load',
-        storeOp: 'store'
-      }]
+      colorAttachments: [
+        {
+          view: view,
+          clearValue: CLEAR,
+          loadOp: clear ? 'clear' : 'load',
+          storeOp: 'store'
+        },
+        {
+          view: tView,
+          clearValue: { r: -1, g: 0, b: 0, a: 0 },
+          loadOp: clear ? 'clear' : 'load',
+          storeOp: 'store'
+        }
+      ]
     });
 
-    var pipe = this.pipelineFor();
+    // Грани выключены — тела не рисуются вовсе, но проход всё равно нужен:
+    // он чистит обе цели. А если при этом включён каркас сфер, то рисуем:
+    // кольца и обводка сфер считаются там же, где сами сферы.
+    var flags = this.paramsU32[35] | 0;
+    var drew = ((flags & 1) !== 0) || ((flags & 2) !== 0);
+    var pipe = drew ? this.pipelineFor() : null;
 
     var passMarks = !!timing && timing.mode === 'pass';
     if (passMarks) pass.writeTimestamp(timing.set, 0);
@@ -1277,6 +1441,32 @@
     pass.end();
 
     if (encoderMarks) encoder.writeTimestamp(timing.set, 1);
+  };
+
+  // Проход линий: тот же кадр (loadOp: 'load') плюс буфер расстояний из прохода граней.
+  // Смешивание делает сам пайплайн (см. addWirePass), поэтому здесь ни цвета кадра,
+  // ни неба не нужно: где линия — она его подкрашивает, где нет — пиксель остаётся как был.
+  Renderer.prototype.drawWire = function (encoder, view, tView) {
+    if (!this.wantWires()) return;
+    if (!this.wirePipe) { this.addWirePass(); return; }   // собирается — этот кадр без линий
+    var group = (tView === this.viewTDyn) ? this.wireGroupDyn
+      : (tView === this.viewTFull) ? this.wireGroupFull : this.wireGroupSmall;
+    if (!group) { this.refreshWireGroups(); group = this.wireGroupDyn; }
+    if (!group) return;
+    var pass = encoder.beginRenderPass({
+      label: 'wire',
+      colorAttachments: [{ view: view, loadOp: 'load', storeOp: 'store' }]
+    });
+    pass.setPipeline(this.wirePipe);
+    pass.setBindGroup(0, group);
+    pass.draw(3);
+    pass.end();
+  };
+
+  // Есть ли что рисовать линиями (их пишет js/scene/pack.js в counts.w):
+  // бит 1 — каркас примитивов, бит 2 — коробки дерева, бит 3 — рёбра сетки.
+  Renderer.prototype.wantWires = function () {
+    return ((this.paramsU32[35] | 0) & (2 | 4 | 8)) !== 0;
   };
 
   // копирование текстуры в текстуру (растяжка кадра при наполнении — без неба:
@@ -1357,7 +1547,9 @@
     this.ensureSky(this.dynW, this.dynH);   // группа экрана пересоберётся сама, если размер сменился
     var encoder = this.device.createCommandEncoder({ label: 'frame' });
     if (this.skyKey !== this.skyKeyNow()) this.drawSky(encoder, this.dynW, this.dynH);
-    this.drawScene(encoder, this.viewDyn, this.dynW, this.dynH, this.dynW, this.dynH, true, 1, 0, 0);
+    this.drawScene(encoder, this.viewDyn, this.viewTDyn, this.dynW, this.dynH,
+      this.dynW, this.dynH, true, 1, 0, 0);
+    this.drawWire(encoder, this.viewDyn, this.viewTDyn);
     this.present(encoder, this.bgPresentDyn);
     this.submit(encoder);
   };
@@ -1386,7 +1578,9 @@
 
     if (s === 1) {
       // весь кадр за один проход — решётка не нужна
-      this.drawScene(encoder, this.viewA, this.fullW, this.fullH, this.fullW, this.fullH, true, 1, 0, 0);
+      this.drawScene(encoder, this.viewA, this.viewTFull, this.fullW, this.fullH,
+        this.fullW, this.fullH, true, 1, 0, 0);
+      this.drawWire(encoder, this.viewA, this.viewTFull);
       this.present(encoder, this.bgPresentA);
       this.submit(encoder);
       return;
@@ -1394,8 +1588,9 @@
 
     if (k === 0) {
       // первый проход: весь кадр пикселем размером в шаг, затем растяжка на полный
-      this.drawScene(encoder, this.viewSmall, this.smallW, this.smallH,
+      this.drawScene(encoder, this.viewSmall, this.viewTSmall, this.smallW, this.smallH,
         this.fullW, this.fullH, true, 1, 0, 0);
+      this.drawWire(encoder, this.viewSmall, this.viewTSmall);
       this.blit(encoder, this.bgSmall, this.viewA);
       this.present(encoder, this.bgPresentA);
       this.submit(encoder);
@@ -1408,8 +1603,10 @@
     var toA = (k % 2) === 0;
 
     // проход сцены: только своя доля точек, в уменьшенную текстуру
-    this.drawScene(encoder, this.viewSmall, this.smallW, this.smallH,
+    this.drawScene(encoder, this.viewSmall, this.viewTSmall, this.smallW, this.smallH,
       this.fullW, this.fullH, true, s, ox, oy);
+    // линии — в ту же долю точек, по расстояниям того же прохода
+    this.drawWire(encoder, this.viewSmall, this.viewTSmall);
 
     // слияние: точки ложатся на предыдущий собранный кадр (две текстуры по очереди)
     var acc = (k % 2) === 1 ? this.bgFromA : this.bgFromB;

@@ -261,6 +261,59 @@
         jobs.push(loadOne(list[i], o));
       }
       return Promise.all(jobs);
+    },
+
+    // ---- рёбра ПО ВЕРШИНАМ (задел под новый каркас сетки) ------------------
+    // Сейчас буфер сеток хранит треугольники плоско (v0, e1, e2), и каркас идёт
+    // по ним: каждая внутренняя кромка попадает в два треугольника и считается
+    // дважды. Этот метод готовит то, что нужно для каркаса по рёбрам:
+    //   verts — плоский [x,y,z, x,y,z, …]; tris — индексы вершин по три на грань.
+    // Возвращает { welds, edges }: welds[i] — номер склеенной вершины, edges —
+    // пары склеенных вершин без повторов (a < b), то есть каждая кромка ОДИН раз.
+    // Склейка — по совпадению координат с точностью eps: в OBJ соседние грани
+    // часто ссылаются на разные записи одних и тех же точек.
+    uniqueEdges: function (verts, tris, eps) {
+      var n = (verts.length / 3) | 0;
+      var tol = eps > 0 ? eps : 1e-5;
+      var inv = 1 / tol;
+      var seen = {};
+      var welds = new Int32Array(n);
+      var reps = [];                 // склеенная вершина -> её первая позиция
+      for (var i = 0; i < n; i++) {
+        var qx = Math.round(verts[i * 3] * inv);
+        var qy = Math.round(verts[i * 3 + 1] * inv);
+        var qz = Math.round(verts[i * 3 + 2] * inv);
+        var key = qx + '|' + qy + '|' + qz;
+        var w = seen[key];
+        if (w === undefined) {
+          w = reps.length;
+          seen[key] = w;
+          reps.push(i);
+        }
+        welds[i] = w;
+      }
+      var edges = [];
+      var got = {};
+      var nt = (tris.length / 3) | 0;
+      for (var t = 0; t < nt; t++) {
+        var a = welds[tris[t * 3]], b = welds[tris[t * 3 + 1]], c = welds[tris[t * 3 + 2]];
+        addEdge(a, b); addEdge(b, c); addEdge(c, a);
+      }
+      function addEdge(a, b) {
+        if (a === b) return;           // вырожденное ребро
+        var lo = a < b ? a : b, hi = a < b ? b : a;
+        var k2 = lo * 16777216 + hi;
+        if (got[k2]) return;
+        got[k2] = 1;
+        edges.push([lo, hi]);
+      }
+      // позиции склеенных вершин: то, из чего строится буфер рёбер
+      var pos = new Float32Array(reps.length * 3);
+      for (var r = 0; r < reps.length; r++) {
+        var s = reps[r] * 3;
+        pos[r * 3] = verts[s]; pos[r * 3 + 1] = verts[s + 1]; pos[r * 3 + 2] = verts[s + 2];
+      }
+      return { welds: welds, points: pos, edges: edges };
     }
   };
 

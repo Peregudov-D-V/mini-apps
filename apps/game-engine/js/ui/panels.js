@@ -9,12 +9,19 @@
   // чтобы композитор браузера, системные окна и меню успевали рисовать
   // auto — включён по умолчанию: без него слабое устройство сразу встаёт
   // v — версия набора настроек: по ней разовая миграция старых значений (см. app.js)
-  // faces и edges — видимость поверхностей и каркаса (переключатели в панели сцены)
-  // sky и objects — рубильники проходов: небо и тела. Выключенный проход не работает
-  // вовсе (небо — серый фон, тела — ни кадра тел, ни маски). Значок рядом с галочкой —
-  // состояние запекания шейдера (см. renderer.js → setBake).
-  var GFX_DEFAULTS = { scale: 1, auto: 1, shadows: 1, debug: 1, duty: 1, faces: 1, edges: 1, boxes: 0,
-    sky: 1, objects: 1, lodCam: 1, lodShadow: 1, v: 2 };
+  // faces — поверхности, edges — общий рубильник линий, под ним три группы:
+  //   wirePrims (кубы, конусы, цилиндры, прямоугольники и сферы),
+  //   wireMesh  (рёбра полигональной модели), wireBoxes (коробки дерева).
+  // sky и objects — рубильники проходов. Значок рядом с галочкой — состояние
+  // запекания шейдера (см. renderer.js → setBake).
+  // Раздел «отладка производительности»: vsync (ждать ли экран), edgePx (отсев
+  // линий по экранному размеру), boxMax и wireMax (пределы), wireCull и
+  // wireNoDepth — отладочные выключатели отсева и теста глубины.
+  var GFX_DEFAULTS = { scale: 1, auto: 1, shadows: 1, debug: 1, duty: 1,
+    faces: 1, edges: 1, wirePrims: 1, wireMesh: 1, wireBoxes: 0,
+    sky: 1, objects: 1, lodCam: 1, lodShadow: 1,
+    vsync: 1, edgePx: 2, boxMax: 128, wireMax: 512, wireCull: 1, wireNoDepth: 0,
+    v: 3 };
 
   // масштаб кадра: 0.01 — предел, на котором видно только счётчик работы;
   // 3× и 4× — не для красоты: так проверяют движок за старое слабое устройство
@@ -47,18 +54,18 @@
     { key: 'debug', label: 'game-engine.debug', fb: 'debug overlay' }
   ];
 
-  // отладочные переключатели видимости: что вообще рисовать — поверхности тел
-  // и/или их каркас. Стоят в панели сцены (видно их влияние на сцену), а живут
-  // в настройках рендера — одни на все сцены. edges: 1 — каркас у ВСЕХ тел сразу
-  // (общий рубильник, а не только для тел, заказавших рёбра в сцене); faces: 0 —
-  // режим «только линии»: тела не трассируются, остаётся каркас
-  // (см. shaders/scene.wgsl и js/scene/pack.js → GE.writeFrame).
+  // Отладочные переключатели видимости: что вообще рисовать — поверхности тел
+  // и/или каркас. Стоят в панели сцены (видно их влияние на сцену), а живут
+  // в настройках рендера — одни на все сцены. faces: 0 — режим «только линии».
+  // edges — общий рубильник линий: пока он включён, под ним видно три группы,
+  // у каждой своя галочка (они и решают, какой код линий нужен шейдеру).
   var SCENE_GFX_TOGGLES = [
     { key: 'faces', label: 'game-engine.facesOn', fb: 'faces' },
-    { key: 'edges', label: 'game-engine.edgesOn', fb: 'edges' },
-    // коробки отсева: отладочная рамка вокруг каждого тела и вокруг всей сцены.
-    // По умолчанию выключены: без них луч проверяет коробки молча.
-    { key: 'boxes', label: 'game-engine.boxesOn', fb: 'AABB boxes' }
+    { key: 'edges', label: 'game-engine.edgesOn', fb: 'edges', children: [
+      { key: 'wirePrims', label: 'game-engine.wirePrims', fb: 'primitive wireframe' },
+      { key: 'wireMesh', label: 'game-engine.wireMesh', fb: 'mesh wireframe' },
+      { key: 'wireBoxes', label: 'game-engine.wireBoxes', fb: 'tree boxes' }
+    ] }
   ];
 
   // нагрузка на ядро: внутри кадра шейдер всё равно занимает ядро целиком
@@ -282,6 +289,138 @@
       s.input.value = String(v);
       s.val.textContent = v + ' px';
     });
+    // галочки в панели сцены (грани, рёбра и их подпункты) — тоже из настроек:
+    // сюда приходит и «Сброс», и пресет «только каркас»
+    this.gfxToggles.forEach(function (t) { t.box.checked = gfx[t.key] > 0.5; });
+    if (this.refreshSubs) this.refreshSubs();
+    this.syncPerf(gfx);
+  };
+
+  // ---- отладка производительности ------------------------------------------
+  // Раздел для замеров: рубильники и регуляторы, которые нужны тестам, но
+  // в обычной жизни только мешают. Всё это — те же настройки рендера (ключ gfx).
+  //
+  //   ждать экран (vsync) — движок ждёт обновления экрана между кадрами (как
+  //     rAF). Снято — кадры идут подряд, и fps показывает цену кадра, а не 60 Гц.
+  //     Ядро при этом занято полностью — это режим замера, а не игры.
+  //   отсев коротких рёбер — линия короче edgePx пикселей не считается вовсе.
+  //   линии сквозь тела — снять тест глубины по буферу расстояний.
+  //   edgePx / boxMax / wireMax — регуляторы пределов для замеров.
+  Panels.prototype.buildPerf = function (gfx, onChange) {
+    var self = this;
+    var host = document.getElementById('perf-opts');
+    if (!host) return;
+    host.textContent = '';
+    this.perfBoxes = [];
+    this.perfSliders = [];
+
+    var toggles = [
+      { key: 'vsync', label: 'game-engine.vsync', fb: 'wait for the screen',
+        hint: 'frames wait for the display: fps cannot go above its refresh rate. Off — frames run back to back and show the real frame cost (the GPU core stays busy)' },
+      { key: 'wireCull', label: 'game-engine.wireCull', fb: 'cull short edges',
+        hint: 'a body or box smaller than the threshold on screen draws no edges at all' },
+      { key: 'wireNoDepth', label: 'game-engine.wireNoDepth', fb: 'edges through bodies',
+        hint: 'stop testing edges against the distance buffer: hidden edges come back into view (debug)' }
+    ];
+    var tools = document.createElement('div');
+    tools.className = 'toggles';
+    toggles.forEach(function (d) {
+      var lab = document.createElement('label');
+      lab.className = 'toggle';
+      lab.title = GE.t(d.label + 'Hint', d.hint);
+
+      var box = document.createElement('input');
+      box.type = 'checkbox';
+      box.checked = gfx[d.key] > 0.5;
+      box.addEventListener('change', function () {
+        gfx[d.key] = box.checked ? 1 : 0;
+        self.saveGfx(gfx);
+        if (onChange) onChange(gfx);
+      });
+
+      var text = document.createElement('span');
+      text.setAttribute('data-i18n', d.label);
+      text.textContent = GE.t(d.label, d.fb);
+
+      lab.appendChild(box);
+      lab.appendChild(text);
+      tools.appendChild(lab);
+      self.perfBoxes.push({ key: d.key, box: box });
+    });
+    host.appendChild(tools);
+
+    var rows = [
+      { key: 'edgePx', label: 'game-engine.edgePx', fb: 'shortest edge, px', min: 1, max: 8, step: 1 },
+      { key: 'boxMax', label: 'game-engine.boxMax', fb: 'tree boxes drawn', min: 0, max: 512, step: 16 },
+      { key: 'wireMax', label: 'game-engine.wireMax', fb: 'body cages drawn', min: 0, max: 1024, step: 64 }
+    ];
+    rows.forEach(function (d) {
+      var row = document.createElement('label');
+      row.className = 'ctrl';
+
+      var top = document.createElement('div');
+      top.className = 'ctrl-top';
+
+      var name = document.createElement('span');
+      name.setAttribute('data-i18n', d.label);
+      name.textContent = GE.t(d.label, d.fb);
+
+      var val = document.createElement('span');
+      val.className = 'ctrl-val';
+      val.textContent = String(Math.round(gfx[d.key]));
+
+      top.appendChild(name);
+      top.appendChild(val);
+
+      var input = document.createElement('input');
+      input.type = 'range';
+      input.min = String(d.min);
+      input.max = String(d.max);
+      input.step = String(d.step);
+      input.value = String(Math.round(gfx[d.key]));
+      input.addEventListener('input', function () {
+        gfx[d.key] = parseFloat(input.value);
+        val.textContent = String(Math.round(gfx[d.key]));
+        self.saveGfx(gfx);
+        if (onChange) onChange(gfx);
+      });
+
+      row.appendChild(top);
+      row.appendChild(input);
+      host.appendChild(row);
+      self.perfSliders.push({ key: d.key, input: input, val: val });
+    });
+
+    // пресет «чисто каркас на сером фоне»: одно нажатие — и видно только линии
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'ghost';
+    btn.setAttribute('data-i18n', 'game-engine.wireOnly');
+    btn.textContent = GE.t('game-engine.wireOnly', 'only wireframe');
+    btn.title = GE.t('game-engine.wireOnlyHint',
+      'faces off, sky off (grey background), all three kinds of edges on');
+    btn.addEventListener('click', function () {
+      gfx.faces = 0;
+      gfx.sky = 0;
+      gfx.objects = 1;
+      gfx.edges = 1;
+      gfx.wirePrims = 1;
+      gfx.wireMesh = 1;
+      gfx.wireBoxes = 1;
+      self.saveGfx(gfx);
+      self.syncGfx(gfx);
+      if (onChange) onChange(gfx);
+    });
+    host.appendChild(btn);
+  };
+
+  Panels.prototype.syncPerf = function (gfx) {
+    (this.perfBoxes || []).forEach(function (t) { t.box.checked = gfx[t.key] > 0.5; });
+    (this.perfSliders || []).forEach(function (s) {
+      var v = Math.round(gfx[s.key]);
+      s.input.value = String(v);
+      s.val.textContent = String(v);
+    });
   };
 
   // ---- сцены --------------------------------------------------------------
@@ -418,9 +557,16 @@
       var toolsG = document.createElement('div');
       toolsG.className = 'toggles';
 
-      SCENE_GFX_TOGGLES.forEach(function (t) {
+      // подпункты «рёбер»: видны, только пока общий рубильник включён
+      var subs = [];
+      function refreshSubs() {
+        var on = gfx.edges > 0.5;
+        for (var si = 0; si < subs.length; si++) subs[si].el.hidden = !on;
+      }
+
+      function makeToggle(t, cls) {
         var lab = document.createElement('label');
-        lab.className = 'toggle';
+        lab.className = 'toggle' + (cls ? ' ' + cls : '');
 
         var box = document.createElement('input');
         box.type = 'checkbox';
@@ -428,6 +574,7 @@
         box.addEventListener('change', function () {
           gfx[t.key] = box.checked ? 1 : 0;
           self.saveGfx(gfx);
+          refreshSubs();
           if (onGfx) onGfx(gfx);
         });
 
@@ -437,10 +584,20 @@
 
         lab.appendChild(box);
         lab.appendChild(text);
-        toolsG.appendChild(lab);
+        self.gfxToggles.push({ key: t.key, box: box, el: lab });
+        return lab;
+      }
 
-        self.gfxToggles.push({ key: t.key, box: box });
+      SCENE_GFX_TOGGLES.forEach(function (t) {
+        toolsG.appendChild(makeToggle(t, ''));
+        (t.children || []).forEach(function (c) {
+          var lab = makeToggle(c, 'sub');
+          toolsG.appendChild(lab);
+          subs.push({ el: lab, key: c.key });
+        });
       });
+      refreshSubs();
+      this.refreshSubs = refreshSubs;
 
       host.appendChild(toolsG);
     }

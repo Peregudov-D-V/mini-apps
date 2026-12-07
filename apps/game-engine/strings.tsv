@@ -124,3 +124,19 @@ game-engine.framesSave	Save references	Записать эталоны
 game-engine.framesRunning	checking frames…	проверяю кадры…
 game-engine.framesSaving	saving references…	записываю эталоны…
 game-engine.framesSaved	saved {0} PNG → tests/ref/	сохранено {0} PNG → tests/ref/
+game-engine.wirePrims	primitive wireframe	каркас примитивов
+game-engine.wireMesh	mesh wireframe	рёбра полигональной модели
+game-engine.wireBoxes	tree boxes	коробки дерева
+game-engine.perfDebug	Performance debug	Отладка производительности
+game-engine.perfDebugNote	for measurements, not for play: the screen-wait switch, edge limits and the depth test	для замеров, а не для игры: ожидание экрана, пределы линий и тест глубины
+game-engine.vsync	wait for the screen	ждать экран (vsync)
+game-engine.vsyncHint	frames wait for the display: fps cannot go above its refresh rate. Off — frames run back to back and show the real frame cost	кадры ждут обновления экрана: выше частоты экрана fps не поднимется. Снято — кадры идут подряд, и fps показывает цену кадра
+game-engine.wireCull	cull short edges	отсев коротких рёбер
+game-engine.wireCullHint	a body or box smaller than the threshold on screen draws no edges at all	тело или коробка мельче порога на экране не рисует рёбер вовсе
+game-engine.wireNoDepth	edges through bodies	линии сквозь тела
+game-engine.wireNoDepthHint	stop testing edges against the distance buffer: hidden edges come back into view (debug)	снять тест глубины по буферу расстояний: спрятанные рёбра вернутся (отладка)
+game-engine.edgePx	shortest edge, px	короткое ребро, px
+game-engine.boxMax	tree boxes drawn	коробок дерева
+game-engine.wireMax	body cages drawn	каркасов тел
+game-engine.wireOnly	only wireframe	только каркас
+game-engine.wireOnlyHint	faces off, sky off (grey background), all three kinds of edges on	грани сняты, небо снято (серый фон), все три вида рёбер включены

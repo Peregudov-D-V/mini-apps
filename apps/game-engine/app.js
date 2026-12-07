@@ -25,6 +25,9 @@
   var mode = 'dynamic';
   var dynScale = 1;          // рабочий масштаб движения: к нему возвращаемся из статики
   var lastWork = 0;          // цена последнего кадра, мс: что дороже — процессор или видеоядро
+  // сколько последний кадр занимал видеоядро, мс. Живёт здесь, а не в startEngine:
+  // отладочной строке нужно это число, а она объявлена на уровне файла (перед движком)
+  var lastWait = 0;
   var auto = null;           // авто-масштаб (js/perf/autoscale.js): ПИД по частоте кадров
   var fillSteps = 1;         // шаг решётки наполнения
   var fillPasses = 1;        // сколько всего проходов: крупный кадр + уточнения
@@ -49,7 +52,7 @@
   // Версия ЭТОГО файла. Поднимается вместе с app.json: страница сравнивает её
   // с версией на сервере и, если они разные, значит в браузере остался старый
   // код из кеша — тогда кеш чистится и страница перезагружается сама (syncBuild).
-  var BUILD = '1.33.0';
+  var BUILD = '1.34.0';
 
   // какие старые ползунки переехали в сцену-стенд при миграции
   var LEGACY_SCENE_KEYS = ['sunHeight', 'speed', 'exposure'];
@@ -148,7 +151,10 @@
         renderer.pixelScale.toFixed(2) + '× / ' + clampScale(gfx.scale).toFixed(2) + '×'
       : 'off · ' + clampScale(gfx.scale).toFixed(2) + '×';
     return 'fps ' + s.fps.toFixed(0) + ' · ' + s.avg.toFixed(1) + ' ms\n' +
-      'p95 ' + s.p95.toFixed(1) + ' · max ' + s.worst.toFixed(1) + '\n' +
+      'p95 ' + s.p95.toFixed(1) + ' · max ' + s.worst.toFixed(1) +
+      // разбивка кадра: cpu — работа страницы, wait — сколько шейдер держал ядро.
+      // Рывок видно по тому, что выросло: cpu (страница) или wait (геймкарта)
+      ' · cpu ' + s.cpu.toFixed(1) + ' · wait ' + lastWait.toFixed(1) + '\n' +
       // угол обзора ведёт dolly zoom: по нему видно, где сейчас камера между телевиком и широким углом
       'fov ' + Math.round(camera.fov * 180 / Math.PI) + '° · ' +
       renderer.renderW + '×' + renderer.renderH + ' · ' +
@@ -158,6 +164,10 @@
       ' · ' + counts.total + ' prim · ' + counts.nodes + ' node\n' +
       'tree ' + fillText + ' of ' + (renderer.treeStats ? renderer.treeStats.leaves : 16777216) +
       ' · builds ' + renderer.treeBuilds +
+      // каркасы: сколько записей линий читает шейдер и сколько не влезло в буфер
+      // (второе число — цена за размер буфера, а не за сцену)
+      ' · wire ' + renderer.wireCount +
+      (renderer.wireOverflow ? '+' + renderer.wireOverflow : '') +
       (renderer.treeStats && renderer.treeStats.ms ? ' · ' + renderer.treeStats.ms.toFixed(1) + ' ms' : '') +
       // сколько тел в сцене динамичные: остальные лежат в буфере с первого кадра
       // (js/scene/pack.js → dynamic: 0)
@@ -488,7 +498,8 @@
 
     // тексты шейдеров — сразу и параллельно, пока страница ещё собирается
     GE.preloadShaders(['./shaders/blit.wgsl', './shaders/sky.wgsl',
-      './shaders/scene.wgsl', './shaders/primitives.wgsl',
+      './shaders/scene.wgsl', './shaders/wire.wgsl', './shaders/primitives.wgsl',
+      './shaders/data.wgsl', './shaders/wires.wgsl',
       './shaders/common.wgsl', './shaders/params.wgsl']);
 
     var defs = GE.Scenes.all();
@@ -510,6 +521,8 @@
     });
 
     panels.buildGfx(gfx, applyGfx);
+    // раздел для замеров: ожидание экрана, пределы линий, пресет «только каркас»
+    panels.buildPerf(gfx, applyGfx);
     panels.buildSceneList(defs, startSceneId, switchScene);
 
     hud.onPause(function (value) {
@@ -559,7 +572,11 @@
     }
     return GE.t('game-engine.bake', 'shader bake') + ': ' +
       one(GE.t('game-engine.skyBox', 'skybox'), b && b.sky, gfx.sky > 0.5) + ' · ' +
-      one(GE.t('game-engine.objectsOn', 'objects'), b && b.scene, gfx.objects > 0.5);
+      one(GE.t('game-engine.objectsOn', 'objects'), b && b.scene, gfx.objects > 0.5) + ' · ' +
+      // линии — свой шейдер и своё запекание: пока ни одна из трёх групп не включена,
+      // прохода линий нет вовсе, и значок честно показывает «off»
+      one(GE.t('game-engine.edgesOn', 'edges'), b && b.wire,
+        gfx.edges > 0.5 && (gfx.wirePrims > 0.5 || gfx.wireMesh > 0.5 || gfx.wireBoxes > 0.5));
   }
 
 
@@ -843,6 +860,7 @@
       // Не рисовали — пишем нулевую занятость ядра, чтобы это было видно в панели.
       var cpuMs = performance.now() - t0;
       lastWork = Math.max(cpuMs, lastBusy);
+      lastWait = lastBusy;
       if (draw) { lastInt = rawMs; intScale = renderer.pixelScale; }
       if (document.visibilityState !== 'hidden') {
         perf.push(rawMs, cpuMs, draw ? renderer.gpuMs() : null,
@@ -915,8 +933,27 @@
       return busyMs * (1 / d - 1);
     }
 
+    // Планировщик кадра. По умолчанию — requestAnimationFrame: кадр подаётся
+    // в такт экрану, и на быстрой машине fps упирается в его частоту (60 Гц).
+    // Галочка «ждать экран» в отладочном разделе снимает это ожидание:
+    // очередь MessageChannel не знает про частоту экрана, кадры идут подряд,
+    // и fps показывает настоящую цену кадра. Плата — ядро занято полностью
+    // и меню/система могут подтормаживать: это режим замера.
+    var vsyncPump = null;
     function nextFrame() {
-      if (myRun === engineRun) requestAnimationFrame(frame);
+      if (myRun !== engineRun) return;
+      if (gfx && gfx.vsync === 0) {
+        if (!vsyncPump) {
+          var ch = new MessageChannel();
+          ch.port1.onmessage = function () {
+            if (myRun === engineRun) frame(performance.now());
+          };
+          vsyncPump = ch;
+        }
+        vsyncPump.port2.postMessage(0);
+      } else {
+        requestAnimationFrame(frame);
+      }
     }
 
     // ошибка в кадре не должна молча убивать цикл: показываем её и останавливаемся.
