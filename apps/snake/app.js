@@ -119,7 +119,7 @@
     }).catch(function () { tm.done(); return { status: 0, ok: false, json: {} }; });
   }
 
-  var REPO = 'DmitryPeregudovsProjects/dmitryperegudovsprojects.github.io';
+  var REPO = 'Peregudov-D-V/peregudov-d-v.github.io';
   var STATUS_API = 'https://api.github.com/repos/' + REPO + '/contents/status.json';
   var STATUS_RAW = 'https://raw.githubusercontent.com/' + REPO + '/main/status.json';
   var STATUS_LOCAL = (location.protocol === 'http:' || location.protocol === 'https:')
