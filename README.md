@@ -5,9 +5,9 @@
 Каждое приложение — отдельная папка, открывается одним `index.html`, работает без сборки,
 без сервера и без внешних библиотек. Хостинг — GitHub Pages этого же репозитория.
 
-* Список приложений: <https://dperegudov61.github.io/mini-apps/apps.json>
-* Приложение: `https://dperegudov61.github.io/mini-apps/apps/<id>/`
-* Витрина — блок «Мини-приложения» на главной странице проектов: <https://dperegudov61.github.io/>
+* Список приложений: <https://dmitryperegudovsprojects.github.io/mini-apps/apps.json>
+* Приложение: `https://dmitryperegudovsprojects.github.io/mini-apps/apps/<id>/`
+* Витрина — блок «Мини-приложения» на главной странице проектов: <https://dmitryperegudovsprojects.github.io/>
   (отдельной страницы-каталога нет — блок на главной и есть каталог)
 
 ---
@@ -139,7 +139,7 @@ UTF-8 без BOM, даты — ISO 8601.
 ### 9. Список `apps.json`
 
 Список приложений. Его читает блок «Мини-приложения» на главной странице проектов
-(`dperegudov61.github.io`) и рисует плитки с иконками — своего каталога у репозитория нет.
+(`dmitryperegudovsprojects.github.io`) и рисует плитки с иконками — своего каталога у репозитория нет.
 После добавления приложения в него нужно **вручную** дописать строку:
 
 ```json
@@ -262,7 +262,7 @@ UTF-8 без BOM, даты — ISO 8601.
 ## Тема, язык и страница ошибки
 
 * Шапка и настройки вида (тема, язык, кнопка аккаунта, знак сайта-ссылка на главную) —
-  **общий шаблон** `https://dperegudov61.github.io/ui/ui.js` (папка `dperegudov61.github.io\ui\` в основном
+  **общий шаблон** `https://dmitryperegudovsprojects.github.io/ui/ui.js` (папка `dmitryperegudovsprojects.github.io\ui\` в основном
   проекте). Подключается в `<head>`: `<script src="/ui/ui.js" data-i18n="strings.tsv">`,
   а в разметке стоит `<div class="uibar" data-ui="bar"></div>`. Свой экземпляр не делать:
   копий нет, правка шаблона меняет все страницы сразу. `theme.js` в корне — пустая обёртка
