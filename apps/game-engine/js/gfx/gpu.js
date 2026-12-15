@@ -10,11 +10,36 @@
         'This browser has no navigator.gpu — WebGPU is unavailable.'));
     }
 
-    var adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+    // Запасные варианты запроса адаптера. На ноутбуке только со встроенной графикой
+    // (и в части сборок Chromium) запрос с powerPreference: 'high-performance' может
+    // вернуть null, хотя адаптер в системе есть: «высокопроизводительного» дискретного
+    // ядра нет, а подсказка важнее доступности. Поэтому перебираем по очереди:
+    // high-performance → без предпочтения → low-power → ещё раз без предпочтения
+    // (процесс GPU иногда ещё не готов) → программный fallback (SwiftShader/WARP).
+    // Программный медленный, но даёт движку подняться и показать сцену.
+    var tries = [
+      { powerPreference: 'high-performance' },
+      {},
+      { powerPreference: 'low-power' },
+      {},
+      { forceFallbackAdapter: true }
+    ];
+    var adapter = null;
+    var software = false;
+    for (var ti = 0; ti < tries.length && !adapter; ti++) {
+      try { adapter = await navigator.gpu.requestAdapter(tries[ti]); } catch (e) { adapter = null; }
+      if (adapter) {
+        software = ti === tries.length - 1;   // fallback-адаптер — программный
+        break;
+      }
+      // между серединными попытками даём службе GPU договориться
+      if (ti === 2) await new Promise(function (r) { setTimeout(r, 250); });
+    }
     if (!adapter) {
       throw new Error(GE.t('game-engine.errNoAdapter',
         'No GPU adapter: WebGPU may be disabled or there is no suitable driver.'));
     }
+    if (adapter.info && adapter.info.isFallbackAdapter) software = true;
 
     // timestamp-query нужна инструментам производительности: без неё время GPU не измерить
     var features = [];
@@ -52,7 +77,7 @@
     });
 
     return { adapter: adapter, device: device, context: context, format: format, info: adapter.info || {},
-      hasTiming: features.length > 0 };
+      hasTiming: features.length > 0, software: software };
   };
 
   // ---- сколько влезает -----------------------------------------------------

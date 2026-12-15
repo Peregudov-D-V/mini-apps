@@ -52,7 +52,7 @@
   // Версия ЭТОГО файла. Поднимается вместе с app.json: страница сравнивает её
   // с версией на сервере и, если они разные, значит в браузере остался старый
   // код из кеша — тогда кеш чистится и страница перезагружается сама (syncBuild).
-  var BUILD = '1.34.0';
+  var BUILD = '1.34.1';
 
   // какие старые ползунки переехали в сцену-стенд при миграции
   var LEGACY_SCENE_KEYS = ['sunHeight', 'speed', 'exposure'];
@@ -175,7 +175,7 @@
         ' · dyn ' + renderer.treeStats.dynamic : '') +
       // сторож систем координат (js/scene/pack.js): тело вне своей коробки —
       // ошибка, из-за которой отсев режет геометрию; в норме этой части строки нет
-      (renderer.packOutside ? ' · ВНЕ КОРОБОК ' + renderer.packOutside +
+      (renderer.packOutside ? GE.t('game-engine.outOfBox', ' · OUT OF BOXES ') + renderer.packOutside +
         ' (' + renderer.packGap.toFixed(2) + ')' : '') + '\n' +
       'cpu ' + s.cpu.toFixed(2) + ' · gpu ' + gpuMs + ' · core ' + occ + state +
       '\nwork ' + lastWork.toFixed(1) + ' ms · auto ' + autoInfo +
@@ -623,7 +623,10 @@
     if (myRun !== engineRun) { stopDevice(g); return; }   // пока ждали, попросили перезапуск
 
     gpu = g;
-    var adapterName = GE.describeAdapter(gpu.info);
+    // Программный адаптер (браузер отдал fallback): кадр считает процессор, поэтому
+    // сразу мелкий кадр и без авто-масштаба — иначе первый же кадр упрётся в сторож.
+    if (g.software) safeGfx();
+    var adapterName = GE.describeAdapter(gpu.info) + (g.software ? ' · software' : '');
     hud.setGpuStatus(adapterName + ' · ' + gpu.format);
     GE.failCtx.adapter = adapterName;
 
