@@ -127,6 +127,30 @@
 
   GE.onGpuFail = function (cb) { failHandlers.push(cb); };
 
+  // ---- разбор устройства при сбое: отдельный скрипт, только по факту беды ----
+  // diagnose.js не подключён в index.html намеренно: на исправной машине он не нужен,
+  // а на слабой — лишний файл и лишняя работа. При первом сбое GPU (любого вида,
+  // включая «тихий» отказ фонового шейдера) этот файл подгружается, собирает окружение,
+  // WebGPU/WebGL и сам сбой и отправляет отчёт кусками через UI.track('gpu-diag').
+  var diagLoading = false;
+  var diagPending = null;
+  GE.loadDiagnose = function (rep) {
+    diagPending = rep;
+    if (GE.diagnose && typeof GE.diagnose.report === 'function') { GE.diagnose.report(rep); return; }
+    if (diagLoading || typeof document === 'undefined') return;
+    diagLoading = true;
+    var base = document.baseURI || location.href;
+    var s = document.createElement('script');
+    try { s.src = new URL('js/gfx/diagnose.js?v=2', base).href; } catch (e) { s.src = 'js/gfx/diagnose.js?v=2'; }
+    s.async = true;
+    s.onload = function () {
+      diagLoading = false;
+      if (GE.diagnose && typeof GE.diagnose.report === 'function' && diagPending) GE.diagnose.report(diagPending);
+    };
+    s.onerror = function () { diagLoading = false; };
+    (document.head || document.documentElement).appendChild(s);
+  };
+
   GE.gpuFail = function (kind, err, extra) {
     if (err && err.__quiet) return;      // ожидаемый отказ (например, наш же перезапуск)
 
@@ -154,6 +178,10 @@
       repeat: seen.sentAt > 0
     };
     if (err) err.__reported = true;
+
+    // отчёт об устройстве и браузере (diagnose.js грузится лениво, сама отправка
+    // throttled внутри — одинаковый сбой не чаще раза в 30 с)
+    try { GE.loadDiagnose(rep); } catch (e) {}
 
     // телеметрия: первая беда сразу, дальше — не чаще раза в 10 с (с числом повторов)
     if (!seen.sentAt || now - seen.sentAt > TEL_EVERY) {
