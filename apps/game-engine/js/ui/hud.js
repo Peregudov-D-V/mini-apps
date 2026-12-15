@@ -3,6 +3,44 @@
 (function (GE) {
   'use strict';
 
+  // Как включить WebGPU в этом браузере. У Chromium это флаг unsafe WebGPU,
+  // у Firefox — about:config, у Safari — версия ОС или меню разработчика.
+  // Подсказка выбирается по UA: ссылку на chrome://flags нельзя показывать
+  // пользователю Safari или Firefox — там её нет.
+  function browserFamily() {
+    var ua = navigator.userAgent || '';
+    var b = '';
+    try {
+      var list = (navigator.userAgentData && navigator.userAgentData.brands) || [];
+      for (var i = 0; i < list.length; i++) b += ' ' + (list[i].brand || '');
+    } catch (e) {}
+    var s = (ua + ' ' + b).toLowerCase();
+    if (/firefox|fxios/.test(s)) return 'firefox';
+    if (/safari/.test(s) && !/chrome|chromium|crios|edg|opr|yabrowser|android/.test(s)) return 'safari';
+    return 'chromium';
+  }
+
+  function flagHints() {
+    var out = [];
+    var fam = browserFamily();
+    if (fam === 'firefox') {
+      out.push(['game-engine.failWebgpuFirefox',
+        'Weak or unsupported GPU? Update Firefox; in about:config enable dom.webgpu.enabled and restart. If WebGPU is still unavailable, try Chrome or Edge.']);
+    } else if (fam === 'safari') {
+      out.push(['game-engine.failWebgpuSafari',
+        'Weak or unsupported GPU? WebGPU needs Safari 26+ (macOS 26 / iOS 26) or Chrome/Edge on macOS 13+. On older Safari turn on Develop → Feature Flags → WebGPU.']);
+    } else {
+      out.push(['game-engine.failWebgpuFlag',
+        'Weak or unsupported GPU? Open chrome://flags/#enable-unsafe-webgpu (Edge: edge://flags), enable it and restart the browser.']);
+    }
+    var ua = (navigator.userAgent || '').toLowerCase();
+    if (/linux|x11/.test(ua) && !/android/.test(ua)) {
+      out.push(['game-engine.failWebgpuLinux',
+        'Linux: WebGPU in Chrome/Edge needs a working Vulkan driver (Mesa ANV/RADV or NVIDIA) and chrome://flags/#enable-vulkan; Firefox has WebGPU on Linux only in Nightly.']);
+    }
+    return out;
+  }
+
   function HUD() {
     var $ = function (id) { return document.getElementById(id); };
 
@@ -200,12 +238,13 @@
     var hints = [
       ['game-engine.fail1', 'Open the app by its web address: from a local disk the browser does not let it read the shader files.'],
       ['game-engine.fail2', 'A browser with WebGPU is required (Chrome or Edge 113+).'],
-      ['game-engine.fail3', 'No adapter? Check WebGPU in the browser settings and update the graphics driver.'],
-      ['game-engine.failWebgpuFlag',
-        'Weak or unsupported GPU? Open chrome://flags/#enable-unsafe-webgpu, enable it and restart the browser.']
+      ['game-engine.fail3', 'No adapter? Check WebGPU in the browser settings and update the graphics driver.']
     ];
     if (err && err.noFetch) {
       hints = [hints[0], hints[1]];
+    } else {
+      // «нет адаптера» и прочие сбои запуска: подсказка под конкретный браузер и ОС
+      hints = hints.concat(flagHints());
     }
     if (kind === 'lost' || kind === 'frame' || kind === 'validation' || kind === 'shader'
         || kind === 'hang') {

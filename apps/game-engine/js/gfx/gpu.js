@@ -38,7 +38,8 @@
     if (!adapter) {
       throw new Error(GE.t('game-engine.errNoAdapter',
         'No GPU adapter: WebGPU may be disabled or there is no suitable driver. ' +
-        'For a weak or unsupported GPU, open chrome://flags/#enable-unsafe-webgpu, enable it and restart the browser.'));
+        'Enable WebGPU in the browser: Chrome/Edge — chrome://flags/#enable-unsafe-webgpu, ' +
+        'Firefox — about:config (dom.webgpu.enabled), Safari — Safari 26+; then restart the browser.'));
     }
     if (adapter.info && adapter.info.isFallbackAdapter) software = true;
 

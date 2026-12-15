@@ -227,24 +227,69 @@
     return f;
   }
 
+  // --- откуда пришёл пользователь: браузер и ОС -----------------------------
+  function browserKind() {
+    var ua = navigator.userAgent || '', b = '';
+    try {
+      var list = (navigator.userAgentData && navigator.userAgentData.brands) || [];
+      for (var i = 0; i < list.length; i++) b += ' ' + (list[i].brand || '');
+    } catch (e) {}
+    var s = (ua + ' ' + b).toLowerCase();
+    if (/firefox|fxios/.test(s)) return 'firefox';
+    if (/safari/.test(s) && !/chrome|chromium|crios|edg|opr|yabrowser|android/.test(s)) return 'safari';
+    return 'chromium';
+  }
+
+  function osKind(o) {
+    var s = String(o.ua || '').toLowerCase();
+    if (/iphone|ipad|ipod/.test(s)) return 'ios';
+    if (/android/.test(s)) return 'android';
+    if (/windows/.test(s)) return 'windows';
+    if (/mac os x|macintosh/.test(s)) return 'macos';
+    if (/linux|x11/.test(s)) return 'linux';
+    return 'other';
+  }
+
   // --- варианты исправления по собранным данным ------------------------------
   function hintsFor(o, f) {
     var h = [], wg = o.webgpu || {}, gl = o.webgl || {};
     var r = String(gl.renderer || '');
+    var br = browserKind(), os = osKind(o);
     var soft = !!(wg.fb || /swiftshader|llvmpipe|software|microsoft basic render|warp/i.test(r) ||
       /swiftshader|llvmpipe|warp|software/i.test(String(wg.desc || '')));
     var oldIntel = /intel/i.test(r) && /(hd graphics|uhd graphics|iris\(tm\) graphics)/i.test(r) &&
       !/arc/i.test(r);
     if (!wg.gpu) {
-      h.push('в браузере нет WebGPU: нужен Chrome/Edge 113+, Firefox 141+ или Safari 26+');
+      if (br === 'safari') {
+        h.push('в этом Safari нет WebGPU: нужен Safari 26+ на macOS 26 / iOS 26 (в более старых — Develop → Feature Flags → WebGPU), либо Chrome/Edge на macOS 13+');
+      } else if (br === 'firefox') {
+        h.push('в этом Firefox нет WebGPU: в about:config включите dom.webgpu.enabled; по умолчанию WebGPU есть в Firefox 141+ на Windows и 145+/147+ на macOS Apple Silicon; на Linux и Intel Mac — только Nightly');
+      } else {
+        h.push('в браузере нет WebGPU: нужен Chrome/Edge 113+ (на Linux — с Vulkan), Firefox 141+ (Windows), Safari 26+');
+      }
     } else if (!wg.adapter) {
-      h.push('браузер не выдал ни одного WebGPU-адаптера: включите chrome://flags/#enable-unsafe-webgpu, перезапустите браузер, обновите драйвер GPU, проверьте chrome://gpu (строка WebGPU)');
+      if (br === 'safari') {
+        h.push('Safari не выдал WebGPU-адаптер: нужен Safari 26+ на macOS 26 / iOS 26; на старых macOS/Intel Mac поможет Chrome или Edge на macOS 13+');
+      } else if (br === 'firefox') {
+        h.push('Firefox не выдал WebGPU-адаптер: включите dom.webgpu.enabled в about:config и перезапустите; на Linux и Intel Mac WebGPU в Firefox пока только в Nightly — попробуйте Chrome или Edge');
+      } else {
+        h.push('браузер не выдал ни одного WebGPU-адаптера: включите chrome://flags/#enable-unsafe-webgpu (Edge: edge://flags) и перезапустите браузер, обновите драйвер GPU, проверьте chrome://gpu (строка WebGPU)');
+      }
+    }
+    if (os === 'linux') {
+      h.push('Linux: Chrome/Edge идут в WebGPU через Vulkan — нужен рабочий драйвер Mesa ANV/RADV или NVIDIA и chrome://flags/#enable-vulkan; проверьте vulkaninfo/chrome://gpu → Vulkan');
+    }
+    if (os === 'ios') {
+      h.push('iOS/iPadOS: все браузеры используют WebKit — WebGPU есть только с iOS/iPadOS 26+; в старых версиях его не включить');
+    }
+    if (os === 'macos') {
+      h.push('macOS: Chrome/Edge требуют macOS 13+ (Metal), Safari — macOS 26+; старые Intel Mac без Metal могут не подойти');
     }
     if (soft) {
       h.push('видеокарта недоступна или программная (SwiftShader/WARP): счёт на CPU, кадр 0.25× и без авто-масштаба; шейдер поверхностей может не собраться на таком драйвере');
     }
     if (oldIntel || /microsoft basic render/i.test(r)) {
-      h.push('старая встроенная графика: обновите драйвер с сайта Intel, попробуйте другой браузер; без D3D12 аппаратный WebGPU может не поддерживаться');
+      h.push('старая встроенная графика: обновите драйвер с сайта Intel/AMD, попробуйте другой браузер; без Direct3D 12 / Metal аппаратный WebGPU может не поддерживаться');
     }
     if (f.kind === 'shader') {
       h.push('шейдер не собрался: обновите драйвер GPU, выключите рёбра и тени, уменьшите масштаб; на старой Intel — флаг unsafe WebGPU; текст ошибки — в записи gpu-crash');
@@ -253,12 +298,12 @@
     } else if (f.kind === 'validation') {
       h.push('WebGPU отверг вызов: проверьте текст ошибки в gpu-crash, обновите браузер и драйвер, попробуйте другой браузер');
     } else if (f.kind === 'start') {
-      h.push('движок не поднялся: проверьте WebGPU в chrome://gpu, аппаратное ускорение в настройках браузера и драйвер GPU');
+      h.push('движок не поднялся: проверьте WebGPU в chrome://gpu (или аналоге браузера), аппаратное ускорение в настройках браузера и драйвер GPU');
     }
     if ((o.cores && o.cores <= 4) || (o.memGB && o.memGB <= 4)) {
       h.push('мало ядер/памяти: закройте лишние вкладки, уменьшите окно и масштаб, выключите тени');
     }
-    if (!h.length) h.push('обновите браузер и драйвер GPU; проверьте chrome://gpu');
+    if (!h.length) h.push('обновите браузер и драйвер GPU; проверьте chrome://gpu (в Firefox/Safari — их собственные страницы диагностики)');
     return h;
   }
 
