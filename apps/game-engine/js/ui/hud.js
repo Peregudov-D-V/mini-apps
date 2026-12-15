@@ -200,7 +200,9 @@
     var hints = [
       ['game-engine.fail1', 'Open the app by its web address: from a local disk the browser does not let it read the shader files.'],
       ['game-engine.fail2', 'A browser with WebGPU is required (Chrome or Edge 113+).'],
-      ['game-engine.fail3', 'No adapter? Check WebGPU in the browser settings and update the graphics driver.']
+      ['game-engine.fail3', 'No adapter? Check WebGPU in the browser settings and update the graphics driver.'],
+      ['game-engine.failWebgpuFlag',
+        'Weak or unsupported GPU? Open chrome://flags/#enable-unsafe-webgpu, enable it and restart the browser.']
     ];
     if (err && err.noFetch) {
       hints = [hints[0], hints[1]];

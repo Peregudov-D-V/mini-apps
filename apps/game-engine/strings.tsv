@@ -1,4 +1,4 @@
-key	en	ru
+﻿key	en	ru
 game-engine.title	Game engine — Mini Apps	Игровой движок — Мини-приложения
 game-engine.name	Game engine	Игровой движок
 game-engine.frameNote	analytic ray tracing on GPU · camera and scene on CPU	аналитическая трассировка лучей на GPU · камера и сцена на CPU
@@ -89,7 +89,7 @@ game-engine.fail2	A browser with WebGPU is required (Chrome or Edge 113+).	Ну�
 game-engine.fail3	No adapter? Open chrome://gpu and check that WebGPU is hardware accelerated, turn on hardware acceleration in the browser, update the graphics driver. Old GPUs without Direct3D 12 or Metal are not supported.	Нет адаптера? Откройте chrome://gpu и проверьте, что WebGPU ускорен видеокартой, включите аппаратное ускорение в браузере, обновите драйвер. Старые видеокарты без Direct3D 12 или Metal не поддерживаются.
 game-engine.errNoFetch	Could not load shader files. Open the app by its web address: a browser does not read side files from a local disk.	Не удалось загрузить файлы шейдеров. Откройте приложение по веб-адресу: с локального диска браузер не читает соседние файлы.
 game-engine.errNoWebGPU	This browser has no navigator.gpu — WebGPU is unavailable.	В браузере нет navigator.gpu — WebGPU недоступен.
-game-engine.errNoAdapter	No GPU adapter: WebGPU may be disabled or there is no suitable driver.	Не удалось получить GPU-адаптер: WebGPU выключен или нет подходящего драйвера.
+game-engine.errNoAdapter	No GPU adapter: WebGPU may be disabled or there is no suitable driver. For a weak or unsupported GPU, open chrome://flags/#enable-unsafe-webgpu, enable it and restart the browser.	Не удалось получить GPU-адаптер: WebGPU выключен или нет подходящего драйвера. Для слабой или неподдерживаемой видеокарты откройте chrome://flags/#enable-unsafe-webgpu, включите флаг и перезапустите браузер.
 game-engine.errLost	GPU device lost	GPU-устройство потеряно
 game-engine.restart	Restart engine	Перезапустить движок
 game-engine.gpuRestart	restarting the engine…	перезапуск движка…
@@ -141,3 +141,4 @@ game-engine.wireMax	body cages drawn	каркасов тел
 game-engine.wireOnly	only wireframe	только каркас
 game-engine.wireOnlyHint	faces off, sky off (grey background), all three kinds of edges on	грани сняты, небо снято (серый фон), все три вида рёбер включены
 game-engine.outOfBox	 · OUT OF BOXES 	 · ВНЕ КОРОБОК 
+game-engine.failWebgpuFlag	Weak or unsupported GPU? Open chrome://flags/#enable-unsafe-webgpu, enable it and restart the browser.	Слабая или неподдерживаемая видеокарта? Откройте chrome://flags/#enable-unsafe-webgpu, включите флаг и перезапустите браузер.
