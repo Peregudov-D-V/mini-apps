@@ -1699,22 +1699,16 @@
     return [
       { id: 'sky', label: 'game-engine.texSky', fb: 'sky texture', by: 'sky.wgsl',
         tex: 'skyTex', kind: 'color' },
-      { id: 'dyn', label: 'game-engine.texDyn', fb: 'moving frame', by: 'scene.wgsl',
+      { id: 'dyn', label: 'game-engine.texDyn', fb: 'moving frame: colour + mask', by: 'scene.wgsl',
         tex: 'texDyn', kind: 'color' },
-      { id: 'mask', label: 'game-engine.texMask', fb: 'sky mask (a)', by: 'scene.wgsl',
-        tex: 'texDyn', kind: 'mask' },
-      { id: 'fullA', label: 'game-engine.texFullA', fb: 'full frame A', by: 'blit.wgsl',
-        tex: 'texA', kind: 'color' },
-      { id: 'fullB', label: 'game-engine.texFullB', fb: 'full frame B', by: 'blit.wgsl',
-        tex: 'texB', kind: 'color' },
+      { id: 'distDyn', label: 'game-engine.texDistDyn', fb: 'distances: r32float', by: 'scene.wgsl',
+        tex: 'texTDyn', kind: 'depth' },
       { id: 'small', label: 'game-engine.texSmall', fb: 'fill pass', by: 'scene.wgsl',
         tex: 'texSmall', kind: 'color' },
-      { id: 'distDyn', label: 'game-engine.texDistDyn', fb: 'distance, moving', by: 'scene.wgsl',
-        tex: 'texTDyn', kind: 'depth' },
-      { id: 'distFull', label: 'game-engine.texDistFull', fb: 'distance, full', by: 'scene.wgsl',
-        tex: 'texTFull', kind: 'depth' },
-      { id: 'distSmall', label: 'game-engine.texDistSmall', fb: 'distance, fill pass', by: 'scene.wgsl',
-        tex: 'texTSmall', kind: 'depth' }
+      { id: 'fullA', label: 'game-engine.texFullA', fb: 'full frame A: high resolution', by: 'blit.wgsl',
+        tex: 'texA', kind: 'color' },
+      { id: 'fullB', label: 'game-engine.texFullB', fb: 'full frame B', by: 'blit.wgsl',
+        tex: 'texB', kind: 'color' }
     ];
   };
 

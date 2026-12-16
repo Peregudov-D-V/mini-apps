@@ -1,11 +1,21 @@
 /* textures.js — раздел панели «промежуточные текстуры»: блок-схема всего рендера.
    Что нарисовал каждый проход, лежит в своей текстуре (см. js/gfx/renderer.js):
-   небо, кадр движения, два полных кадра, проход наполнения и три буфера
-   расстояний. До сих пор их видел только шейдер-сборщик.
+   небо, кадр движения, расстояния, проход наполнения и полные кадры A/B.
+   До сих пор их видел только шейдер-сборщик.
 
-   Раздел показывает ДИАГРАММУ, а не список и не строки: узлы — это данные
-   с процессора, проходы-шейдеры и текстуры, связи — стрелки «кто что читает
-   и куда пишет». Последний узел — экран, финальный рендер.
+   Как читается схема (слева направо):
+     • три прохода рисуют своё: sky.wgsl — небо, scene.wgsl — грани (кадр тел:
+       цвет + маска неба, и буфер расстояний), wire.wgsl — рёбра поверх кадра
+       тел по расстояниям;
+     • из этого собирается готовый кадр, и путь зависит от паузы: пока сцена
+       движется, на экран идёт кадр движения (малый); на паузе scene.wgsl
+       рисует точки решётки (проход наполнения), blit.wgsl сливает их в полные
+       кадры A/B — это и есть рендер в высоком разрешении;
+     • последний проход blit.wgsl кладёт кадр и небо по маске на экран —
+       последний узел, финальный рендер.
+
+   Данные процессора (значения кадра, шаг решётки) на схеме нарочно не
+   показаны: они уходят во все проходы и только перегружают картинку.
 
    Ничего не перерисовывается: панель берёт готовые текстуры
    (renderer.js → previewAll: copyTextureToBuffer), раскладывает их пиксели
@@ -17,76 +27,76 @@
    холст движка зовёт frame() после кадра, забор идёт одним буфером и одним
    ожиданием. Свёрнут раздел — ни одной копии.
 
-   ПРАВИЛО (то же — в README, «Промежуточные текстуры»): новый проход, новая
-   текстура или буфер — это новый узел в NODES (и своя запись в LINKS, если
-   это проход) плюс запись в renderer.previewSources для текстуры. Никакие
-   стрелки и координаты в разметке руками не рисуются: схема раскладывает узлы
-   по col/row, а связи строит из LINKS. Текстура, которой нет на схеме, не
-   пропадает — она падает в отдельный ряд «не на схеме» как напоминание. */
+   Стрелки не пересекают таблички: каждый отрезок идёт либо по свободной
+   полосе между столбцами (вертикально), либо по короткому плечу от узла до
+   этой полосы (горизонтально). Полоса выбирается так, чтобы плечо не задело
+   ни один узел.
+
+   ПРАВИЛО (то же — в README, «Промежуточные текстуры»): новый проход или
+   новая текстура — это новый узел в NODES (id, вид, col/row, подпись) плюс
+   запись в LINKS (что проход читает и что пишет); для текстуры — ещё запись
+   в renderer.previewSources. Координат, стрелок и разметки руками не рисуется:
+   узлы раскладываются по col/row, стрелки строятся из LINKS и обходят таблички
+   сами. Текстура, которой нет узлом в NODES, не пропадает — она падает в
+   пунктирный ряд «не на схеме» как напоминание. */
 (function (GE) {
   'use strict';
 
   var NS = 'http://www.w3.org/2000/svg';
 
   // ---- сетка схемы ---------------------------------------------------------
-  var CELL_W = 150;      // ширина узла
-  var COL_GAP = 46;      // зазор между столбцами: в нём идут стрелки
+  var CELL_W = 140;      // ширина узла
+  var COL_GAP = 40;      // зазор между столбцами: в нём идут стрелки
   var ROW_H = 128;       // высота ряда (узел-текстура выше остальных)
   var ROW_GAP = 16;
   var PAD = 8;
-  var COLS = 5, ROWS = 6;
+  var COLS = 6, ROWS = 5;
 
   // Узлы схемы. kind:
-  //   cpu — данные с процессора (uniform, заливается каждый кадр);
-  //   gpu — буфер уже на видеокарте (storage: геометрия, залита при изменении);
   //   pass — проход-шейдер (его связи — в LINKS);
   //   tex — текстура (id совпадает с id в renderer.previewSources);
   //   screen — экран, финальный рендер.
   // col/row — место в сетке; связей здесь нет, они выводятся из LINKS.
   var NODES = [
-    { id: 'params', kind: 'cpu', col: 0, row: 0,
-      label: 'game-engine.tfParams', fb: 'frame values (uniform)' },
-    { id: 'geo', kind: 'gpu', col: 0, row: 2,
-      label: 'game-engine.tfGeometry', fb: 'geometry (storage)' },
-    { id: 'step', kind: 'cpu', col: 0, row: 3,
-      label: 'game-engine.tfStep', fb: 'grid step' },
+    // три прохода рисуют своё
+    { id: 'skyP', kind: 'pass', col: 0, row: 0, label: 'sky.wgsl',
+      role: 'game-engine.tfSkyPass', roleFb: 'sky: gradient, sun, stars' },
+    { id: 'facesP', kind: 'pass', col: 0, row: 1, label: 'scene.wgsl',
+      role: 'game-engine.tfScenePass', roleFb: 'faces: light, shadows, sky mask' },
+    { id: 'edgesP', kind: 'pass', col: 0, row: 2, label: 'wire.wgsl',
+      role: 'game-engine.tfWirePass', roleFb: 'edges over the frame, cut by distance' },
 
-    { id: 'skyP', kind: 'pass', col: 1, row: 0, label: 'sky.wgsl',
-      role: 'game-engine.tfSkyPass', roleFb: 'sky, cached' },
-    { id: 'sceneP', kind: 'pass', col: 1, row: 1, label: 'scene.wgsl',
-      role: 'game-engine.tfScenePass', roleFb: 'surfaces: tree, light, shadows' },
-    { id: 'wireP', kind: 'pass', col: 1, row: 2, label: 'wire.wgsl',
-      role: 'game-engine.tfWirePass', roleFb: 'edges over the frame' },
-    { id: 'fillP', kind: 'pass', col: 1, row: 3, label: 'scene.wgsl',
-      role: 'game-engine.tfFillPass', roleFb: 'static fill by the grid' },
-    { id: 'mergeP', kind: 'pass', col: 1, row: 4, label: 'blit.wgsl',
-      role: 'game-engine.tfMergePass', roleFb: 'merging the fill pass' },
-    { id: 'presentP', kind: 'pass', col: 1, row: 5, label: 'blit.wgsl',
-      role: 'game-engine.tfPresentPass', roleFb: 'frame + sky on screen' },
+    // их текстуры
+    { id: 'sky', kind: 'tex', col: 1, row: 0 },
+    { id: 'dyn', kind: 'tex', col: 1, row: 1 },
+    { id: 'distDyn', kind: 'tex', col: 1, row: 2 },
 
-    { id: 'sky', kind: 'tex', col: 2, row: 0 },
-    { id: 'dyn', kind: 'tex', col: 2, row: 1 },
-    { id: 'mask', kind: 'tex', col: 3, row: 1 },
-    { id: 'distDyn', kind: 'tex', col: 2, row: 2 },
-    { id: 'small', kind: 'tex', col: 2, row: 3 },
-    { id: 'distSmall', kind: 'tex', col: 3, row: 3 },
-    { id: 'distFull', kind: 'tex', col: 4, row: 3 },
-    { id: 'fullA', kind: 'tex', col: 2, row: 4 },
+    // пауза: наполнение по точкам решётки и слияние в полный кадр
+    { id: 'fillP', kind: 'pass', col: 0, row: 3, label: 'scene.wgsl',
+      role: 'game-engine.tfFillPass', roleFb: 'fill: grid points, pass by pass' },
+    { id: 'small', kind: 'tex', col: 1, row: 3 },
+    { id: 'mergeP', kind: 'pass', col: 2, row: 3, label: 'blit.wgsl',
+      role: 'game-engine.tfMergePass', roleFb: 'merge fill points into the full frame' },
+    { id: 'fullA', kind: 'tex', col: 3, row: 3 },
     { id: 'fullB', kind: 'tex', col: 3, row: 4 },
 
-    { id: 'screen', kind: 'screen', col: 4, row: 5 }
+    // экран: кадр + небо по маске
+    { id: 'presentP', kind: 'pass', col: 4, row: 2, label: 'blit.wgsl',
+      role: 'game-engine.tfPresentPass', roleFb: 'screen: frame + sky by mask' },
+    { id: 'screen', kind: 'screen', col: 5, row: 2 }
   ];
 
   // Связи проходов: что проход читает (in) и что пишет (out). Стрелки строятся
   // отсюда; пара встречных связей (проход ↔ текстура) рисуется одной стрелкой
-  // с наконечниками в обе стороны.
+  // с наконечниками в обе стороны. Буферы процессора сюда не входят — они есть
+  // у каждого прохода и на схеме не показаны.
   var LINKS = {
-    skyP: { in: ['params'], out: ['sky'] },
-    sceneP: { in: ['params', 'geo', 'sky'], out: ['dyn', 'mask', 'distDyn'] },
-    wireP: { in: ['geo', 'distDyn'], out: ['dyn'] },
-    fillP: { in: ['step', 'geo'], out: ['small', 'distSmall', 'distFull'] },
+    skyP: { in: [], out: ['sky'] },
+    facesP: { in: ['sky'], out: ['dyn', 'distDyn'] },
+    edgesP: { in: ['distDyn'], out: ['dyn'] },
+    fillP: { in: [], out: ['small'] },
     mergeP: { in: ['small', 'fullA', 'fullB'], out: ['fullA', 'fullB'] },
-    presentP: { in: ['params', 'dyn', 'fullA', 'fullB', 'sky'], out: ['screen'] }
+    presentP: { in: ['sky', 'dyn', 'fullA', 'fullB'], out: ['screen'] }
   };
 
   // ---- панель ---------------------------------------------------------------
@@ -173,13 +183,7 @@
     this.busy = false;
   };
 
-  // ---- сборка диаграммы ------------------------------------------------------
-
-  function tag(text) {
-    var el = document.createElement('span');
-    el.textContent = text;
-    return el;
-  }
+  // ---- узлы ------------------------------------------------------------------
 
   // узел-текстура: картинка и подпись под ней; id — id образца в рендерере
   TexPanel.prototype.texNode = function (id, src) {
@@ -214,32 +218,7 @@
     return el;
   };
 
-  // путь стрелки от узла a к узлу b: справа налево, слева направо или сверху вниз
-  function edgePath(a, b) {
-    var ax, ay, bx, by, c1x, c1y, c2x, c2y;
-    if (b.x >= a.x + a.w + 4) {            // b правее: выходим справа, входим слева
-      ax = a.x + a.w; ay = a.y + a.h / 2;
-      bx = b.x; by = b.y + b.h / 2;
-      var dx = Math.max(18, (bx - ax) * 0.5);
-      c1x = ax + dx; c1y = ay; c2x = bx - dx; c2y = by;
-    } else if (b.x + b.w <= a.x - 4) {     // b левее (обратная связь): выходим слева
-      ax = a.x; ay = a.y + a.h / 2;
-      bx = b.x + b.w; by = b.y + b.h / 2;
-      var dx2 = Math.max(22, (ax - bx) * 0.5);
-      c1x = ax - dx2; c1y = ay; c2x = bx + dx2; c2y = by;
-    } else {                                // тот же столбец: сверху вниз или снизу вверх
-      ax = a.x + a.w / 2; bx = b.x + b.w / 2;
-      if (b.y > a.y) { ay = a.y + a.h; by = b.y; }
-      else { ay = a.y; by = b.y + b.h; }
-      var dy = Math.max(12, Math.abs(by - ay) * 0.5);
-      c1x = ax; c1y = ay + (by > ay ? dy : -dy);
-      c2x = bx; c2y = by - (by > ay ? dy : -dy);
-    }
-    return 'M' + ax.toFixed(1) + ',' + ay.toFixed(1) +
-      ' C' + c1x.toFixed(1) + ',' + c1y.toFixed(1) +
-      ' ' + c2x.toFixed(1) + ',' + c2y.toFixed(1) +
-      ' ' + bx.toFixed(1) + ',' + by.toFixed(1);
-  }
+  // ---- связи -----------------------------------------------------------------
 
   // связи из LINKS: [{a, b, both}]
   function edgesOf() {
@@ -260,6 +239,110 @@
     });
     return out;
   }
+
+  function kindOf(id) {
+    for (var i = 0; i < NODES.length; i++) {
+      if (NODES[i].id === id) return NODES[i].kind;
+    }
+    return 'tex';
+  }
+
+  // задевает ли отрезок какой-нибудь узел, кроме тех, что в списке except
+  function blocked(x1, y1, x2, y2, except, rects) {
+    var lx = Math.min(x1, x2), rx = Math.max(x1, x2);
+    var ty = Math.min(y1, y2), by = Math.max(y1, y2);
+    for (var i = 0; i < rects.length; i++) {
+      var r = rects[i];
+      if (except.indexOf(r.id) >= 0) continue;
+      if (rx < r.x - 1 || lx > r.x + r.w + 1) continue;
+      if (by < r.y - 1 || ty > r.y + r.h + 1) continue;
+      return true;
+    }
+    return false;
+  }
+
+  // вертикальная полоса между столбцами k и k+1 (или справа от столбца k)
+  function laneX(k) {
+    return PAD + k * (CELL_W + COL_GAP) + CELL_W + COL_GAP / 2;
+  }
+
+  // ломаная от a к b по полосе: узел → плечо → полоса → плечо → узел.
+  // Возвращает { pts, lane } или null, если обе полосы чем-то загорожены.
+  function route(e, A, B, rects) {
+    var la = A.col, lb = B.col;
+    var sideA = (lb >= la) ? 1 : -1;            // 1 — выходим справа, -1 — слева
+    var sideB = (lb > la) ? -1 : 1;             // куда входим: -1 — слева, 1 — справа
+
+    // полосы-кандидаты: рядом с целью (короче плечо у цели) и рядом с началом
+    var near, far;
+    if (lb > la) { near = lb - 1; far = la; }
+    else if (lb < la) { near = lb; far = la - 1; }
+    else { near = la; far = la; }
+
+    var ax = sideA > 0 ? A.x + A.w : A.x;
+    var bx = sideB < 0 ? B.x : B.x + B.w;
+    var ay = A.y + A.h / 2;
+    var by = B.y + B.h / 2;
+    var except = [A.id, B.id];
+
+    var lanes = near === far ? [near] : [near, far];
+    var pts = null, lane = lanes[0];
+    for (var i = 0; i < lanes.length; i++) {
+      var lx = laneX(lanes[i]);
+      if (blocked(ax, ay, lx, ay, except, rects)) continue;
+      if (blocked(lx, by, bx, by, except, rects)) continue;
+      lane = lanes[i];
+      pts = [[ax, ay], [lx, ay], [lx, by], [bx, by]];
+      break;
+    }
+    if (!pts) {
+      lane = lanes[0];
+      var lx0 = laneX(lane);
+      pts = [[ax, ay], [lx0, ay], [lx0, by], [bx, by]];
+    }
+    return { pts: pts, lane: lane, sideA: sideA, sideB: sideB };
+  }
+
+  // ломаная в SVG-путь со скруглёнными углами
+  function pathFrom(pts) {
+    // убрать совпадающие точки
+    var p = [];
+    for (var i = 0; i < pts.length; i++) {
+      var q = pts[i];
+      if (p.length && Math.abs(p[p.length - 1][0] - q[0]) < 0.5 &&
+          Math.abs(p[p.length - 1][1] - q[1]) < 0.5) continue;
+      p.push(q);
+    }
+    // убрать точки, лежащие на прямой между соседями
+    var o = [p[0]];
+    for (var k = 1; k < p.length - 1; k++) {
+      var a = o[o.length - 1], b = p[k], c = p[k + 1];
+      if ((Math.abs(a[0] - b[0]) < 0.5 && Math.abs(b[0] - c[0]) < 0.5) ||
+          (Math.abs(a[1] - b[1]) < 0.5 && Math.abs(b[1] - c[1]) < 0.5)) continue;
+      o.push(b);
+    }
+    o.push(p[p.length - 1]);
+    if (o.length < 2) return '';
+
+    var r = 6;
+    var d = 'M' + o[0][0].toFixed(1) + ',' + o[0][1].toFixed(1);
+    for (var m = 1; m < o.length - 1; m++) {
+      var pr = o[m - 1], cu = o[m], nx = o[m + 1];
+      var d1 = Math.sqrt(Math.pow(cu[0] - pr[0], 2) + Math.pow(cu[1] - pr[1], 2)) || 1;
+      var d2 = Math.sqrt(Math.pow(nx[0] - cu[0], 2) + Math.pow(nx[1] - cu[1], 2)) || 1;
+      var rr = Math.min(r, d1 / 2, d2 / 2);
+      var ux = (cu[0] - pr[0]) / d1, uy = (cu[1] - pr[1]) / d1;
+      var vx = (nx[0] - cu[0]) / d2, vy = (nx[1] - cu[1]) / d2;
+      d += ' L' + (cu[0] - ux * rr).toFixed(1) + ',' + (cu[1] - uy * rr).toFixed(1) +
+        ' Q' + cu[0].toFixed(1) + ',' + cu[1].toFixed(1) +
+        ' ' + (cu[0] + vx * rr).toFixed(1) + ',' + (cu[1] + vy * rr).toFixed(1);
+    }
+    var last = o[o.length - 1];
+    d += ' L' + last[0].toFixed(1) + ',' + last[1].toFixed(1);
+    return d;
+  }
+
+  // ---- сборка диаграммы ------------------------------------------------------
 
   // Схема одна на весь рендер: пересобираем, только если сменился набор текстур.
   TexPanel.prototype.build = function (list) {
@@ -282,48 +365,12 @@
     stage.style.width = W + 'px';
     stage.style.height = H + 'px';
 
-    var svg = document.createElementNS(NS, 'svg');
-    svg.setAttribute('class', 'dg-edges');
-    svg.setAttribute('width', W);
-    svg.setAttribute('height', H);
-    svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
-    var defs = document.createElementNS(NS, 'defs');
-    var marker = document.createElementNS(NS, 'marker');
-    marker.setAttribute('id', 'dg-arrow');
-    marker.setAttribute('viewBox', '0 0 8 8');
-    marker.setAttribute('refX', '7');
-    marker.setAttribute('refY', '4');
-    marker.setAttribute('markerWidth', '7');
-    marker.setAttribute('markerHeight', '7');
-    marker.setAttribute('orient', 'auto-start-reverse');
-    var mp = document.createElementNS(NS, 'path');
-    mp.setAttribute('d', 'M0,0 L8,4 L0,8 z');
-    mp.setAttribute('fill', 'context-stroke');
-    marker.appendChild(mp);
-    defs.appendChild(marker);
-    svg.appendChild(defs);
-    stage.appendChild(svg);
-
     var self = this;
 
     // узлы: раскладываются по col/row, поэтому ручных координат для новых нет
     NODES.forEach(function (n) {
       var el = null;
-      if (n.kind === 'cpu' || n.kind === 'gpu') {
-        el = document.createElement('div');
-        el.className = 'dg-node ' + n.kind;
-        var tg = document.createElement('span');
-        tg.className = 'dg-tag';
-        var tk = n.kind === 'cpu' ? 'game-engine.tfCpu' : 'game-engine.tfGpu';
-        tg.setAttribute('data-i18n', tk);
-        tg.textContent = GE.t(tk, n.kind === 'cpu' ? 'CPU' : 'GPU');
-        var nm = document.createElement('span');
-        nm.className = 'dg-name';
-        nm.setAttribute('data-i18n', n.label);
-        nm.textContent = GE.t(n.label, n.fb || n.id);
-        el.appendChild(tg);
-        el.appendChild(nm);
-      } else if (n.kind === 'pass') {
+      if (n.kind === 'pass') {
         el = document.createElement('div');
         el.className = 'dg-node pass';
         var pn = document.createElement('span');
@@ -347,19 +394,87 @@
 
     this.map.appendChild(stage);
 
-    // стрелки: от настоящих размеров узлов (после того как они встали в DOM)
-    edgesOf().forEach(function (e) {
-      var A = self.nodes[e.a], B = self.nodes[e.b];
+    // прямоугольники узлов для прокладки стрелок
+    var rects = NODES.map(function (n) {
+      var el = self.nodes[n.id];
+      return { id: n.id, col: n.col, x: el.offsetLeft, y: el.offsetTop,
+        w: el.offsetWidth, h: el.offsetHeight };
+    });
+    var rectById = {};
+    rects.forEach(function (r) { rectById[r.id] = r; });
+
+    // разводка: каждая стрелка идёт по своей полосе; полосы и порты раздвигаются,
+    // чтобы линии не ложились друг на друга
+    var edges = edgesOf();
+    var plans = [], laneUse = {}, portUse = {};
+    edges.forEach(function (e) {
+      var A = rectById[e.a], B = rectById[e.b];
       if (!A || !B) return;
-      var ra = { x: A.offsetLeft, y: A.offsetTop, w: A.offsetWidth, h: A.offsetHeight };
-      var rb = { x: B.offsetLeft, y: B.offsetTop, w: B.offsetWidth, h: B.offsetHeight };
+      var r = route(e, A, B, rects);
+      if (!r) return;
+      r.edge = e;
+      plans.push(r);
+      var lk = 'L' + r.lane;
+      laneUse[lk] = (laneUse[lk] || 0) + 1;
+      var ka = e.a + (r.sideA > 0 ? ':r' : ':l');
+      var kb = e.b + (r.sideB < 0 ? ':l' : ':r');
+      portUse[ka] = (portUse[ka] || 0) + 1;
+      portUse[kb] = (portUse[kb] || 0) + 1;
+    });
+    var laneSeen = {}, portSeen = {};
+
+    var svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('class', 'dg-edges');
+    svg.setAttribute('width', W);
+    svg.setAttribute('height', H);
+    svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+    var defs = document.createElementNS(NS, 'defs');
+    var marker = document.createElementNS(NS, 'marker');
+    marker.setAttribute('id', 'dg-arrow');
+    marker.setAttribute('viewBox', '0 0 8 8');
+    marker.setAttribute('refX', '7');
+    marker.setAttribute('refY', '4');
+    marker.setAttribute('markerWidth', '7');
+    marker.setAttribute('markerHeight', '7');
+    marker.setAttribute('orient', 'auto-start-reverse');
+    var mp = document.createElementNS(NS, 'path');
+    mp.setAttribute('d', 'M0,0 L8,4 L0,8 z');
+    mp.setAttribute('fill', 'context-stroke');
+    marker.appendChild(mp);
+    defs.appendChild(marker);
+    svg.appendChild(defs);
+
+    plans.forEach(function (r) {
+      var e = r.edge;
+      var lk = 'L' + r.lane;
+      var li = laneSeen[lk] = (laneSeen[lk] || 0);
+      laneSeen[lk] = li + 1;
+      var ldx = (li - (laneUse[lk] - 1) / 2) * 4;
+
+      var ka = e.a + (r.sideA > 0 ? ':r' : ':l');
+      var kb = e.b + (r.sideB < 0 ? ':l' : ':r');
+      var ai = portSeen[ka] = (portSeen[ka] || 0);
+      portSeen[ka] = ai + 1;
+      var bi = portSeen[kb] = (portSeen[kb] || 0);
+      portSeen[kb] = bi + 1;
+      var ay = (portUse[ka] - 1) / 2, by = (portUse[kb] - 1) / 2;
+
+      var pts = r.pts.map(function (q, idx) {
+        if (idx === 0) return [q[0], q[1] + (ai - ay) * 6];
+        if (idx === 1) return [q[0] + ldx, q[1] + (ai - ay) * 6];
+        if (idx === 2) return [q[0] + ldx, q[1] + (bi - by) * 6];
+        return [q[0], q[1] + (bi - by) * 6];
+      });
+
       var p = document.createElementNS(NS, 'path');
-      p.setAttribute('d', edgePath(ra, rb));
+      p.setAttribute('d', pathFrom(pts));
       p.setAttribute('class', 'e-' + kindOf(e.a));
       if (e.both) p.setAttribute('marker-start', 'url(#dg-arrow)');
       p.setAttribute('marker-end', 'url(#dg-arrow)');
       svg.appendChild(p);
     });
+
+    stage.insertBefore(svg, stage.firstChild);
 
     // текстуры, которых нет на схеме, не прячутся: отдельный пунктирный ряд
     var known = {};
@@ -385,19 +500,12 @@
     }
   };
 
-  function kindOf(id) {
-    for (var i = 0; i < NODES.length; i++) {
-      if (NODES[i].id === id) return NODES[i].kind;
-    }
-    return 'tex';
-  }
-
   // ---- обновление узлов ------------------------------------------------------
 
   function infoOf(id, g) {
     var parts = [];
     if (id === 'screen') {
-      parts.push(GE.t('game-engine.tfOnScreen', 'engine canvas'));
+      parts.push(GE.t('game-engine.tfOnScreen', 'final render'));
       parts.push(g.src[0] + '×' + g.src[1]);
       return parts.join(' · ');
     }

@@ -129,19 +129,19 @@ game-engine.wireMesh	mesh wireframe	рёбра полигональной мод
 game-engine.wireBoxes	tree boxes	коробки дерева
 game-engine.perfDebug	Performance debug	Отладка производительности
 game-engine.texPanel	Intermediate textures	Промежуточные текстуры
-game-engine.texNote	the block diagram of the render: CPU buffers and GPU buffers on the left, passes in the middle, the textures they draw on the right, arrows show who reads what. The last node is the screen. Images refresh on every drawn frame and are never rendered again: they are the finished textures read back as they are	блок-схема рендера: слева буферы процессора и видеокарты, в середине проходы, справа — текстуры, которые они рисуют, стрелки — кто что читает. Последний узел — экран. Картинки обновляются каждый отрисованный кадр и не рисуются заново: это готовые текстуры, прочитанные как есть
+game-engine.texNote	the block diagram of the render: sky, faces and edges draw their own textures, the frame is assembled from them (paused — through fill passes into a high-resolution full frame), the last node is the final render. Images refresh on every drawn frame and are never rendered again: they are the finished textures read back as they are	блок-схема рендера: небо, грани и рёбра рисуют свои текстуры, из них собирается кадр (на паузе — через наполнение шагами в полный кадр высокого разрешения), последний узел — финальный рендер. Картинки обновляются каждый отрисованный кадр и не рисуются заново: это готовые текстуры, прочитанные как есть
 game-engine.texHint	images refresh on every drawn frame: one readback per frame, only while this section is open (folded — no copies at all)	картинки обновляются каждый отрисованный кадр: одно чтение на кадр и только пока раздел раскрыт (свёрнут — ни одной копии)
 game-engine.texRefresh	Read all again	Прочитать заново
 game-engine.texGone	pass has not drawn yet	проход ещё не рисовал
 game-engine.texNoSurfaces	no surface hit: sky only	поверхностей нет: только небо
 game-engine.texNoEngine	engine is not running	движок не запущен
 game-engine.texSky	sky texture	текстура неба
-game-engine.texDyn	moving frame	кадр движения
+game-engine.texDyn	moving frame: colour + mask	кадр движения: цвет + маска
 game-engine.texMask	sky mask (a)	маска неба (a)
-game-engine.texFullA	full frame A	полный кадр A
+game-engine.texFullA	full frame A: high resolution	полный кадр A: высокое разрешение
 game-engine.texFullB	full frame B	полный кадр B
 game-engine.texSmall	fill pass	проход наполнения
-game-engine.texDistDyn	distance, moving	расстояние, движение
+game-engine.texDistDyn	distances: r32float	расстояния: r32float
 game-engine.texDistFull	distance, full	расстояние, полный кадр
 game-engine.texDistSmall	distance, fill pass	расстояние, наполнение
 game-engine.tfCpu	CPU	проц
@@ -154,14 +154,14 @@ game-engine.tfStep	grid step	шаг решётки
 game-engine.tfFillIn	fill pass	проход наполнения
 game-engine.tfPrevFull	previous full frame	прошлый полный кадр
 game-engine.tfFrame	frame	кадр
-game-engine.tfSkyPass	sky, cached	небо, кешируется
-game-engine.tfScenePass	surfaces: tree, light, shadows	грани: дерево, свет, тени
-game-engine.tfWirePass	edges over the frame	рёбра поверх кадра
-game-engine.tfFillPass	static fill; at step 1 straight into the full frame	наполнение статики; при шаге 1 — сразу в полный кадр
-game-engine.tfMergePass	merging the fill pass	слияние наполнения
-game-engine.tfPresentPass	frame + sky on screen	кадр + небо на экран
+game-engine.tfSkyPass	sky: gradient, sun, stars	небо: градиент, солнце, звёзды
+game-engine.tfScenePass	faces: light, shadows, sky mask	грани: свет, тени, маска неба
+game-engine.tfWirePass	edges over the frame, cut by distance	рёбра поверх кадра, по расстояниям
+game-engine.tfFillPass	fill: grid points, pass by pass	наполнение: точки решётки, проход за проходом
+game-engine.tfMergePass	merge fill points into the full frame	слияние точек наполнения в полный кадр
+game-engine.tfPresentPass	screen: frame + sky by mask	экран: кадр + небо по маске
 game-engine.tfScreen	screen: the final render	экран: финальный рендер
-game-engine.tfOnScreen	engine canvas	полотно движка
+game-engine.tfOnScreen	final render	финальный рендер
 game-engine.tfOffline	not on the diagram: add a node for this texture	не на схеме: добавьте узел для этой текстуры
 game-engine.tfRule	the diagram comes from the NODES and LINKS lists in js/ui/textures.js: a new pass or texture is added there, not drawn by hand	схема строится из списков NODES и LINKS в js/ui/textures.js: новый проход или текстура добавляются туда, а не рисуются руками
 game-engine.perfDebugNote	for measurements, not for play: the screen-wait switch, edge limits and the depth test	для замеров, а не для игры: ожидание экрана, пределы линий и тест глубины
