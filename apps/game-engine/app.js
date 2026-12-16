@@ -55,7 +55,7 @@
   // Версия ЭТОГО файла. Поднимается вместе с app.json: страница сравнивает её
   // с версией на сервере и, если они разные, значит в браузере остался старый
   // код из кеша — тогда кеш чистится и страница перезагружается сама (syncBuild).
-  var BUILD = '1.41.0';
+  var BUILD = '1.42.0';
 
   // какие старые ползунки переехали в сцену-стенд при миграции
   var LEGACY_SCENE_KEYS = ['sunHeight', 'speed', 'exposure'];
@@ -207,6 +207,15 @@
       // ошибка, из-за которой отсев режет геометрию; в норме этой части строки нет
       (renderer.packOutside ? GE.t('game-engine.outOfBox', ' · OUT OF BOXES ') + renderer.packOutside +
         ' (' + renderer.packGap.toFixed(2) + ')' : '') + '\n' +
+      // экранные данные (js/scene/screen.js): сколько объектов в кадре, какую долю
+      // экрана занимают их коробки и описанные сферы, ближайшая грань и цена теста
+      (counts.view && counts.view.entities > 0 ?
+        'vis ' + counts.view.visible + '/' + counts.view.entities +
+        ' · box ' + counts.view.boxPct.toFixed(1) + '% · sph ' + counts.view.spherePct.toFixed(1) + '%' +
+        ' · near ' + counts.view.near.toFixed(1) + ' m' +
+        (counts.view.csgGroups ? ' · csg ' + counts.view.csgGroups + '/' + counts.view.csgParts : '') +
+        (counts.view.hidden ? ' · hid ' + counts.view.hidden : '') +
+        ' · ' + counts.view.ms.toFixed(2) + ' ms\n' : '') +
       'cpu ' + s.cpu.toFixed(2) + ' · gpu ' + gpuMs + ' · core ' + occ + state +
       '\nwork ' + lastWork.toFixed(1) + ' ms · auto ' + autoInfo +
       (mode !== 'dynamic' ? ' · move back to ' + dynScale.toFixed(2) + '×' : '');

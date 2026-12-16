@@ -374,7 +374,8 @@
     // она объявляет через GE.repackAll (force).
     if (!force && renderer.dynBodies === 0) {
       return { primCount: count, csg: renderer.csgCount,
-        nodes: renderer.nodeCount, total: count, cost: renderer.frameCost || 0 };
+        nodes: renderer.nodeCount, total: count, cost: renderer.frameCost || 0,
+        view: renderer.screenStats || null };
     }
 
     if (force) renderer.contentSerial = (renderer.contentSerial + 1) >>> 0;
@@ -422,6 +423,9 @@
       renderer.nodeCount = Math.min(tree.count, renderer.maxNodes);
       renderer.csgCount = csgN / 2;
       renderer.treeStats = tree.stats;
+      // экранные данные (js/scene/screen.js): коробки объектов уже посчитаны деревом,
+      // здесь только запоминаем их и флаги; сам тест по камере идёт каждый кадр
+      if (GE.Screen) GE.Screen.prepare(slice, renderer, tree);
       // цена кадра в условных единицах (js/scene/cost.js): пол тоже всегда трассируется
       renderer.frameCost = (tree.stats.cost || 0) + (GE.Cost ? GE.Cost.of(FLOOR) : 0);
       GE.treeFill = treeFillOf(tree.stats);   // последняя сборка — для отладки
@@ -434,7 +438,8 @@
     packPrims(objects, renderer, count, rebuild, rebuild || lookMoved);
 
     return { primCount: count, csg: renderer.csgCount,
-      nodes: renderer.nodeCount, total: count, cost: renderer.frameCost || 0 };
+      nodes: renderer.nodeCount, total: count, cost: renderer.frameCost || 0,
+      view: renderer.screenStats || null };
   };
 
   // Таблица заполнения уровней: узел уровня k занимает одно из 8^k мест (на последнем —
@@ -588,6 +593,11 @@
     out[57] = org[1];
     out[58] = org[2];
     out[59] = 0;
+
+    // Экранные данные объектов: видимость, расстояние до ближайшей грани коробки,
+    // экранные прямоугольник и площади коробки/сферы (js/scene/screen.js).
+    // Считаются по камере каждый кадр; дерево и коробки уже лежат в renderer.
+    if (GE.Screen) counts.view = GE.Screen.update(scene.objects, renderer, camera);
 
     return counts;
   };

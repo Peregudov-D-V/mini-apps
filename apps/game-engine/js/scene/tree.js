@@ -590,6 +590,9 @@
         objs: new Uint32Array(0),
         orgs: orgs,
         objNode: objNode,
+        // группы булевых операций с общей коробкой (mn/mx) — по ним js/scene/screen.js
+        // считает экранные данные: группа считается одним объектом
+        groups: groups,
         csg: new Uint32Array(csg),
         csgInstr: csg.length / 2,
         stats: {
