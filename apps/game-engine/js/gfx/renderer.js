@@ -166,6 +166,8 @@
     // objectsOn — считается ли кадр тел; skyOn — рисуется ли небо (иначе серый фон).
     this.objectsOn = true;
     this.skyOn = true;
+    // какой кадр сейчас на экране: 'dyn' | 'fullA' | 'fullB' | 'sky' (см. present / presentSky)
+    this.shown = 'dyn';
 
     // Запекание шейдеров: у неба, тел и линий своё состояние — 'idle' | 'baking' | 'ok' | 'fail'.
     // По нему панель рисует значок рядом с галочкой, а строка в шапке кадра — время.
@@ -545,6 +547,7 @@
 
   Renderer.prototype.presentSky = function (encoder) {
     if (!this.bgSkyScreen) return;
+    this.shown = 'sky';
     this.params[0] = this.fullW;
     this.params[1] = this.fullH;
     this.device.queue.writeBuffer(this.uniformBuffer, 0, this.params);
@@ -1498,6 +1501,8 @@
   // Размер экрана — в params[0..1]: от него зависят угол обзора и дизеринг.
   Renderer.prototype.present = function (encoder, group) {
     if (!group) return;
+    this.shown = (group === this.bgPresentA) ? 'fullA'
+      : (group === this.bgPresentB) ? 'fullB' : 'dyn';
     this.params[0] = this.fullW;
     this.params[1] = this.fullH;
     this.device.queue.writeBuffer(this.uniformBuffer, 0, this.params);
@@ -1641,13 +1646,20 @@
 
   // ---- промежуточные текстуры: показать, ничего не перерисовывая -------------
   // У каждого прохода своя текстура (см. шапку файла): небо, кадр движения,
-  // два полных кадра, проход наполнения и три буфера расстояний. До сих пор их
-  // видел только шейдер-сборщик; теперь их можно посмотреть в панели.
+  // два полных кадра, проход наполнения и три буфера расстояний.
   //
-  // Сцена при этом НЕ считается заново: текстура копируется в буфер
-  // (copyTextureToBuffer) и раскладывается по пикселям на процессоре — это
-  // чтение того, что уже нарисовано, а не второй проход. Поэтому копия нужна
-  // и в разрешении, и с пометкой COPY_SRC (см. tex).
+  // Сцена НЕ считается заново: текстуры копируются в буфер (copyTextureToBuffer)
+  // и раскладываются по пикселям на процессоре — это чтение уже нарисованного,
+  // а не второй проход. Поэтому копия нужна и в разрешении, и с пометкой COPY_SRC
+  // (см. tex). Узел «экран» — не текстура: он собирается из кадра и неба той же
+  // формулой, что в shaders/blit.wgsl → fs_present (там кадр уже предумножен на
+  // маску неба, поэтому небо кладётся умножением), — так его видно без чтения
+  // полотна страницы.
+  //
+  // Читается ВСЁ РАЗОМ и каждый отрисованный кадр, пока раздел панели раскрыт:
+  // один буфер, одна отправка, одно ожидание. Чтобы это стоило немного, у каждой
+  // текстуры берётся каждая step-я строка (на строку — своя копия), а столбцы
+  // прореживаются уже на процессоре — образец шириной PREVIEW_W пикселей.
   //
   // kind:
   //   color — цвет кадра (rgb, предумноженный на маску неба);
@@ -1655,10 +1667,7 @@
   //   depth — расстояние в метрах (r32float): цвета у числа нет, панель
   //           раскрашивает его градиентом «близко — жёлтое, далеко — синее»,
   //           а небо (−1) — ровным серым.
-  //
-  // Две записи могут смотреть в ОДНУ текстуру (кадр движения и его маска):
-  // панель читает их по очереди, но копия одна и та же — это дёшево.
-  var PREVIEW_W = 320;      // ширина образца, px: больше в клетку панели не влезет
+  var PREVIEW_W = 240;      // ширина образца, px: узлу схемы больше не нужно
 
   // градиент для чисел без цвета: как у тепловой карты, только наоборот —
   // близкая поверхность самая яркая, дальняя уходит в тёмно-синее
@@ -1684,8 +1693,8 @@
 
   // что вообще есть в текстурах: id, надпись, откуда брать, как читать.
   // by — файл шейдера, который сюда пишет: по нему видно, чья это картинка.
-  // Список НЕЗАВИСИМ от схемы в панели (js/ui/textures.js → FLOW): схема его
-  // описывает, а что она не описала — видно последним рядом «не на схеме»
+  // Список НЕЗАВИСИМ от схемы в панели (js/ui/textures.js → NODES): схема его
+  // описывает, а чего она не описала — видно отдельным рядом «не на схеме»
   Renderer.prototype.previewSources = function () {
     return [
       { id: 'sky', label: 'game-engine.texSky', fb: 'sky texture', by: 'sky.wgsl',
@@ -1709,146 +1718,208 @@
     ];
   };
 
-  // Прочитать одну текстуру в образец для панели.
-  // Возвращает { id, w, h, pix, src:[w,h], fmt, by, note, empty, allSky } или null
-  // (текстуры ещё нет). pix — Uint8ClampedArray RGBA, готовый для ImageData:
-  // панель кладёт его в маленький canvas как есть, без второй перерисовки кадра.
+  // Прочитать все текстуры разом — один забор на кадр.
+  // Возвращает { got: { id → образец }, shown, gain } или null (устройство занято).
+  // Образец: { id, w, h, pix, src:[w,h], fmt, by, note, empty, allSky } — pix это
+  // Uint8ClampedArray RGBA, готовый для ImageData (панель кладёт его в canvas как есть).
   // empty — сюда ещё не писали; allSky — писали, но поверхностей нет (только небо).
-  Renderer.prototype.previewGrab = async function (id) {
-    var src = null;
+  Renderer.prototype.previewAll = async function () {
     var list = this.previewSources();
-    for (var i = 0; i < list.length; i++) {
-      if (list[i].id === id) { src = list[i]; break; }
-    }
-    if (!src) return null;
-    var t = this[src.tex];
-    if (!t || !this.device) return null;
-
     var device = this.device;
-    var w = t.width, h = t.height;
-    var bpr = Math.ceil(w * 4 / 256) * 256;   // строки буфера выравниваются на 256 Б
-    var bytes = bpr * h;
+    if (!device) return null;
 
-    // буфер под копию живёт между чтениями: создавать 12 МБ заново каждый раз незачем
+    // уникальные текстуры: dyn и mask смотрят в одну texDyn — копируем один раз
+    var texs = [], byTex = {};
+    for (var i = 0; i < list.length; i++) {
+      var s = list[i];
+      s._e = null;
+      var t = this[s.tex];
+      if (!t) continue;
+      var e = byTex[s.tex];
+      if (!e) {
+        var step = Math.max(1, Math.ceil(t.width / PREVIEW_W));
+        var bpr = Math.ceil(t.width * 4 / 256) * 256;   // строки выравниваются на 256 Б
+        var rows = Math.max(1, Math.ceil(t.height / step));
+        e = { tex: t, w: t.width, h: t.height, step: step, bpr: bpr, rows: rows,
+          fmt: t.format, base: 0, bytes: bpr * rows };
+        byTex[s.tex] = e;
+        texs.push(e);
+      }
+      s._e = e;
+    }
+    if (!texs.length) return null;
+
+    var total = 0;
+    for (var j = 0; j < texs.length; j++) { texs[j].base = total; total += texs[j].bytes; }
+
+    // буфер под копии живёт между кадрами: создавать мегабайты заново незачем
     var buf = this.pvBuf;
-    if (!buf || this.pvSize < bytes) {
-      if (buf) { try { buf.destroy(); } catch (e) {} }
+    if (!buf || this.pvSize < total) {
+      if (buf) { try { buf.destroy(); } catch (err) {} }
       buf = device.createBuffer({
         label: 'preview (readback)',
-        size: bytes,
+        size: total,
         usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ
       });
       this.pvBuf = buf;
-      this.pvSize = bytes;
+      this.pvSize = total;
     }
 
-    // копия — это не проход: та же текстура, тот же кадр, просто в память процессора
+    // Копия — не проход: та же текстура, тот же кадр, только в память процессора.
+    // На каждую взятую строку своя копия: copyTextureToBuffer не умеет брать
+    // каждый N-й столбец, поэтому столбцы прореживаются уже на процессоре.
     var enc = device.createCommandEncoder({ label: 'preview' });
-    enc.copyTextureToBuffer({ texture: t },
-      { buffer: buf, bytesPerRow: bpr, rowsPerImage: h },
-      { width: w, height: h, depthOrArrayLayers: 1 });
+    for (var a = 0; a < texs.length; a++) {
+      var te = texs[a];
+      for (var r = 0; r < te.rows; r++) {
+        enc.copyTextureToBuffer(
+          { texture: te.tex, mipLevel: 0, origin: { x: 0, y: r * te.step, z: 0 } },
+          { buffer: buf, offset: te.base + r * te.bpr, bytesPerRow: te.bpr, rowsPerImage: 1 },
+          { width: te.w, height: 1, depthOrArrayLayers: 1 });
+      }
+    }
     device.queue.submit([enc.finish()]);
 
-    var raw = null;
     try {
       await buf.mapAsync(GPUMapMode.READ);
-      raw = new Uint8Array(buf.getMappedRange().slice(0));
-    } catch (e) {
+    } catch (err) {
+      for (var k = 0; k < list.length; k++) list[k]._e = null;
       return null;          // устройство потеряно или очередь не отвечает — показать нечего
-    } finally {
-      try { buf.unmap(); } catch (e) {}
     }
 
-    // Прореживание: берём каждый step-й пиксель. Художественного уменьшения
-    // здесь не нужно: у отладочного образца важна честная точка, а не сглаживание
-    var step = Math.max(1, Math.ceil(w / PREVIEW_W));
-    var ow = Math.max(1, Math.ceil(w / step));
-    var oh = Math.max(1, Math.ceil(h / step));
-    var pix = new Uint8ClampedArray(ow * oh * 4);
-    var bgra = t.format === 'bgra8unorm' || t.format === 'bgra8unorm-srgb';
-    var depth = src.kind === 'depth';
-    var note = '';
-    var empty = false;
-    var allSky = false;
+    var raw = new Uint8Array(buf.getMappedRange());
+    var rawF32 = new Float32Array(raw.buffer, raw.byteOffset, raw.byteLength >> 2);
+    var got = {};
+    var masks = {};         // маска неба (альфа) по образцам: нужна для сборки «экрана»
 
-    if (depth) {
-      // Расстояния в метрах. Шкала ЛОГАРИФМИЧЕСКАЯ: лучи до пола дают 3…150 м,
-      // и на прямой шкале всё близкое сбивается в один жёлтый — на логарифме
-      // соседние поверхности опять разные цвета.
-      //
-      // Три значения в буфере разные по смыслу, и путать их нельзя:
-      //   > 0 — есть поверхность (её и красим градиентом),
-      //   −1  — проход был, но луч ушёл в небо (серое),
-      //   0   — сюда ещё не писали (тёмное, «проход не рисовал»).
-      var f32 = new Float32Array(raw.buffer, 0, raw.length >> 2);
-      var lo = Infinity, hi = -Infinity, hits = 0, skyHits = 0;
-      for (var y0 = 0; y0 < oh; y0++) {
-        var row0 = Math.min(h - 1, y0 * step) * (bpr >> 2);
-        for (var x0 = 0; x0 < ow; x0++) {
-          var v0 = f32[row0 + Math.min(w - 1, x0 * step)];
-          if (v0 > 1e-6) {
-            hits += 1;
-            if (v0 < lo) lo = v0;
-            if (v0 > hi) hi = v0;
-          } else if (v0 < -1e-6) {
-            skyHits += 1;
+    function decode(src) {
+      var e = src._e;
+      if (!e) return null;
+      var w = e.w, h = e.h, step = e.step, bpr = e.bpr;
+      var ow = Math.max(1, Math.ceil(w / step));
+      var oh = e.rows;
+      var base = e.base;
+      var pix = new Uint8ClampedArray(ow * oh * 4);
+      var note = '', empty = false, allSky = false;
+      var mask = null;
+      var bgra = e.fmt === 'bgra8unorm' || e.fmt === 'bgra8unorm-srgb';
+
+      if (src.kind === 'depth') {
+        // Расстояния в метрах. Шкала ЛОГАРИФМИЧЕСКАЯ: лучи до пола дают 3…150 м,
+        // и на прямой шкале всё близкое сбивается в один жёлтый — на логарифме
+        // соседние поверхности опять разные цвета.
+        //
+        // Три значения в буфере разные по смыслу, и путать их нельзя:
+        //   > 0 — есть поверхность (её и красим градиентом),
+        //   −1  — проход был, но луч ушёл в небо (серое),
+        //   0   — сюда ещё не писали (тёмное, «проход не рисовал»).
+        var lo = Infinity, hi = -Infinity, hits = 0, skyHits = 0;
+        for (var y0 = 0; y0 < oh; y0++) {
+          var frow0 = (base + y0 * bpr) >> 2;
+          for (var x0 = 0; x0 < ow; x0++) {
+            var v0 = rawF32[frow0 + Math.min(w - 1, x0 * step)];
+            if (v0 > 1e-6) {
+              hits += 1;
+              if (v0 < lo) lo = v0;
+              if (v0 > hi) hi = v0;
+            } else if (v0 < -1e-6) {
+              skyHits += 1;
+            }
           }
         }
-      }
-      empty = hits === 0 && skyHits === 0;     // ни одной записи — проход сюда не писал
-      allSky = hits === 0 && skyHits > 0;      // проход был, но поверхностей не нашёл
-      var lmin = 0, lspan = 1;
-      if (hits > 0) {
-        lmin = Math.log(Math.max(lo, 1e-4));
-        var lmax = Math.log(Math.max(hi, lo * 1.0001));
-        lspan = (lmax - lmin) || 1;
-        note = lo.toFixed(2) + ' … ' + hi.toFixed(1) + ' m';
-      }
-      for (var y1 = 0; y1 < oh; y1++) {
-        var row1 = Math.min(h - 1, y1 * step) * (bpr >> 2);
-        for (var x1 = 0; x1 < ow; x1++) {
-          var v1 = f32[row1 + Math.min(w - 1, x1 * step)];
-          var o1 = (y1 * ow + x1) * 4;
-          if (v1 > 1e-6) {
-            ramp((Math.log(v1) - lmin) / lspan, pix, o1);
-          } else if (v1 < -1e-6) {
-            pix[o1] = DEPTH_SKY[0]; pix[o1 + 1] = DEPTH_SKY[1];
-            pix[o1 + 2] = DEPTH_SKY[2]; pix[o1 + 3] = 255;
-          } else {
-            // пустая текстура / точка вне записи — не красим вовсе:
-            // иначе она выглядит как «всё рядом»
-            pix[o1] = 26; pix[o1 + 1] = 30; pix[o1 + 2] = 38; pix[o1 + 3] = 255;
+        empty = hits === 0 && skyHits === 0;
+        allSky = hits === 0 && skyHits > 0;
+        var lmin = 0, lspan = 1;
+        if (hits > 0) {
+          lmin = Math.log(Math.max(lo, 1e-4));
+          var lmax = Math.log(Math.max(hi, lo * 1.0001));
+          lspan = (lmax - lmin) || 1;
+          note = lo.toFixed(2) + ' … ' + hi.toFixed(1) + ' m';
+        }
+        for (var y1 = 0; y1 < oh; y1++) {
+          var frow1 = (base + y1 * bpr) >> 2;
+          for (var x1 = 0; x1 < ow; x1++) {
+            var v1 = rawF32[frow1 + Math.min(w - 1, x1 * step)];
+            var o1 = (y1 * ow + x1) * 4;
+            if (v1 > 1e-6) {
+              ramp((Math.log(v1) - lmin) / lspan, pix, o1);
+            } else if (v1 < -1e-6) {
+              pix[o1] = DEPTH_SKY[0]; pix[o1 + 1] = DEPTH_SKY[1];
+              pix[o1 + 2] = DEPTH_SKY[2]; pix[o1 + 3] = 255;
+            } else {
+              pix[o1] = 26; pix[o1 + 1] = 30; pix[o1 + 2] = 38; pix[o1 + 3] = 255;
+            }
           }
         }
-      }
-    } else {
-      // Цветные кадры. Пустая (только что созданная) текстура — сплошные нули:
-      // проход сюда ещё не писал, и это видно в подписи, а не чёрной клеткой без слов.
-      var any = false;
-      for (var y2 = 0; y2 < oh; y2++) {
-        var row2 = Math.min(h - 1, y2 * step) * bpr;
-        for (var x2 = 0; x2 < ow; x2++) {
-          var o = row2 + Math.min(w - 1, x2 * step) * 4;
-          var q = (y2 * ow + x2) * 4;
-          var c0 = raw[o], c1 = raw[o + 1], c2 = raw[o + 2], c3 = raw[o + 3];
-          var r = bgra ? c2 : c0;
-          var g = c1;
-          var b = bgra ? c0 : c2;
-          if (!any && (c0 | c1 | c2 | c3) !== 0) any = true;
-          if (src.kind === 'mask') {
-            // маска неба: 255 — небо, 0 — тело. Серым, без всякой раскраски
-            pix[q] = c3; pix[q + 1] = c3; pix[q + 2] = c3; pix[q + 3] = 255;
-          } else {
-            // цвет уже предумножен на маску (см. шапку файла): показываем как есть
-            pix[q] = r; pix[q + 1] = g; pix[q + 2] = b; pix[q + 3] = 255;
+      } else {
+        // Цветные кадры. Пустая (только что созданная) текстура — сплошные нули:
+        // проход сюда ещё не писал, и это видно в подписи, а не чёрным узлом без слов.
+        mask = new Uint8Array(ow * oh);
+        var any = false;
+        for (var y2 = 0; y2 < oh; y2++) {
+          var off2 = base + y2 * bpr;
+          for (var x2 = 0; x2 < ow; x2++) {
+            var o = off2 + Math.min(w - 1, x2 * step) * 4;
+            var q = (y2 * ow + x2) * 4;
+            var c0 = raw[o], c1 = raw[o + 1], c2 = raw[o + 2], c3 = raw[o + 3];
+            var rr = bgra ? c2 : c0;
+            var bb = bgra ? c0 : c2;
+            if (!any && (c0 | c1 | c2 | c3) !== 0) any = true;
+            mask[y2 * ow + x2] = c3;
+            if (src.kind === 'mask') {
+              // маска неба: 255 — небо, 0 — тело. Серым, без всякой раскраски
+              pix[q] = c3; pix[q + 1] = c3; pix[q + 2] = c3; pix[q + 3] = 255;
+            } else {
+              // цвет уже предумножен на маску (см. шапку файла): показываем как есть
+              pix[q] = rr; pix[q + 1] = c1; pix[q + 2] = bb; pix[q + 3] = 255;
+            }
           }
         }
+        empty = !any;
       }
-      empty = !any;
+      return { id: src.id, w: ow, h: oh, pix: pix, src: [w, h], fmt: e.fmt,
+        by: src.by || '', note: note, empty: empty, allSky: allSky, mask: mask };
     }
 
-    return { id: id, w: ow, h: oh, pix: pix, src: [w, h], fmt: t.format,
-      by: src.by || '', note: note, empty: empty, allSky: allSky };
+    for (var m = 0; m < list.length; m++) {
+      var g = decode(list[m]);
+      if (!g) continue;
+      if (g.mask) masks[g.id] = g.mask;
+      got[g.id] = g;
+    }
+
+    // Экран: кадр + небо по маске неба, умноженные на яркость (P.extra.x = params[36]);
+    // при выключенных телах — только небо. Та же формула, что в blit.wgsl → fs_present.
+    var shown = this.shown || 'dyn';
+    var gain = Math.max(this.params[36] || 1, 0.05);
+    var fr = (shown === 'sky') ? null : (got[shown] || null);
+    var sky = got.sky;
+    if (sky) {
+      var sw = fr ? fr.w : sky.w, sh = fr ? fr.h : sky.h;
+      var spix = new Uint8ClampedArray(sw * sh * 4);
+      var sk = sky.w / sw, skh = sky.h / sh;
+      var fm = fr ? masks[shown] : null;
+      for (var sy = 0; sy < sh; sy++) {
+        var skyRow = Math.min(sky.h - 1, Math.floor(sy * skh)) * sky.w;
+        for (var sx = 0; sx < sw; sx++) {
+          var so = (skyRow + Math.min(sky.w - 1, Math.floor(sx * sk))) * 4;
+          var fo = (sy * sw + sx) * 4;
+          // маска неба: a кадра (1 — небо). Тела нет вовсе — маска 1, небо во весь экран
+          var fa = fr ? (fm ? fm[sy * sw + sx] / 255 : 0) : 1;
+          spix[fo] = ((fr ? fr.pix[fo] : 0) + sky.pix[so] * fa) * gain;
+          spix[fo + 1] = ((fr ? fr.pix[fo + 1] : 0) + sky.pix[so + 1] * fa) * gain;
+          spix[fo + 2] = ((fr ? fr.pix[fo + 2] : 0) + sky.pix[so + 2] * fa) * gain;
+          spix[fo + 3] = 255;
+        }
+      }
+      got.screen = { id: 'screen', w: sw, h: sh, pix: spix,
+        src: [fr ? fr.src[0] : sky.src[0], fr ? fr.src[1] : sky.src[1]],
+        fmt: sky.fmt, by: 'blit.wgsl', note: '', empty: false, allSky: false };
+    }
+
+    try { buf.unmap(); } catch (err) {}
+    for (var u = 0; u < list.length; u++) list[u]._e = null;
+    return { got: got, shown: shown, gain: gain };
   };
 
   GE.PARAMS_FLOATS = PARAMS_FLOATS;

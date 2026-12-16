@@ -129,8 +129,8 @@ game-engine.wireMesh	mesh wireframe	рёбра полигональной мод
 game-engine.wireBoxes	tree boxes	коробки дерева
 game-engine.perfDebug	Performance debug	Отладка производительности
 game-engine.texPanel	Intermediate textures	Промежуточные текстуры
-game-engine.texNote	the diagram shows every pass: on the left where it takes data from (the CPU or the GPU), in the middle the shader, on the right the texture it draws. The last node is the screen. Nothing is rendered again: the nodes are the finished textures read back as they are	схема показывает каждый проход: слева — откуда он берёт данные (процессор или GPU), в середине — шейдер, справа — текстура, которую он рисует. Последний узел — экран. Ничего не рисуется заново: узлы — это готовые текстуры, прочитанные как есть
-game-engine.texHint	one texture per step, four times a second: reading a frame back from the GPU is a copy, not a second render	одна текстура за шаг, четыре раза в секунду: чтение кадра с видеокарты — это копия, а не второй рендер
+game-engine.texNote	the block diagram of the render: CPU buffers and GPU buffers on the left, passes in the middle, the textures they draw on the right, arrows show who reads what. The last node is the screen. Images refresh on every drawn frame and are never rendered again: they are the finished textures read back as they are	блок-схема рендера: слева буферы процессора и видеокарты, в середине проходы, справа — текстуры, которые они рисуют, стрелки — кто что читает. Последний узел — экран. Картинки обновляются каждый отрисованный кадр и не рисуются заново: это готовые текстуры, прочитанные как есть
+game-engine.texHint	images refresh on every drawn frame: one readback per frame, only while this section is open (folded — no copies at all)	картинки обновляются каждый отрисованный кадр: одно чтение на кадр и только пока раздел раскрыт (свёрнут — ни одной копии)
 game-engine.texRefresh	Read all again	Прочитать заново
 game-engine.texGone	pass has not drawn yet	проход ещё не рисовал
 game-engine.texNoSurfaces	no surface hit: sky only	поверхностей нет: только небо
@@ -160,12 +160,10 @@ game-engine.tfWirePass	edges over the frame	рёбра поверх кадра
 game-engine.tfFillPass	static fill; at step 1 straight into the full frame	наполнение статики; при шаге 1 — сразу в полный кадр
 game-engine.tfMergePass	merging the fill pass	слияние наполнения
 game-engine.tfPresentPass	frame + sky on screen	кадр + небо на экран
-game-engine.tfStageMove	while the scene changes	пока сцена меняется
-game-engine.tfStageStatic	when the picture freezes	когда картинка застыла
 game-engine.tfScreen	screen: the final render	экран: финальный рендер
 game-engine.tfOnScreen	engine canvas	полотно движка
-game-engine.tfOffline	not on the diagram: add a row for this texture	не на схеме: добавьте ряд для этой текстуры
-game-engine.tfRule	the diagram comes from the FLOW list in js/ui/textures.js: a new pass or texture is added there, not drawn by hand	схема строится из списка FLOW в js/ui/textures.js: новый проход или текстура добавляются туда, а не рисуются руками
+game-engine.tfOffline	not on the diagram: add a node for this texture	не на схеме: добавьте узел для этой текстуры
+game-engine.tfRule	the diagram comes from the NODES and LINKS lists in js/ui/textures.js: a new pass or texture is added there, not drawn by hand	схема строится из списков NODES и LINKS в js/ui/textures.js: новый проход или текстура добавляются туда, а не рисуются руками
 game-engine.perfDebugNote	for measurements, not for play: the screen-wait switch, edge limits and the depth test	для замеров, а не для игры: ожидание экрана, пределы линий и тест глубины
 game-engine.vsync	wait for the screen	ждать экран (vsync)
 game-engine.vsyncHint	frames wait for the display: fps cannot go above its refresh rate. Off — frames run back to back and show the real frame cost	кадры ждут обновления экрана: выше частоты экрана fps не поднимется. Снято — кадры идут подряд, и fps показывает цену кадра
@@ -183,3 +181,4 @@ game-engine.failWebgpuFlag	Weak or unsupported GPU? Open chrome://flags/#enable-
 game-engine.failWebgpuFirefox	Weak or unsupported GPU? Update Firefox; in about:config enable dom.webgpu.enabled and restart. If WebGPU is still unavailable, try Chrome or Edge.	Слабая или неподдерживаемая видеокарта? Обновите Firefox; в about:config включите dom.webgpu.enabled и перезапустите браузер. Если WebGPU так и не появился — попробуйте Chrome или Edge.
 game-engine.failWebgpuSafari	Weak or unsupported GPU? WebGPU needs Safari 26+ (macOS 26 / iOS 26) or Chrome/Edge on macOS 13+. On older Safari turn on Develop → Feature Flags → WebGPU.	Слабая или неподдерживаемая видеокарта? WebGPU нужен Safari 26+ (macOS 26 / iOS 26) или Chrome/Edge на macOS 13+. В старом Safari включите Develop → Feature Flags → WebGPU.
 game-engine.failWebgpuLinux	Linux: WebGPU in Chrome/Edge needs a working Vulkan driver (Mesa ANV/RADV or NVIDIA) and chrome://flags/#enable-vulkan; Firefox has WebGPU on Linux only in Nightly.	Linux: WebGPU в Chrome/Edge нужен рабочий драйвер Vulkan (Mesa ANV/RADV или NVIDIA) и chrome://flags/#enable-vulkan; в Firefox WebGPU на Linux есть только в Nightly.
+game-engine.tfFrameNo	frame {0}	кадр {0}
