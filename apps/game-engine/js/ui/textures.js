@@ -1,16 +1,23 @@
 /* textures.js — раздел панели «промежуточные текстуры»: блок-схема всего рендера.
    Что нарисовал каждый проход, лежит в своей текстуре (см. js/gfx/renderer.js).
 
-   Как читается схема (слева направо):
-     • столбец 0 — текстуры кадра движения: небо, грани (цвет+маска неба и z-буфер),
-       рёбра (свой цвет+маска и свой z-буфер);
-     • столбец 1 — шейдеры-проходы: sky.wgsl рисует небо, scene.wgsl — грани,
-       wire.wgsl — рёбра (читает z-буфер граней и пишет в свои текстуры),
-       blit.wgsl собирает грани + рёбра + небо в экран (последний узел — финальный
-       рендер); на узлах шейдеров — выключатели и значок сборки (печётся ✓ провал);
-     • столбец 2 — полные текстуры (пауза, высокое разрешение). Их накапливают
-       МЕЖДУ КАДРАМИ те же scene.wgsl и wire.wgsl: по одной плитке за кадр
-       (setScissorRect), сначала подложка-растяжка кадра движения.
+   Как читается схема (слева направо, поток данных):
+     • столбец 0 — sky.wgsl рисует небо;
+     • столбец 1 — текстура неба;
+     • столбец 2 — scene.wgsl (грани: читает небо);
+     • столбец 3 — текстуры граней: цвет+маска неба и z-буфер — кадр движения и
+       полные (пауза, высокое разрешение); полные накапливают МЕЖДУ КАДРАМИ те же
+       scene.wgsl и wire.wgsl: по одной плитке за кадр (setScissorRect);
+     • столбец 4 — wire.wgsl (рёбра: читает z-буфер граней, пишет в свои текстуры);
+     • столбец 5 — текстуры рёбер: свой цвет+маска неба и свой z-буфер (кадр
+       движения и полные);
+     • столбец 6 — blit.wgsl: собирает грани + рёбра + небо по z и маскам;
+     • столбец 7 — экран, финальный рендер.
+     На узлах шейдеров — выключатели и значок сборки (печётся ✓ провал).
+
+   Раздел раскрывается на весь экран; схема лежит на поле, которое можно
+   двигать: левая кнопка мыши на пустом месте тянет поле (pan). Поле условно
+   бесконечное, граница — когда самый крайний узел доведён до середины поля.
 
    Значок у имени текстуры говорит, когда она обновляется:
      ↻ кадр    — каждый отрисованный кадр;
@@ -46,11 +53,11 @@
   var NS = 'http://www.w3.org/2000/svg';
 
   // ---- сетка схемы ---------------------------------------------------------
-  var CELL_W = 172;      // ширина узла
-  var COL_GAP = 72;      // зазор между столбцами: в нём идут стрелки
-  var ROW_GAP = 18;      // зазор между рядами
-  var PAD = 8;
-  var COLS = 3, ROWS = 5;
+  var CELL_W = 240;      // ширина узла
+  var COL_GAP = 92;      // зазор между столбцами: в нём идут стрелки
+  var ROW_GAP = 26;      // зазор между рядами
+  var PAD = 28;
+  var COLS = 8, ROWS = 5;
 
   // Узлы схемы. kind:
   //   pass — шейдер-проход (связи — в LINKS; bake — чей значок сборки,
@@ -59,21 +66,24 @@
   //   screen — экран, финальный рендер.
   // col/row — место в сетке; связей здесь нет, они выводятся из LINKS.
   var NODES = [
-    // столбец 0: текстуры кадра движения
-    { id: 'sky', kind: 'tex', col: 0, row: 0 },
-    { id: 'faces', kind: 'tex', col: 0, row: 1 },
-    { id: 'facesZ', kind: 'tex', col: 0, row: 2 },
-    { id: 'wire', kind: 'tex', col: 0, row: 3 },
-    { id: 'wireZ', kind: 'tex', col: 0, row: 4 },
-
-    // столбец 1: шейдеры и экран
-    { id: 'skyP', kind: 'pass', col: 1, row: 0, label: 'sky.wgsl', bake: 'sky',
+    // поток данных идёт слева направо: проход → его текстуры → следующий проход
+    // столбец 0: sky.wgsl
+    { id: 'skyP', kind: 'pass', col: 0, row: 0, label: 'sky.wgsl', bake: 'sky',
       role: 'game-engine.tfSkyPass', roleFb: 'sky: gradient, sun, stars',
       toggles: [{ key: 'sky', label: 'game-engine.skyBox', fb: 'sky', main: true }] },
-    { id: 'sceneP', kind: 'pass', col: 1, row: 1, label: 'scene.wgsl', bake: 'scene',
+    // столбец 1: небо (по требованию)
+    { id: 'sky', kind: 'tex', col: 1, row: 0 },
+    // столбец 2: scene.wgsl
+    { id: 'sceneP', kind: 'pass', col: 2, row: 0, label: 'scene.wgsl', bake: 'scene',
       role: 'game-engine.tfScenePass', roleFb: 'faces: colour + sky mask, z-buffer',
       toggles: [{ key: 'faces', label: 'game-engine.facesOn', fb: 'faces', main: true }] },
-    { id: 'wireP', kind: 'pass', col: 1, row: 2, label: 'wire.wgsl', bake: 'wire',
+    // столбец 3: текстуры граней — кадр движения и полные (пауза, плитки)
+    { id: 'faces', kind: 'tex', col: 3, row: 0 },
+    { id: 'facesZ', kind: 'tex', col: 3, row: 1 },
+    { id: 'facesFull', kind: 'tex', col: 3, row: 2 },
+    { id: 'facesZFull', kind: 'tex', col: 3, row: 3 },
+    // столбец 4: wire.wgsl
+    { id: 'wireP', kind: 'pass', col: 4, row: 0, label: 'wire.wgsl', bake: 'wire',
       role: 'game-engine.tfWirePass', roleFb: 'edges: colour + sky mask, own z-buffer',
       toggles: [
         { key: 'edges', label: 'game-engine.edgesOn', fb: 'edges', main: true },
@@ -81,15 +91,15 @@
         { key: 'wireMesh', label: 'game-engine.wireMesh', fb: 'mesh wireframe' },
         { key: 'wireBoxes', label: 'game-engine.wireBoxes', fb: 'tree boxes' }
       ] },
-    { id: 'presentP', kind: 'pass', col: 1, row: 3, label: 'blit.wgsl', bake: null,
+    // столбец 5: текстуры рёбер — кадр движения и полные (пауза, плитки)
+    { id: 'wire', kind: 'tex', col: 5, row: 0 },
+    { id: 'wireZ', kind: 'tex', col: 5, row: 1 },
+    { id: 'wireFull', kind: 'tex', col: 5, row: 2 },
+    { id: 'wireZFull', kind: 'tex', col: 5, row: 3 },
+    // столбец 6: blit.wgsl (сборка), столбец 7: экран
+    { id: 'presentP', kind: 'pass', col: 6, row: 4, label: 'blit.wgsl', bake: null,
       role: 'game-engine.tfPresentPass', roleFb: 'assembly: faces + edges + sky by z and masks' },
-    { id: 'screen', kind: 'screen', col: 1, row: 4 },
-
-    // столбец 2: полные текстуры (пауза, плитки между кадрами)
-    { id: 'facesFull', kind: 'tex', col: 2, row: 1 },
-    { id: 'facesZFull', kind: 'tex', col: 2, row: 2 },
-    { id: 'wireFull', kind: 'tex', col: 2, row: 3 },
-    { id: 'wireZFull', kind: 'tex', col: 2, row: 4 }
+    { id: 'screen', kind: 'screen', col: 7, row: 4 }
   ];
 
   // Связи проходов: что проход читает (in) и что пишет (out). Стрелки строятся
@@ -132,15 +142,33 @@
     this.frames = 0;           // сколько кадров показано (счётчик в заголовке)
     this.pending = false;      // был отрисован кадр, который ещё не прочитан
     this.busy = false;         // забор уже идёт
+    this.pan = { x: 0, y: 0 }; // сдвиг поля схемы
+    this.panInit = false;      // поле ещё не центрировано
+    this.bounds = null;        // габариты узлов внутри .dg-stage
+    this.drag = null;          // перетаскивание поля мышью/пальцем
 
     var self = this;
     if (this.panel) {
+      this.bindPan();
+      var syncOpen = function () {
+        if (document.body) document.body.classList.toggle('tex-open', !!self.panel.open);
+      };
       // раздел раскрыли — читаем сразу; свернули — забор остановится сам
       this.panel.addEventListener('toggle', function () {
-        if (self.panel.open) self.frame();
+        syncOpen();
+        if (self.panel.open) {
+          self.frame();
+          self.layoutView();
+          requestAnimationFrame(function () { self.layoutView(); });
+        }
       });
+      syncOpen();
       // раздел мог быть раскрыт ещё до нас (браузер помнит состояние)
-      if (this.panel.open) setTimeout(function () { self.frame(); }, 0);
+      if (this.panel.open) setTimeout(function () { self.frame(); self.layoutView(); }, 0);
+      if (window.ResizeObserver && this.map) {
+        this.observer = new ResizeObserver(function () { self.layoutView(); });
+        this.observer.observe(this.map);
+      }
     }
     if (this.btn) {
       this.btn.addEventListener('click', function () {
@@ -174,6 +202,88 @@
 
   TexPanel.prototype.setStatus = function (text) {
     if (this.status) this.status.textContent = text || '';
+  };
+
+  // ---- поле схемы: перетаскивание (pan) -------------------------------------
+
+  // левая кнопка на пустом месте тянет поле; узлы и их элементы не трогаем
+  TexPanel.prototype.bindPan = function () {
+    var self = this;
+    var vp = this.map;
+    if (!vp || vp.__panBound) return;
+    vp.__panBound = true;
+
+    vp.addEventListener('pointerdown', function (e) {
+      if (e.button !== 0) return;
+      var t = e.target;
+      if (t && t.closest && t.closest('.dg-node, .dg-extra, button, a, input')) return;
+      if (!self.panInit) self.layoutView();
+      if (!self.bounds) return;
+      self.drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY,
+        px: self.pan.x, py: self.pan.y };
+      if (vp.setPointerCapture) { try { vp.setPointerCapture(e.pointerId); } catch (err) {} }
+      vp.classList.add('panning');
+      e.preventDefault();
+    });
+    vp.addEventListener('pointermove', function (e) {
+      var d = self.drag;
+      if (!d || d.id !== e.pointerId) return;
+      self.pan.x = d.px + (e.clientX - d.sx);
+      self.pan.y = d.py + (e.clientY - d.sy);
+      self.clampPan();
+      self.applyPan();
+    });
+    function end(e) {
+      var d = self.drag;
+      if (!d || d.id !== e.pointerId) return;
+      self.drag = null;
+      vp.classList.remove('panning');
+      if (vp.releasePointerCapture) { try { vp.releasePointerCapture(e.pointerId); } catch (err) {} }
+    }
+    vp.addEventListener('pointerup', end);
+    vp.addEventListener('pointercancel', end);
+  };
+
+  // первый показ — схема по центру поля; дальше только поправляем сдвиг
+  TexPanel.prototype.layoutView = function () {
+    if (!this.map || !this.bounds) return;
+    var vw = this.map.clientWidth, vh = this.map.clientHeight;
+    if (!vw || !vh) return;
+    if (!this.panInit) {
+      this.panInit = true;
+      var b = this.bounds;
+      // схема шире экрана — открываем ее с левого верхнего края (поток слева направо),
+      // если целиком помещается — по центру поля
+      var bw = b.maxX - b.minX, bh = b.maxY - b.minY;
+      this.pan.x = bw <= vw ? vw / 2 - (b.minX + b.maxX) / 2 : 0;
+      this.pan.y = bh <= vh ? vh / 2 - (b.minY + b.maxY) / 2 : 0;
+    }
+    this.clampPan();
+    this.applyPan();
+  };
+
+  // граница поля: крайний узел можно довести до середины, но не дальше
+  TexPanel.prototype.clampPan = function () {
+    if (!this.map || !this.bounds) return;
+    var vw = this.map.clientWidth, vh = this.map.clientHeight;
+    if (!vw || !vh) return;
+    var b = this.bounds;
+    var minX = vw / 2 - b.maxX, maxX = vw / 2 - b.minX;
+    var minY = vh / 2 - b.maxY, maxY = vh / 2 - b.minY;
+    this.pan.x = Math.max(minX, Math.min(maxX, this.pan.x));
+    this.pan.y = Math.max(minY, Math.min(maxY, this.pan.y));
+  };
+
+  TexPanel.prototype.applyPan = function () {
+    if (!this.map) return;
+    var stage = this.map.querySelector ? this.map.querySelector('.dg-stage') : null;
+    if (stage) {
+      stage.style.transform = 'translate(' + Math.round(this.pan.x) + 'px,' +
+        Math.round(this.pan.y) + 'px)';
+    }
+    var gx = ((this.pan.x % 24) + 24) % 24;
+    var gy = ((this.pan.y % 24) + 24) % 24;
+    this.map.style.backgroundPosition = gx.toFixed(1) + 'px ' + gy.toFixed(1) + 'px';
   };
 
   // состояние сборки шейдера от рендерера: значок на узле
@@ -593,7 +703,16 @@
         w: el.offsetWidth, h: el.offsetHeight };
     });
     var rectById = {};
-    rects.forEach(function (r) { rectById[r.id] = r; });
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    rects.forEach(function (r) {
+      rectById[r.id] = r;
+      if (r.x < minX) minX = r.x;
+      if (r.y < minY) minY = r.y;
+      if (r.x + r.w > maxX) maxX = r.x + r.w;
+      if (r.y + r.h > maxY) maxY = r.y + r.h;
+    });
+    this.bounds = { minX: minX, minY: minY, maxX: maxX, maxY: maxY };
+    this.layoutView();
 
     // разводка: каждая стрелка идёт по своей полосе; полосы и порты раздвигаются,
     // чтобы линии не ложились друг на друга
@@ -693,6 +812,7 @@
 
     this.refreshIcons();
     this.syncPick();
+    this.layoutView();
   };
 
   // ---- обновление узлов ------------------------------------------------------
