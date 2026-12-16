@@ -790,6 +790,8 @@
     this.texTDyn = null; this.viewTDyn = null;
     this.texTFull = null; this.viewTFull = null;
     this.texTSmall = null; this.viewTSmall = null;
+    if (this.pvBuf) { try { this.pvBuf.destroy(); } catch (e) {} }
+    this.pvBuf = null; this.pvSize = 0;
     if (this.skyTex) { try { this.skyTex.destroy(); } catch (e) {} }
     this.skyTex = null; this.skyView = null; this.bgSky = null;
     this.bgDyn = null; this.bgA = null; this.bgB = null;
@@ -996,12 +998,15 @@
     return a;
   }
 
+  // COPY_SRC — не для рисования, а для отладочного раздела «промежуточные
+  // текстуры»: он читает готовое (copyTextureToBuffer) и ничего не перерисовывает
   function tex(device, label, w, h, format) {
     return device.createTexture({
       label: label,
       size: [w, h],
       format: format,
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING |
+        GPUTextureUsage.COPY_SRC
     });
   }
 
@@ -1632,6 +1637,218 @@
     }
 
     this.ensureTextures();
+  };
+
+  // ---- промежуточные текстуры: показать, ничего не перерисовывая -------------
+  // У каждого прохода своя текстура (см. шапку файла): небо, кадр движения,
+  // два полных кадра, проход наполнения и три буфера расстояний. До сих пор их
+  // видел только шейдер-сборщик; теперь их можно посмотреть в панели.
+  //
+  // Сцена при этом НЕ считается заново: текстура копируется в буфер
+  // (copyTextureToBuffer) и раскладывается по пикселям на процессоре — это
+  // чтение того, что уже нарисовано, а не второй проход. Поэтому копия нужна
+  // и в разрешении, и с пометкой COPY_SRC (см. tex).
+  //
+  // kind:
+  //   color — цвет кадра (rgb, предумноженный на маску неба);
+  //   mask  — маска неба из того же кадра (альфа-канал, серым);
+  //   depth — расстояние в метрах (r32float): цвета у числа нет, панель
+  //           раскрашивает его градиентом «близко — жёлтое, далеко — синее»,
+  //           а небо (−1) — ровным серым.
+  //
+  // Две записи могут смотреть в ОДНУ текстуру (кадр движения и его маска):
+  // панель читает их по очереди, но копия одна и та же — это дёшево.
+  var PREVIEW_W = 320;      // ширина образца, px: больше в клетку панели не влезет
+
+  // градиент для чисел без цвета: как у тепловой карты, только наоборот —
+  // близкая поверхность самая яркая, дальняя уходит в тёмно-синее
+  var DEPTH_RAMP = [
+    [253, 231, 37], [159, 202, 58], [38, 150, 120], [49, 78, 140], [46, 12, 84]
+  ];
+  var DEPTH_SKY = [78, 86, 99];   // «здесь небо»: ровный серый, его видно сразу
+
+  function ramp(t, out, o) {
+    if (!(t >= 0)) t = 0;
+    if (t > 1) t = 1;
+    var n = DEPTH_RAMP.length - 1;
+    var x = t * n;
+    var i = Math.floor(x);
+    if (i >= n) i = n - 1;
+    var f = x - i;
+    var a = DEPTH_RAMP[i], b = DEPTH_RAMP[i + 1];
+    out[o] = a[0] + (b[0] - a[0]) * f;
+    out[o + 1] = a[1] + (b[1] - a[1]) * f;
+    out[o + 2] = a[2] + (b[2] - a[2]) * f;
+    out[o + 3] = 255;
+  }
+
+  // что вообще есть в текстурах: id, надпись, откуда брать, как читать.
+  // by — файл шейдера, который сюда пишет: по нему видно, чья это картинка.
+  // Список НЕЗАВИСИМ от схемы в панели (js/ui/textures.js → FLOW): схема его
+  // описывает, а что она не описала — видно последним рядом «не на схеме»
+  Renderer.prototype.previewSources = function () {
+    return [
+      { id: 'sky', label: 'game-engine.texSky', fb: 'sky texture', by: 'sky.wgsl',
+        tex: 'skyTex', kind: 'color' },
+      { id: 'dyn', label: 'game-engine.texDyn', fb: 'moving frame', by: 'scene.wgsl',
+        tex: 'texDyn', kind: 'color' },
+      { id: 'mask', label: 'game-engine.texMask', fb: 'sky mask (a)', by: 'scene.wgsl',
+        tex: 'texDyn', kind: 'mask' },
+      { id: 'fullA', label: 'game-engine.texFullA', fb: 'full frame A', by: 'blit.wgsl',
+        tex: 'texA', kind: 'color' },
+      { id: 'fullB', label: 'game-engine.texFullB', fb: 'full frame B', by: 'blit.wgsl',
+        tex: 'texB', kind: 'color' },
+      { id: 'small', label: 'game-engine.texSmall', fb: 'fill pass', by: 'scene.wgsl',
+        tex: 'texSmall', kind: 'color' },
+      { id: 'distDyn', label: 'game-engine.texDistDyn', fb: 'distance, moving', by: 'scene.wgsl',
+        tex: 'texTDyn', kind: 'depth' },
+      { id: 'distFull', label: 'game-engine.texDistFull', fb: 'distance, full', by: 'scene.wgsl',
+        tex: 'texTFull', kind: 'depth' },
+      { id: 'distSmall', label: 'game-engine.texDistSmall', fb: 'distance, fill pass', by: 'scene.wgsl',
+        tex: 'texTSmall', kind: 'depth' }
+    ];
+  };
+
+  // Прочитать одну текстуру в образец для панели.
+  // Возвращает { id, w, h, pix, src:[w,h], fmt, by, note, empty, allSky } или null
+  // (текстуры ещё нет). pix — Uint8ClampedArray RGBA, готовый для ImageData:
+  // панель кладёт его в маленький canvas как есть, без второй перерисовки кадра.
+  // empty — сюда ещё не писали; allSky — писали, но поверхностей нет (только небо).
+  Renderer.prototype.previewGrab = async function (id) {
+    var src = null;
+    var list = this.previewSources();
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].id === id) { src = list[i]; break; }
+    }
+    if (!src) return null;
+    var t = this[src.tex];
+    if (!t || !this.device) return null;
+
+    var device = this.device;
+    var w = t.width, h = t.height;
+    var bpr = Math.ceil(w * 4 / 256) * 256;   // строки буфера выравниваются на 256 Б
+    var bytes = bpr * h;
+
+    // буфер под копию живёт между чтениями: создавать 12 МБ заново каждый раз незачем
+    var buf = this.pvBuf;
+    if (!buf || this.pvSize < bytes) {
+      if (buf) { try { buf.destroy(); } catch (e) {} }
+      buf = device.createBuffer({
+        label: 'preview (readback)',
+        size: bytes,
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ
+      });
+      this.pvBuf = buf;
+      this.pvSize = bytes;
+    }
+
+    // копия — это не проход: та же текстура, тот же кадр, просто в память процессора
+    var enc = device.createCommandEncoder({ label: 'preview' });
+    enc.copyTextureToBuffer({ texture: t },
+      { buffer: buf, bytesPerRow: bpr, rowsPerImage: h },
+      { width: w, height: h, depthOrArrayLayers: 1 });
+    device.queue.submit([enc.finish()]);
+
+    var raw = null;
+    try {
+      await buf.mapAsync(GPUMapMode.READ);
+      raw = new Uint8Array(buf.getMappedRange().slice(0));
+    } catch (e) {
+      return null;          // устройство потеряно или очередь не отвечает — показать нечего
+    } finally {
+      try { buf.unmap(); } catch (e) {}
+    }
+
+    // Прореживание: берём каждый step-й пиксель. Художественного уменьшения
+    // здесь не нужно: у отладочного образца важна честная точка, а не сглаживание
+    var step = Math.max(1, Math.ceil(w / PREVIEW_W));
+    var ow = Math.max(1, Math.ceil(w / step));
+    var oh = Math.max(1, Math.ceil(h / step));
+    var pix = new Uint8ClampedArray(ow * oh * 4);
+    var bgra = t.format === 'bgra8unorm' || t.format === 'bgra8unorm-srgb';
+    var depth = src.kind === 'depth';
+    var note = '';
+    var empty = false;
+    var allSky = false;
+
+    if (depth) {
+      // Расстояния в метрах. Шкала ЛОГАРИФМИЧЕСКАЯ: лучи до пола дают 3…150 м,
+      // и на прямой шкале всё близкое сбивается в один жёлтый — на логарифме
+      // соседние поверхности опять разные цвета.
+      //
+      // Три значения в буфере разные по смыслу, и путать их нельзя:
+      //   > 0 — есть поверхность (её и красим градиентом),
+      //   −1  — проход был, но луч ушёл в небо (серое),
+      //   0   — сюда ещё не писали (тёмное, «проход не рисовал»).
+      var f32 = new Float32Array(raw.buffer, 0, raw.length >> 2);
+      var lo = Infinity, hi = -Infinity, hits = 0, skyHits = 0;
+      for (var y0 = 0; y0 < oh; y0++) {
+        var row0 = Math.min(h - 1, y0 * step) * (bpr >> 2);
+        for (var x0 = 0; x0 < ow; x0++) {
+          var v0 = f32[row0 + Math.min(w - 1, x0 * step)];
+          if (v0 > 1e-6) {
+            hits += 1;
+            if (v0 < lo) lo = v0;
+            if (v0 > hi) hi = v0;
+          } else if (v0 < -1e-6) {
+            skyHits += 1;
+          }
+        }
+      }
+      empty = hits === 0 && skyHits === 0;     // ни одной записи — проход сюда не писал
+      allSky = hits === 0 && skyHits > 0;      // проход был, но поверхностей не нашёл
+      var lmin = 0, lspan = 1;
+      if (hits > 0) {
+        lmin = Math.log(Math.max(lo, 1e-4));
+        var lmax = Math.log(Math.max(hi, lo * 1.0001));
+        lspan = (lmax - lmin) || 1;
+        note = lo.toFixed(2) + ' … ' + hi.toFixed(1) + ' m';
+      }
+      for (var y1 = 0; y1 < oh; y1++) {
+        var row1 = Math.min(h - 1, y1 * step) * (bpr >> 2);
+        for (var x1 = 0; x1 < ow; x1++) {
+          var v1 = f32[row1 + Math.min(w - 1, x1 * step)];
+          var o1 = (y1 * ow + x1) * 4;
+          if (v1 > 1e-6) {
+            ramp((Math.log(v1) - lmin) / lspan, pix, o1);
+          } else if (v1 < -1e-6) {
+            pix[o1] = DEPTH_SKY[0]; pix[o1 + 1] = DEPTH_SKY[1];
+            pix[o1 + 2] = DEPTH_SKY[2]; pix[o1 + 3] = 255;
+          } else {
+            // пустая текстура / точка вне записи — не красим вовсе:
+            // иначе она выглядит как «всё рядом»
+            pix[o1] = 26; pix[o1 + 1] = 30; pix[o1 + 2] = 38; pix[o1 + 3] = 255;
+          }
+        }
+      }
+    } else {
+      // Цветные кадры. Пустая (только что созданная) текстура — сплошные нули:
+      // проход сюда ещё не писал, и это видно в подписи, а не чёрной клеткой без слов.
+      var any = false;
+      for (var y2 = 0; y2 < oh; y2++) {
+        var row2 = Math.min(h - 1, y2 * step) * bpr;
+        for (var x2 = 0; x2 < ow; x2++) {
+          var o = row2 + Math.min(w - 1, x2 * step) * 4;
+          var q = (y2 * ow + x2) * 4;
+          var c0 = raw[o], c1 = raw[o + 1], c2 = raw[o + 2], c3 = raw[o + 3];
+          var r = bgra ? c2 : c0;
+          var g = c1;
+          var b = bgra ? c0 : c2;
+          if (!any && (c0 | c1 | c2 | c3) !== 0) any = true;
+          if (src.kind === 'mask') {
+            // маска неба: 255 — небо, 0 — тело. Серым, без всякой раскраски
+            pix[q] = c3; pix[q + 1] = c3; pix[q + 2] = c3; pix[q + 3] = 255;
+          } else {
+            // цвет уже предумножен на маску (см. шапку файла): показываем как есть
+            pix[q] = r; pix[q + 1] = g; pix[q + 2] = b; pix[q + 3] = 255;
+          }
+        }
+      }
+      empty = !any;
+    }
+
+    return { id: id, w: ow, h: oh, pix: pix, src: [w, h], fmt: t.format,
+      by: src.by || '', note: note, empty: empty, allSky: allSky };
   };
 
   GE.PARAMS_FLOATS = PARAMS_FLOATS;

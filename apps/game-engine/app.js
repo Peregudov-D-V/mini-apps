@@ -7,6 +7,9 @@
   var canvas = document.getElementById('gpu-canvas');
   var hud = new GE.HUD();
   var panels = new GE.Panels();
+  // раздел «промежуточные текстуры»: показывает то, что уже нарисовано проходами
+  // (небо, кадр тел, маску, буферы расстояний) — без повторного рендера сцены
+  var texPanel = new GE.TexPanel();
 
   var renderer = null;
   var camera = null;
@@ -52,7 +55,7 @@
   // Версия ЭТОГО файла. Поднимается вместе с app.json: страница сравнивает её
   // с версией на сервере и, если они разные, значит в браузере остался старый
   // код из кеша — тогда кеш чистится и страница перезагружается сама (syncBuild).
-  var BUILD = '1.34.4';
+  var BUILD = '1.35.1';
 
   // какие старые ползунки переехали в сцену-стенд при миграции
   var LEGACY_SCENE_KEYS = ['sunHeight', 'speed', 'exposure'];
@@ -523,6 +526,8 @@
     panels.buildGfx(gfx, applyGfx);
     // раздел для замеров: ожидание экрана, пределы линий, пресет «только каркас»
     panels.buildPerf(gfx, applyGfx);
+    // промежуточные текстуры: рендерер меняется после перезапуска, поэтому — функцией
+    texPanel.attach(function () { return renderer; });
     panels.buildSceneList(defs, startSceneId, switchScene);
 
     hud.onPause(function (value) {

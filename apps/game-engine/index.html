@@ -77,6 +77,20 @@
     <div class="metric"><span class="k" data-i18n="game-engine.upload">cpu → gpu</span><span class="v" id="m-up">—</span></div>
   </div>
 
+  <details class="panel tex-panel" id="tex-panel">
+    <summary>
+      <span class="tex-title" data-i18n="game-engine.texPanel">Intermediate textures</span>
+      <span class="tex-count" id="tex-status"></span>
+    </summary>
+    <p class="sub" data-i18n="game-engine.texNote">the diagram shows every pass: on the left where it takes data from (the CPU or the GPU), in the middle the shader, on the right the texture it draws. The last node is the screen. Nothing is rendered again: the nodes are the finished textures read back as they are</p>
+    <div id="tex-flow" class="tex-flow"></div>
+    <p class="note" data-i18n="game-engine.tfRule">the diagram comes from the FLOW list in js/ui/textures.js: a new pass or texture is added there, not drawn by hand</p>
+    <p class="note" id="tex-hint" data-i18n="game-engine.texHint">one texture per step, four times a second: reading a frame back from the GPU is a copy, not a second render</p>
+    <div class="row-actions">
+      <button id="tex-refresh" class="ghost" type="button" data-i18n="game-engine.texRefresh">Read all again</button>
+    </div>
+  </details>
+
   <section class="panel">
     <h2 data-i18n="game-engine.scene">Scene</h2>
     <p class="sub" data-i18n="game-engine.sceneNote">a scene brings its own objects, environment and camera</p>
@@ -162,6 +176,7 @@
 <script src="js/ui/hud.js"></script>
 <script src="js/ui/touch.js"></script>
 <script src="js/ui/panels.js"></script>
+<script src="js/ui/textures.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
