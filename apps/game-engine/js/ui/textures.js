@@ -15,9 +15,14 @@
      • столбец 7 — экран, финальный рендер.
      На узлах шейдеров — выключатели и значок сборки (печётся ✓ провал).
 
-   Раздел раскрывается на весь экран; схема лежит на поле, которое можно
-   двигать: левая кнопка мыши на пустом месте тянет поле (pan). Поле условно
-   бесконечное, граница — когда самый крайний узел доведён до середины поля.
+   Раздел раскрывается на весь экран (плашка-заголовок кликабельна по всей
+   ширине); схема лежит на поле, которое можно двигать: левая кнопка мыши на
+   пустом месте тянет поле (pan), колесо мыши — зум к курсору (0.4×–2×). Поле
+   условно бесконечное, граница — когда самый крайний узел доведён до середины
+   поля. В правом верхнем углу — окно основного вида (живая картинка холста
+   движка), его размер меняется за левый нижний угол. В левом нижнем углу —
+   кнопка фокуса на узле «экран» (зум 1×) и «?» со справкой (три абзаца,
+   открывается по нажатию).
 
    Значок у имени текстуры говорит, когда она обновляется:
      ↻ кадр    — каждый отрисованный кадр;
@@ -58,6 +63,7 @@
   var ROW_GAP = 26;      // зазор между рядами
   var PAD = 28;
   var COLS = 8, ROWS = 5;
+  var ZOOM_MIN = 0.4, ZOOM_MAX = 2.0;   // пределы зума колёсиком
 
   // Узлы схемы. kind:
   //   pass — шейдер-проход (связи — в LINKS; bake — чей значок сборки,
@@ -127,7 +133,13 @@
     this.panel = document.getElementById('tex-panel');
     this.map = document.getElementById('tex-flow');
     this.status = document.getElementById('tex-status');
-    this.btn = document.getElementById('tex-refresh');
+    this.pip = document.getElementById('tex-pip');
+    this.pipCanvas = document.getElementById('tex-pip-canvas');
+    this.pipCtx = this.pipCanvas ? this.pipCanvas.getContext('2d') : null;
+    this.pipGrip = document.getElementById('tex-pip-grip');
+    this.helpBtn = document.getElementById('tex-help-btn');
+    this.helpPop = document.getElementById('tex-help-pop');
+    this.focusBtn = document.getElementById('tex-focus');
 
     this.getRenderer = null;   // app.js: () => текущий renderer (после перезапуска он новый)
     this.getGfx = null;        // app.js: () => настройки рендера (gfx)
@@ -143,6 +155,7 @@
     this.pending = false;      // был отрисован кадр, который ещё не прочитан
     this.busy = false;         // забор уже идёт
     this.pan = { x: 0, y: 0 }; // сдвиг поля схемы
+    this.zoom = 1;             // масштаб поля (колесо мыши)
     this.panInit = false;      // поле ещё не центрировано
     this.bounds = null;        // габариты узлов внутри .dg-stage
     this.drag = null;          // перетаскивание поля мышью/пальцем
@@ -150,6 +163,8 @@
     var self = this;
     if (this.panel) {
       this.bindPan();
+      this.bindPip();
+      this.bindTools();
       var syncOpen = function () {
         if (document.body) document.body.classList.toggle('tex-open', !!self.panel.open);
       };
@@ -160,22 +175,20 @@
           self.frame();
           self.layoutView();
           requestAnimationFrame(function () { self.layoutView(); });
+        } else if (self.helpPop) {
+          self.helpPop.hidden = true;
         }
       });
       syncOpen();
       // раздел мог быть раскрыт ещё до нас (браузер помнит состояние)
       if (this.panel.open) setTimeout(function () { self.frame(); self.layoutView(); }, 0);
       if (window.ResizeObserver && this.map) {
-        this.observer = new ResizeObserver(function () { self.layoutView(); });
+        this.observer = new ResizeObserver(function () {
+          self.layoutView();
+          self.fitPip();
+        });
         this.observer.observe(this.map);
       }
-    }
-    if (this.btn) {
-      this.btn.addEventListener('click', function () {
-        if (self.panel && !self.panel.open) self.panel.open = true;
-        self.frames = 0;
-        self.frame();
-      });
     }
   }
 
@@ -242,6 +255,115 @@
     }
     vp.addEventListener('pointerup', end);
     vp.addEventListener('pointercancel', end);
+
+    // колесо мыши — зум к курсору
+    vp.addEventListener('wheel', function (e) {
+      if (!self.bounds) return;
+      if (!self.panInit) self.layoutView();
+      e.preventDefault();
+      var dy = e.deltaY || 0;
+      if (e.deltaMode === 1) dy *= 16;
+      else if (e.deltaMode === 2) dy *= 400;
+      var old = self.zoom;
+      var k = Math.exp(-dy * 0.0015);
+      var z = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, old * k));
+      if (Math.abs(z - old) < 0.0001) return;
+      var rect = vp.getBoundingClientRect();
+      var cx = e.clientX - rect.left, cy = e.clientY - rect.top;
+      var wx = (cx - self.pan.x) / old, wy = (cy - self.pan.y) / old;
+      self.zoom = z;
+      self.pan.x = cx - wx * z;
+      self.pan.y = cy - wy * z;
+      self.clampPan();
+      self.applyPan();
+    }, { passive: false });
+  };
+
+  // окно основного вида: размер тянется за левый нижний угол
+  TexPanel.prototype.bindPip = function () {
+    var self = this;
+    var pip = this.pip, grip = this.pipGrip;
+    if (!pip || !grip || grip.__pipBound) return;
+    grip.__pipBound = true;
+    var drag = null;
+    grip.addEventListener('pointerdown', function (e) {
+      if (e.button !== 0) return;
+      drag = { id: e.pointerId, x: e.clientX, y: e.clientY,
+        w: pip.offsetWidth, h: pip.offsetHeight };
+      if (grip.setPointerCapture) { try { grip.setPointerCapture(e.pointerId); } catch (err) {} }
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    grip.addEventListener('pointermove', function (e) {
+      if (!drag || drag.id !== e.pointerId) return;
+      var box = self.map ? self.map.getBoundingClientRect()
+        : { width: window.innerWidth, height: window.innerHeight };
+      var maxW = Math.max(160, box.width - 24), maxH = Math.max(90, box.height - 24);
+      var w = drag.w - (e.clientX - drag.x);
+      var h = drag.h + (e.clientY - drag.y);
+      w = Math.max(160, Math.min(maxW, w));
+      h = Math.max(90, Math.min(maxH, h));
+      pip.style.width = Math.round(w) + 'px';
+      pip.style.height = Math.round(h) + 'px';
+    });
+    function end(e) {
+      if (!drag || drag.id !== e.pointerId) return;
+      drag = null;
+      if (grip.releasePointerCapture) { try { grip.releasePointerCapture(e.pointerId); } catch (err) {} }
+    }
+    grip.addEventListener('pointerup', end);
+    grip.addEventListener('pointercancel', end);
+  };
+
+  // окно основного вида не вылезает за поле при уменьшении окна
+  TexPanel.prototype.fitPip = function () {
+    if (!this.pip || !this.map) return;
+    var box = this.map.getBoundingClientRect();
+    if (!box.width || !box.height) return;
+    var w = Math.min(this.pip.offsetWidth, Math.max(160, box.width - 24));
+    var h = Math.min(this.pip.offsetHeight, Math.max(90, box.height - 24));
+    this.pip.style.width = Math.round(Math.max(160, w)) + 'px';
+    this.pip.style.height = Math.round(Math.max(90, h)) + 'px';
+  };
+
+  // кнопки в левом нижнем углу: фокус на узле «экран» и справка по нажатию
+  TexPanel.prototype.bindTools = function () {
+    var self = this;
+    if (this.focusBtn) {
+      this.focusBtn.addEventListener('click', function (e) {
+        e.preventDefault();
+        self.focusScreen();
+      });
+    }
+    if (this.helpBtn && this.helpPop) {
+      this.helpBtn.addEventListener('click', function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        self.helpPop.hidden = !self.helpPop.hidden;
+      });
+      document.addEventListener('pointerdown', function (e) {
+        if (self.helpPop.hidden) return;
+        var t = e.target;
+        if (t && ((self.helpBtn.contains && self.helpBtn.contains(t)) ||
+                  (self.helpPop.contains && self.helpPop.contains(t)))) return;
+        self.helpPop.hidden = true;
+      });
+    }
+  };
+
+  // фокус на узле «экран» с изначальным зумом (1×)
+  TexPanel.prototype.focusScreen = function () {
+    if (!this.map || !this.bounds) return;
+    var el = this.nodes && this.nodes.screen;
+    if (!el) return;
+    var vw = this.map.clientWidth, vh = this.map.clientHeight;
+    if (!vw || !vh) return;
+    this.panInit = true;
+    this.zoom = 1;
+    this.pan.x = vw / 2 - (el.offsetLeft + el.offsetWidth / 2);
+    this.pan.y = vh / 2 - (el.offsetTop + el.offsetHeight / 2);
+    this.clampPan();
+    this.applyPan();
   };
 
   // первый показ — схема по центру поля; дальше только поправляем сдвиг
@@ -251,6 +373,7 @@
     if (!vw || !vh) return;
     if (!this.panInit) {
       this.panInit = true;
+      this.zoom = 1;
       var b = this.bounds;
       // схема шире экрана — открываем ее с левого верхнего края (поток слева направо),
       // если целиком помещается — по центру поля
@@ -267,9 +390,9 @@
     if (!this.map || !this.bounds) return;
     var vw = this.map.clientWidth, vh = this.map.clientHeight;
     if (!vw || !vh) return;
-    var b = this.bounds;
-    var minX = vw / 2 - b.maxX, maxX = vw / 2 - b.minX;
-    var minY = vh / 2 - b.maxY, maxY = vh / 2 - b.minY;
+    var b = this.bounds, z = this.zoom;
+    var minX = vw / 2 - z * b.maxX, maxX = vw / 2 - z * b.minX;
+    var minY = vh / 2 - z * b.maxY, maxY = vh / 2 - z * b.minY;
     this.pan.x = Math.max(minX, Math.min(maxX, this.pan.x));
     this.pan.y = Math.max(minY, Math.min(maxY, this.pan.y));
   };
@@ -279,11 +402,38 @@
     var stage = this.map.querySelector ? this.map.querySelector('.dg-stage') : null;
     if (stage) {
       stage.style.transform = 'translate(' + Math.round(this.pan.x) + 'px,' +
-        Math.round(this.pan.y) + 'px)';
+        Math.round(this.pan.y) + 'px) scale(' + this.zoom.toFixed(4) + ')';
     }
-    var gx = ((this.pan.x % 24) + 24) % 24;
-    var gy = ((this.pan.y % 24) + 24) % 24;
-    this.map.style.backgroundPosition = gx.toFixed(1) + 'px ' + gy.toFixed(1) + 'px';
+    var cell = 24 * this.zoom;
+    this.map.style.backgroundSize = cell.toFixed(2) + 'px ' + cell.toFixed(2) + 'px';
+    this.map.style.backgroundPosition = this.pan.x.toFixed(1) + 'px ' + this.pan.y.toFixed(1) + 'px';
+  };
+
+  // живая картинка основного вида в окне PiP (правый верхний угол):
+  // готовый образец previewAll — выбранная текстура или финальная сборка
+  // (сам холст движка рисовать в 2d-канву нельзя надёжно: WebGPU-снимок
+  // отдаёт пустоту вне кадра)
+  TexPanel.prototype.paintPip = function (res) {
+    var cv = this.pipCanvas, ctx = this.pipCtx;
+    if (!cv || !ctx || !res || !res.got) return;
+    var r = this.renderer();
+    var viewId = r ? (r.viewId || null) : null;
+    var g = (viewId && res.got[viewId]) ? res.got[viewId] : res.got.screen;
+    if (!g || !g.pix || !g.w || !g.h) return;
+    var src = this.pipSrc || (this.pipSrc = document.createElement('canvas'));
+    if (src.width !== g.w || src.height !== g.h) { src.width = g.w; src.height = g.h; }
+    try {
+      src.getContext('2d').putImageData(new ImageData(g.pix, g.w, g.h), 0, 0);
+    } catch (e) { return; }
+    var dpr = window.devicePixelRatio || 1;
+    var cw = Math.max(1, Math.round(cv.clientWidth * dpr));
+    var ch = Math.max(1, Math.round(cv.clientHeight * dpr));
+    if (cv.width !== cw || cv.height !== ch) { cv.width = cw; cv.height = ch; }
+    var s = Math.min(cw / g.w, ch / g.h);
+    var dw = Math.round(g.w * s), dh = Math.round(g.h * s);
+    ctx.clearRect(0, 0, cw, ch);
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(src, Math.round((cw - dw) / 2), Math.round((ch - dh) / 2), dw, dh);
   };
 
   // состояние сборки шейдера от рендерера: значок на узле
@@ -363,6 +513,7 @@
       var res = null;
       try { res = await r.previewAll(); } catch (e) { res = null; }
       if (!this.panel.open) break;      // закрыли, пока читали
+      this.paintPip(res);
       if (res) {
         this.paint(res);
         this.frames += 1;

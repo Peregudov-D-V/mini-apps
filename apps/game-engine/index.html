@@ -83,11 +83,18 @@
     </summary>
     <div class="tex-body">
       <div id="tex-flow" class="tex-flow"></div>
-      <p class="sub" data-i18n="game-engine.texNote">the block diagram of the render: sky, faces and edges draw their own textures, the frame is assembled from them (paused — through fill passes into a high-resolution full frame), the last node is the final render. Images refresh on every drawn frame and are never rendered again: they are the finished textures read back as they are</p>
-      <p class="note" data-i18n="game-engine.tfRule">the diagram comes from the NODES and LINKS lists in js/ui/textures.js: a new pass or texture is added there, not drawn by hand</p>
-      <p class="note" id="tex-hint" data-i18n="game-engine.texHint">images refresh on every drawn frame: one readback per frame, only while this section is open (folded — no copies at all)</p>
-      <div class="row-actions">
-        <button id="tex-refresh" class="ghost" type="button" data-i18n="game-engine.texRefresh">Read all again</button>
+      <div class="tex-pip" id="tex-pip" data-i18n-title="game-engine.texPip">
+        <canvas id="tex-pip-canvas"></canvas>
+        <span class="tex-pip-grip" id="tex-pip-grip" data-i18n-title="game-engine.texPipResize"></span>
+      </div>
+      <div class="tex-tools" id="tex-tools">
+        <div class="tex-help-pop" id="tex-help-pop" hidden>
+          <p class="tex-help-p" data-i18n="game-engine.texNote">the block diagram of the render: sky, faces and edges draw their own textures, the frame is assembled from them (paused — through fill passes into a high-resolution full frame), the last node is the final render. Images refresh on every drawn frame and are never rendered again: they are the finished textures read back as they are</p>
+          <p class="tex-help-p" data-i18n="game-engine.tfRule">the diagram comes from the NODES and LINKS lists in js/ui/textures.js: a new pass or texture is added there, not drawn by hand</p>
+          <p class="tex-help-p" id="tex-hint" data-i18n="game-engine.texHint">images refresh on every drawn frame: one readback per frame, only while this section is open (folded — no copies at all)</p>
+        </div>
+        <button id="tex-focus" class="tex-tool" type="button" data-i18n-title="game-engine.texFocus" data-i18n-aria="game-engine.texFocus" aria-label="Focus the screen node">⌖</button>
+        <button id="tex-help-btn" class="tex-tool" type="button" data-i18n-title="game-engine.texHelp" data-i18n-aria="game-engine.texHelp" aria-label="About the diagram">?</button>
       </div>
     </div>
   </details>

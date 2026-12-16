@@ -274,21 +274,22 @@ select:hover{border-color:var(--cyan)}
    Узлы стоят в сетке (col/row), связи — стрелки поверх.
    Картинки в узлах — не второй рендер, а чтение тех же текстур
    (см. js/gfx/renderer.js → previewAll) */
-.tex-panel{padding:10px 14px 12px}
+.tex-panel{padding:0}
 body.tex-open{overflow:hidden}
 .tex-panel[open]{
   position:fixed;inset:0;z-index:80;margin:0;border:0;border-radius:0;
-  background:var(--panel);overflow:hidden;padding:10px 14px 12px;gap:8px;
-  display:flex;flex-direction:column;
+  background:var(--panel);overflow:hidden;padding:0;display:block;
 }
-.tex-body{display:flex;flex-direction:column;gap:8px;min-height:0}
+.tex-body{position:relative;min-height:0}
 /* <details> не отдаёт внутреннему блоку высоту флекса — ставим его под шапкой */
-.tex-panel[open] .tex-body{position:absolute;left:14px;right:14px;top:43px;bottom:12px}
+.tex-panel[open] .tex-body{position:absolute;left:14px;right:14px;top:45px;bottom:12px;
+  display:flex;flex-direction:column}
 .tex-panel>summary{
-  display:flex;align-items:baseline;gap:10px;cursor:pointer;list-style:none;
-  font-size:12px;letter-spacing:.16em;text-transform:uppercase;color:var(--dim);font-weight:600;
+  display:flex;align-items:baseline;gap:10px;width:100%;box-sizing:border-box;cursor:pointer;list-style:none;
+  padding:10px 14px;font-size:12px;letter-spacing:.16em;text-transform:uppercase;color:var(--dim);
+  font-weight:600;user-select:none;-webkit-user-select:none;
 }
-.tex-panel[open]>summary{flex:0 0 auto;padding-bottom:6px;border-bottom:1px solid var(--line-soft)}
+.tex-panel[open]>summary{padding:10px 14px 8px;border-bottom:1px solid var(--line-soft)}
 .tex-panel>summary::-webkit-details-marker{display:none}
 .tex-panel>summary::before{content:"\25B8";color:var(--cyan);font-size:12px}
 .tex-panel[open]>summary::before{content:"\25BE"}
@@ -304,6 +305,32 @@ body.tex-open{overflow:hidden}
   cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}
 .tex-flow.panning{cursor:grabbing}
 .dg-stage{position:absolute;left:0;top:0;transform-origin:0 0;will-change:transform}
+
+/* окно основного вида (PiP) в правом верхнем углу схемы: живая картинка
+   холста движка; размер меняется перетаскиванием за левый нижний угол */
+.tex-pip{position:absolute;top:10px;right:10px;z-index:7;width:320px;height:200px;
+  border:1px solid var(--line);border-radius:10px;background:var(--bg);overflow:hidden;
+  box-shadow:0 10px 28px rgba(0,0,0,.5)}
+.tex-pip canvas{display:block;width:100%;height:100%;object-fit:contain;background:var(--bg);
+  pointer-events:none}
+.tex-pip-grip{position:absolute;left:3px;bottom:3px;width:18px;height:18px;
+  border-left:2px solid var(--cyan);border-bottom:2px solid var(--cyan);border-bottom-left-radius:5px;
+  opacity:.55;cursor:nesw-resize;touch-action:none}
+.tex-pip-grip:hover{opacity:1}
+
+/* кнопки в левом нижнем углу поля: фокус на узле «экран» и справка */
+.tex-tools{position:absolute;left:10px;bottom:10px;z-index:8;display:flex;gap:6px;align-items:flex-end}
+.tex-tool{width:34px;height:34px;min-height:0;padding:0;flex:0 0 auto;display:flex;align-items:center;
+  justify-content:center;border-radius:50%;border:1px solid var(--line);background:var(--panel);
+  color:var(--cyan);font-family:inherit;font-size:16px;font-weight:600;line-height:1;cursor:pointer;
+  box-shadow:0 4px 14px rgba(0,0,0,.4)}
+.tex-tool:hover{border-color:var(--cyan);color:var(--tx)}
+.tex-help-pop{position:absolute;left:0;bottom:44px;width:min(620px,calc(100vw - 36px));max-height:55vh;
+  overflow:auto;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--panel);
+  box-shadow:0 10px 30px rgba(0,0,0,.55);z-index:9}
+.tex-help-pop[hidden]{display:none}
+.tex-help-p{margin:0 0 8px;font-size:12px;line-height:1.45;color:var(--dim)}
+.tex-help-p:last-child{margin-bottom:0}
 .dg-edges{position:absolute;left:0;top:0;pointer-events:none}
 .dg-edges path{fill:none;stroke-width:1.4;opacity:.75}
 .dg-edges path.e-pass{stroke:var(--cyan);opacity:.65}
