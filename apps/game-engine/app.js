@@ -55,7 +55,7 @@
   // Версия ЭТОГО файла. Поднимается вместе с app.json: страница сравнивает её
   // с версией на сервере и, если они разные, значит в браузере остался старый
   // код из кеша — тогда кеш чистится и страница перезагружается сама (syncBuild).
-  var BUILD = '1.37.0';
+  var BUILD = '1.38.0';
 
   // какие старые ползунки переехали в сцену-стенд при миграции
   var LEGACY_SCENE_KEYS = ['sunHeight', 'speed', 'exposure'];
@@ -75,10 +75,17 @@
     var rawGfx = GE.Store.raw('gfx');
     var saved = null;
     try { saved = rawGfx ? JSON.parse(rawGfx) : null; } catch (e) { saved = null; }
-    if (!saved || saved.v !== 2) {
+    if (!saved || saved.v !== 4) {
       var cur = panels.readGfx();
-      cur.auto = 1;
-      cur.v = 2;
+      // авто-масштаб стал включённым по умолчанию: у очень старых настроек поля v
+      // нет — включаем его один раз, дальше уважаем выбор человека
+      if (!saved || saved.v !== 2) cur.auto = 1;
+      // v4: рубильник «objects» (тела целиком) разошёлся на два прохода — грани и рёбра
+      if (saved && saved.objects !== undefined && saved.objects < 0.5) {
+        cur.faces = 0;
+        cur.edges = 0;
+      }
+      cur.v = 4;
       panels.saveGfx(cur);
     }
 
@@ -110,15 +117,26 @@
     GE.Store.drop('settings');
   }
 
+  // Есть ли что рисовать рёбрами (общий рубильник + хоть одна группа).
+  // То же правило, что в js/scene/pack.js → counts.w биты 1–3.
+  function wireWanted() {
+    if (!gfx || !(gfx.edges > 0.5)) return false;
+    return (gfx.wirePrims === undefined || gfx.wirePrims > 0.5) ||
+      (gfx.wireMesh === undefined || gfx.wireMesh > 0.5) || (gfx.wireBoxes > 0.5);
+  }
+
   // ---- настройки рендера поменялись: масштаб кадра и замеры заново ----
   function applyGfx() {
-    // Рубильники проходов живут в рендерере; включили тела после отказа —
-    // даём несобравшемуся шейдеру ещё один заход.
-    var wasObjects = renderer.objectsOn;
-    renderer.objectsOn = gfx.objects === undefined ? true : gfx.objects > 0.5;
+    // Рубильники проходов — у рендерера; выключенный шейдер не собирается, а
+    // включённый после отказа получает ещё один заход (retryScene / ensureSkyShader).
     renderer.skyOn = gfx.sky === undefined ? true : gfx.sky > 0.5;
-    if (!wasObjects && renderer.objectsOn) renderer.retryScene();
-    hud.setBake(bakeLine());   // рубильники — часть строки «запекание: небо · тела»
+    renderer.facesOn = gfx.faces === undefined ? true : gfx.faces > 0.5;
+    renderer.wireOn = wireWanted();
+    renderer.objectsOn = renderer.facesOn || renderer.wireOn;
+    if (renderer.skyOn) renderer.ensureSkyShader();
+    if (renderer.facesOn || renderer.wireOn) renderer.retryScene();
+    // галочки на узлах схемы повторяют настройки (после «Сброса», пресета, сбоя)
+    if (texPanel.sync) texPanel.sync(gfx);
 
     renderer.pixelScale = clampScale(gfx.scale);
     renderer.resize();
@@ -137,6 +155,14 @@
   // отладочная строка поверх кадра: коротко и латиницей, чтобы не мешать переводу
   function debugText(counts) {
     var s = perf.stats;
+    // подпись показа: на экране сейчас промежуточная текстура вместо финального кадра
+    var viewLine = '';
+    if (renderer.viewId) {
+      var list = renderer.previewSources();
+      var fb = renderer.viewId;
+      for (var vi = 0; vi < list.length; vi++) if (list[vi].id === renderer.viewId) fb = list[vi].fb || fb;
+      viewLine = 'view: ' + fb + '\n';
+    }
     var gpuMs = (s.gpu === null || s.gpu === undefined) ? '—' : s.gpu.toFixed(2);
     var occ = s.occ > 0 ? Math.round(s.occ) + '%' : '—';
     var state = mode === 'static' ? ' · idle'
@@ -153,7 +179,7 @@
         (auto ? auto.report() + ' · ' : '') +
         renderer.pixelScale.toFixed(2) + '× / ' + clampScale(gfx.scale).toFixed(2) + '×'
       : 'off · ' + clampScale(gfx.scale).toFixed(2) + '×';
-    return 'fps ' + s.fps.toFixed(0) + ' · ' + s.avg.toFixed(1) + ' ms\n' +
+    return viewLine + 'fps ' + s.fps.toFixed(0) + ' · ' + s.avg.toFixed(1) + ' ms\n' +
       'p95 ' + s.p95.toFixed(1) + ' · max ' + s.worst.toFixed(1) +
       // разбивка кадра: cpu — работа страницы, wait — сколько шейдер держал ядро.
       // Рывок видно по тому, что выросло: cpu (страница) или wait (геймкарта)
@@ -526,8 +552,12 @@
     panels.buildGfx(gfx, applyGfx);
     // раздел для замеров: ожидание экрана, пределы линий, пресет «только каркас»
     panels.buildPerf(gfx, applyGfx);
-    // промежуточные текстуры: рендерер меняется после перезапуска, поэтому — функцией
-    texPanel.attach(function () { return renderer; });
+    // промежуточные текстуры: рендерер меняется после перезапуска, поэтому — функцией;
+    // галочки на узлах схемы меняют те же настройки рендера (gfx), что и панель
+    texPanel.attach(function () { return renderer; }, function () { return gfx; }, function () {
+      panels.saveGfx(gfx);
+      applyGfx();
+    });
     panels.buildSceneList(defs, startSceneId, switchScene);
 
     hud.onPause(function (value) {
@@ -562,27 +592,8 @@
     if (fault) setTimeout(function () { provokeFault(fault); }, 1500);
   }
 
-  // строка запекания в шапке кадра: что уже готово и сколько это заняло
-  function bakeLine() {
-    var b = renderer ? renderer.bake : null;
-    var off = GE.t('game-engine.off', 'off');
-    function one(label, s, enabled) {
-      if (!enabled) return label + ' ' + off;
-      if (!s) return label + ' …';
-      if (s.state === 'fail') return label + ' ✕';
-      if (s.state === 'ok') {
-        return label + ' ' + (s.ms >= 1000 ? (s.ms / 1000).toFixed(1) + ' s' : Math.round(s.ms) + ' ms') + ' ✓';
-      }
-      return label + ' …';
-    }
-    return GE.t('game-engine.bake', 'shader bake') + ': ' +
-      one(GE.t('game-engine.skyBox', 'skybox'), b && b.sky, gfx.sky > 0.5) + ' · ' +
-      one(GE.t('game-engine.objectsOn', 'objects'), b && b.scene, gfx.objects > 0.5) + ' · ' +
-      // линии — свой шейдер и своё запекание: пока ни одна из трёх групп не включена,
-      // прохода линий нет вовсе, и значок честно показывает «off»
-      one(GE.t('game-engine.edgesOn', 'edges'), b && b.wire,
-        gfx.edges > 0.5 && (gfx.wirePrims > 0.5 || gfx.wireMesh > 0.5 || gfx.wireBoxes > 0.5));
-  }
+  // строка запекания больше не нужна: состояние шейдеров (печётся / готов / провал)
+  // теперь показывают значки на узлах схемы рендера (js/ui/textures.js)
 
 
   // ---- кнопки эталонных кадров: проверка и запись ---------------------------
@@ -637,28 +648,31 @@
 
     renderer = new GE.Renderer(gpu, canvas);
     GE.renderer = renderer;   // для проверки из консоли складки/поломки
+    // Рубильники на момент запуска: выключенный шейдер не собирается вовсе
+    renderer.skyOn = gfx.sky === undefined ? true : gfx.sky > 0.5;
+    renderer.facesOn = gfx.faces === undefined ? true : gfx.faces > 0.5;
+    renderer.wireOn = wireWanted();
+    renderer.objectsOn = renderer.facesOn || renderer.wireOn;
 
-    // Запекание шейдеров: значок у галочки и строка в шапке кадра. Небо и тела
-    // собираются в разное время (небо — сразу, тела — в фоне), поэтому у каждого
-    // своё состояние. Отказ снимает только свою галочку и НЕ закрывает картинку
-    // плашкой: ошибка идёт в консоль и в телеметрию, небо остаётся на экране.
+    // Запекание шейдеров — значки на узлах схемы. Отказ снимает только свою
+    // галочку и НЕ закрывает картинку плашкой: ошибка идёт в консоль и в телеметрию.
     renderer.onBake = function (which, state, ms) {
-      panels.setBake(which, state, ms);
-      hud.setBake(bakeLine());
+      texPanel.setBake(which, state, ms);
       if (state !== 'fail') return;
-      if (which === 'scene' && gfx.objects > 0.5) {
-        gfx.objects = 0;
+      var key = which === 'scene' ? 'faces' : (which === 'sky' ? 'sky' : 'edges');
+      if (gfx[key] > 0.5) {
+        gfx[key] = 0;
         panels.saveGfx(gfx);
         panels.syncGfx(gfx);
-      } else if (which === 'sky' && gfx.sky > 0.5) {
-        gfx.sky = 0;
-        panels.saveGfx(gfx);
-        panels.syncGfx(gfx);
+        renderer.skyOn = gfx.sky > 0.5;
+        renderer.facesOn = gfx.faces > 0.5;
+        renderer.wireOn = wireWanted();
+        renderer.objectsOn = renderer.facesOn || renderer.wireOn;
+        renderer.forceDraw();
+        if (texPanel.sync) texPanel.sync(gfx);
       }
     };
-    hud.setBake(bakeLine());
     await renderer.init('./shaders/scene.wgsl');
-    hud.setBake(bakeLine());
     if (myRun !== engineRun) { stopDevice(gpu); return; }
     renderer.watchSize();
 
@@ -766,7 +780,7 @@
       // Разрешение и игровое время в неё не входят — они меняются сами по себе.
       var changed = renderer.contentChanged();
       var draw = changed;
-      var objectsOn = gfx.objects > 0.5;
+      var objectsOn = (gfx.faces === undefined || gfx.faces > 0.5) || wireWanted();
 
       if (!objectsOn) {
         // Тела выключены: ни кадра тел, ни маски, ни наполнения — только небо.
@@ -818,7 +832,7 @@
           mode = 'static';
         } else {
           fillSteps = planFill();
-          fillPasses = fillSteps > 1 ? fillSteps * fillSteps + 1 : 1;
+          fillPasses = fillSteps * fillSteps;
           fillK = 0;
           fillFixed = false;
           mode = 'fill';
@@ -844,7 +858,7 @@
               Math.max(1, Math.ceil(Math.sqrt(full / WORK_PASS))));
             if (want !== fillSteps) {
               fillSteps = want;
-              fillPasses = fillSteps > 1 ? fillSteps * fillSteps + 1 : 1;
+              fillPasses = fillSteps * fillSteps;
               fillK = 0;
               renderer.beginFill(fillSteps);
             }

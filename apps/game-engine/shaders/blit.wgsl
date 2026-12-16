@@ -1,27 +1,25 @@
-// blit.wgsl — всё, что попадает на экран, и слияние кадра при наполнении статики.
+// blit.wgsl — сборка кадра на экран, копии текстур и показ промежуточной текстуры.
 //
-// Экран между кадрами ничего не хранит, поэтому кадр живёт в текстуре
-// (см. js/gfx/renderer.js): её можно наполнять по частям, а на экран — целиком.
+// Экран между кадрами ничего не хранит, поэтому слои живут в своих текстурах
+// (см. js/gfx/renderer.js):
+//   грани   — shaders/scene.wgsl: цвет + маска неба (a) и расстояния граней (r32float);
+//   рёбра   — shaders/wire.wgsl : цвет×покрытие + маска неба слоя рёбер (1−покрытие)
+//                                   и расстояния рёбер (r32float);
+//   небо    — shaders/sky.wgsl  : готовая картинка неба (обновляется по требованию).
 //
-// fs_present — кадр тел на экран: небо кладётся сверху по маске из прозрачности.
-//              Кадр тел (shaders/scene.wgsl) неба не содержит: rgb — цвет поверхности,
-//              УЖЕ УМНОЖЕННЫЙ на «небо ли здесь» (предумноженный), a — сама маска
-//              (1 там, где небо, 0 там, где тело). Поэтому небо складывается
-//              умножением, а не выбором одного из двух: у мягкого края линии
-//              (shaders/wire.wgsl) маска дробная, и это то, что нужно —
-//              (1−a)·небо + a·линия.
-//              Само небо — готовая картинка из отдельного прохода (shaders/sky.wgsl),
-//              поэтому здесь только две выборки: градиент, солнце и звёзды
-//              уже нарисованы и не считаются на каждый кадр заново.
-// fs_sky_only — только небо: тела выключены, кадр тел не читается вовсе (ни маски,
-//              ни выборки). Нагрузка — как у пустой сцены: один проход неба в кеше
-//              и одна выборка на пиксель экрана.
-// fs_copy    — просто текстура кадра в другую текстуру (растяжка при наполнении).
-// fs_merge   — слияние «своего» прохода с уже собранным кадром: точки решётки
-//              берутся из маленькой текстуры (её пиксель — это точка полного кадра,
-//              поэтому никакого сглаживания), остальные пиксели — из собранного.
-//              Два прохода с разными смещениями дают вдвое больше точек, весь
-//              квадрат решётки — целый кадр без единой растянутой точки.
+// fs_present — сборка финального кадра из двух слоёв и неба:
+//              • грани поверх неба по маске граней:  base = face.rgb + sky·face.a;
+//              • рёбра поверх граней: линия видна, если её z не дальше z грани
+//                (допуск в полтора пикселя, как в wire.wgsl) или буфер граней
+//                выключен («линии сквозь тела», бит 6 counts.w, или грани выключены);
+//              • мягкий край линии подмешивается к грани и небу по её маске:
+//                col = wire.rgb + base · wire.a  (wire.rgb уже умножен на покрытие).
+//              Яркость с процессора (P.extra.x) и дизеринг — в конце.
+// fs_sky_only — только небо: тела и рёбра выключены, слои не читаются вовсе.
+// fs_copy     — цветная текстура → текстура (подложка паузы) или → экран (показ).
+// fs_copy_depth — буфер расстояний → буфер расстояний (подложка паузы, r32float).
+// fs_view_depth — показ буфера расстояний на экран тем же логарифмическим
+//              градиентом, что и миниатюры панели (диапазон — в V).
 
 //#include params.wgsl
 
@@ -30,24 +28,22 @@ struct VSOut {
   @location(0) uv : vec2f,
 };
 
-@group(0) @binding(0) var src : texture_2d<f32>;   // кадр тел: rgb — поверхность, a — маска неба
+@group(0) @binding(0) var facesTex : texture_2d<f32>;    // цвет граней + маска неба (a)
 @group(0) @binding(1) var samp : sampler;
-@group(0) @binding(2) var acc : texture_2d<f32>;   // уже собранный кадр
+@group(0) @binding(2) var skyTex : texture_2d<f32>;      // готовая картинка неба
+@group(0) @binding(3) var<uniform> P : Params;
+@group(0) @binding(4) var facesZ : texture_2d<f32>;      // расстояния граней (r32float)
+@group(0) @binding(5) var wireTex : texture_2d<f32>;     // цвет×покрытие рёбер + маска неба (a)
+@group(0) @binding(6) var wireZ : texture_2d<f32>;       // расстояния рёбер (r32float)
 
-// решётка: шаг и смещение первой точки
-struct Merge {
-  step : f32,
-  ox   : f32,
-  oy   : f32,
-  pad  : f32,
+// показ буфера расстояний: диапазон логарифмической шкалы (миниатюры считают свой)
+struct View {
+  lmin : f32,
+  lspan : f32,
+  pad0 : f32,
+  pad1 : f32,
 };
-@group(0) @binding(3) var<uniform> M : Merge;
-
-// значения кадра: камера, солнце (для неба), яркость, время
-@group(0) @binding(4) var<uniform> P : Params;
-
-// готовая картинка неба (отдельный проход, shaders/sky.wgsl)
-@group(0) @binding(5) var skyTex : texture_2d<f32>;
+@group(0) @binding(7) var<uniform> V : View;
 
 //#include common.wgsl
 
@@ -61,23 +57,48 @@ fn vs_main(@builtin(vertex_index) vi : u32) -> VSOut {
   return o;
 }
 
-@fragment
-fn fs_copy(v : VSOut) -> @location(0) vec4f {
-  return textureSample(src, samp, v.uv);
+// расстояние из буфера (r32float не фильтруется — читаем по ближайшему пикселю)
+fn loadDist(t : texture_2d<f32>, uv : vec2f) -> f32 {
+  let dims = vec2i(textureDimensions(t));
+  let p = clamp(vec2i(uv * vec2f(dims)), vec2i(0, 0), dims - vec2i(1, 1));
+  return textureLoad(t, p, 0).x;
 }
 
-// Кадр тел + небо поверх него = кадр на экран.
-// Небо берётся готовой картинкой того же размера, что и кадр тел: она пересчитывается
-// только при смене камеры или солнца (js/gfx/renderer.js → drawSky), а не каждый кадр.
+// Сборка кадра: грани + рёбра + небо.
 @fragment
 fn fs_present(v : VSOut) -> @location(0) vec4f {
   let size = max(P.resolution, vec2f(1.0, 1.0));
+  let flags = P.counts.w;
+  let facesOn = (flags & 1u) != 0u;
+  let wireOn = (flags & 14u) != 0u;          // биты 1, 2, 3 — хоть одна группа рёбер
+  let through = (flags & 64u) != 0u;         // «линии сквозь тела»
 
-  // маска неба: a — 1 там, где небо, 0 там, где тело, и дробная на мягком
-  // краю линии. Цвет кадра предумножен на неё — так небо и кладётся одним умножением
-  let f = textureSample(src, samp, v.uv);
   let sky = textureSample(skyTex, samp, v.uv).rgb;
-  var col = f.rgb + sky * f.a;
+
+  // слой граней поверх неба
+  var base = sky;
+  var faceZ = -1.0;
+  if (facesOn) {
+    let f = textureSample(facesTex, samp, v.uv);
+    faceZ = loadDist(facesZ, v.uv);
+    base = f.rgb + sky * f.a;
+  }
+
+  // слой рёбер поверх граней: z-буфер рёбер против z-буфера граней,
+  // мягкий край линии — по её маске (a = 1 − покрытие)
+  var col = base;
+  if (wireOn) {
+    let w = textureSample(wireTex, samp, v.uv);
+    let wz = loadDist(wireZ, v.uv);
+    var vis = wz >= 0.0 && w.a < 0.999;
+    if (vis && !through && facesOn && faceZ >= 0.0) {
+      let kpx = 2.0 * P.frame.x / size.y;
+      vis = wz <= faceZ * (1.0 + kpx * 1.5);
+    }
+    if (vis) {
+      col = w.rgb + base * w.a;
+    }
+  }
 
   // яркость с процессора + дизеринг против полос на градиентах
   col = col * max(P.extra.x, 0.05);
@@ -97,18 +118,41 @@ fn fs_sky_only(v : VSOut) -> @location(0) vec4f {
   return vec4f(clamp(col, vec3f(0.0, 0.0, 0.0), vec3f(1.0, 1.0, 1.0)), 1.0);
 }
 
+// копия цветной текстуры: подложка полного кадра на паузе или показ текстуры на экран
 @fragment
-fn fs_merge(v : VSOut) -> @location(0) vec4f {
-  let p = vec2i(vec2u(v.clip.xy));
-  let s = max(i32(M.step), 1);
+fn fs_copy(v : VSOut) -> @location(0) vec4f {
+  return textureSample(facesTex, samp, v.uv);
+}
 
-  // Оба значения берём всегда, а выбираем без ветвления: textureSample нельзя
-  // звать под условием (выборка должна быть в едином потоке управления).
-  // Точка этого прохода: пиксель маленькой текстуры — ровно эта точка кадра.
-  let own = textureLoad(src, vec2i(p.x / s, p.y / s), 0);
-  // Остальное — из собранного кадра (для первого прохода — растянутый кадр движения).
-  let accCol = textureSample(acc, samp, v.uv);
+// копия буфера расстояний (r32float → r32float): ближайший пиксель источника
+@fragment
+fn fs_copy_depth(v : VSOut) -> @location(0) f32 {
+  return loadDist(facesZ, v.uv);
+}
 
-  let mine = (p.x % s == i32(M.ox)) && (p.y % s == i32(M.oy));
-  return select(accCol, own, mine);
+// градиент расстояний — тот же, что у миниатюр панели (js/gfx/renderer.js → DEPTH_RAMP)
+fn depthRamp(t : f32) -> vec3f {
+  let x = clamp(t, 0.0, 1.0) * 4.0;
+  let i = min(i32(floor(x)), 3);
+  let f = x - f32(i);
+  var c : array<vec3f, 5> = array<vec3f, 5>(
+    vec3f(0.992, 0.906, 0.145),
+    vec3f(0.624, 0.792, 0.227),
+    vec3f(0.149, 0.588, 0.471),
+    vec3f(0.192, 0.306, 0.549),
+    vec3f(0.180, 0.047, 0.329));
+  return mix(c[i], c[i + 1], f);
+}
+
+@fragment
+fn fs_view_depth(v : VSOut) -> @location(0) vec4f {
+  let d = loadDist(facesZ, v.uv);
+  if (d > 1e-6) {
+    let t = (log(d) - V.lmin) / max(V.lspan, 1e-6);
+    return vec4f(depthRamp(t), 1.0);
+  }
+  if (d < -1e-6) {
+    return vec4f(0.306, 0.337, 0.388, 1.0);   // здесь небо
+  }
+  return vec4f(0.102, 0.118, 0.149, 1.0);     // сюда ещё не писали
 }

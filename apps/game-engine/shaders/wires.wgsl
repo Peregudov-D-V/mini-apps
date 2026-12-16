@@ -337,15 +337,25 @@ fn wireMeshOn() -> bool { return (P.counts.w & 8u) != 0u; }
 fn wireBoxesOn() -> bool { return (P.counts.w & 4u) != 0u; }
 fn wireCullOff() -> bool { return (P.counts.w & 32u) != 0u; }
 
+// Итог прохода линий в пикселе: цвет, покрытие и расстояние до линии (t луча).
+// Расстояние нужно для собственного z-буфера прохода рёбер: по нему сборка
+// решает, лежит ли линия перед гранью или тело её закрывает (shaders/blit.wgsl).
+struct WireLine {
+  col : vec3f,
+  cov : f32,
+  t   : f32,       // −1 — линии нет
+}
+
 // Покрытие пикселя всеми каркасами тел из буфера (counts.z записей).
 // limit — до какой глубины линию ещё видно: за найденной поверностью её не считают.
-fn wireOverlay(ro : vec3f, rd : vec3f, tMax : f32, k : f32, pxScale : f32, count : u32) -> vec4f {
+fn wireOverlay(ro : vec3f, rd : vec3f, tMax : f32, k : f32, pxScale : f32, count : u32) -> WireLine {
   // Допуск в полтора пикселя: ребро куба с гранями лежит ровно на его поверхности,
   // и строгий тест глубины отбросил бы все рёбра. Дальние рёбра отсекаются сами.
   var limit = tMax;
   if (tMax < 1e8) { limit = tMax + tMax * k * 1.5; }
   var bestA = 0.0;
   var bestC = vec3f(0.0);
+  var bestT = -1.0;
   let cull = !wireCullOff();
   let minPx = max(P.lod.z, 0.0);          // «мельче этого — не рисуем», пиксели экрана
   let wantPrims = wirePrimsOn();
@@ -412,6 +422,7 @@ fn wireOverlay(ro : vec3f, rd : vec3f, tMax : f32, k : f32, pxScale : f32, count
         if (cov.x > bestA && cov.y < limit) {
           bestA = cov.x;
           bestC = cw.rgb;
+          bestT = cov.y;
         }
       }
     } else if (kind < 3.5) {
@@ -469,6 +480,7 @@ fn wireOverlay(ro : vec3f, rd : vec3f, tMax : f32, k : f32, pxScale : f32, count
       if (cov > bestA && tt < limit) {
         bestA = cov;
         bestC = cw.rgb;
+        bestT = tt;
       }
     } else if (kind < 4.5) {
       // ---------------- прямоугольник: четыре ребра ----------------
@@ -502,6 +514,7 @@ fn wireOverlay(ro : vec3f, rd : vec3f, tMax : f32, k : f32, pxScale : f32, count
       if (cov > bestA && tt < limit) {
         bestA = cov;
         bestC = cw.rgb;
+        bestT = tt;
       }
     } else {
       // ---------------- сетка: рёбра треугольников ----------------
@@ -511,10 +524,11 @@ fn wireOverlay(ro : vec3f, rd : vec3f, tMax : f32, k : f32, pxScale : f32, count
       if (mw.x > bestA && mw.y < limit) {
         bestA = mw.x;
         bestC = cw.rgb;
+        bestT = mw.y;
       }
     }
   }
-  return vec4f(bestC, bestA);
+  return WireLine(bestC, bestA, select(-1.0, bestT, bestA > 0.0));
 }
 
 // ------------------------------------------------------------
@@ -532,11 +546,12 @@ fn wireOverlay(ro : vec3f, rd : vec3f, tMax : f32, k : f32, pxScale : f32, count
 const BOX_EDGE_DEPTH_MAX : f32 = 6.0;
 
 fn nodeEdgesOverlay(ro : vec3f, rd : vec3f, tMax : f32, k : f32, pxScale : f32,
-                    count : u32, maxBox : u32) -> vec4f {
+                    count : u32, maxBox : u32) -> WireLine {
   var limit = tMax;
   if (tMax < 1e8) { limit = tMax + tMax * k * 1.5; }
   var bestA = 0.0;
   var bestC = vec3f(0.0);
+  var bestT = -1.0;
   let cull = !wireCullOff();
   let minPx = max(P.lod.z, 0.0);
 
@@ -584,8 +599,9 @@ fn nodeEdgesOverlay(ro : vec3f, rd : vec3f, tMax : f32, k : f32, pxScale : f32,
       if (cov.x > bestA && cov.y < limit) {
         bestA = cov.x;
         bestC = col;
+        bestT = cov.y;
       }
     }
   }
-  return vec4f(bestC, bestA);
+  return WireLine(bestC, bestA, select(-1.0, bestT, bestA > 0.0));
 }

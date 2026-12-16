@@ -129,8 +129,8 @@ game-engine.wireMesh	mesh wireframe	рёбра полигональной мод
 game-engine.wireBoxes	tree boxes	коробки дерева
 game-engine.perfDebug	Performance debug	Отладка производительности
 game-engine.texPanel	Intermediate textures	Промежуточные текстуры
-game-engine.texNote	the block diagram of the render: sky, faces and edges draw their own textures, the frame is assembled from them (paused — through fill passes into a high-resolution full frame), the last node is the final render. Images refresh on every drawn frame and are never rendered again: they are the finished textures read back as they are	блок-схема рендера: небо, грани и рёбра рисуют свои текстуры, из них собирается кадр (на паузе — через наполнение шагами в полный кадр высокого разрешения), последний узел — финальный рендер. Картинки обновляются каждый отрисованный кадр и не рисуются заново: это готовые текстуры, прочитанные как есть
-game-engine.texHint	images refresh on every drawn frame: one readback per frame, only while this section is open (folded — no copies at all)	картинки обновляются каждый отрисованный кадр: одно чтение на кадр и только пока раздел раскрыт (свёрнут — ни одной копии)
+game-engine.texNote	the block diagram of the render: sky, faces and edges draw their own textures (each with its own z-buffer), the full frame on pause is tiled between frames, the last node is the final render. Click a texture to show it full screen, toggles on shader nodes enable or disable the pass, the badge shows the shader bake state	блок-схема рендера: небо, грани и рёбра рисуют свои текстуры (у каждого свой z-буфер), полный кадр на паузе копится плитками между кадрами, последний узел — финальный рендер. Клик по текстуре показывает её на весь экран, тумблеры на шейдерах включают и выключают проход, значок показывает состояние сборки шейдера
+game-engine.texHint	images refresh on every drawn frame: one readback per frame, only while this section is open (folded — no copies at all). Click a texture to show it full screen instead of the final frame; click it again or the screen node to go back	картинки обновляются каждый отрисованный кадр: одно чтение на кадр и только пока раздел раскрыт (свёрнут — ни одной копии). Клик по текстуре показывает её на весь экран вместо финального кадра; повторный клик или узел «экран» возвращает финальный кадр
 game-engine.texRefresh	Read all again	Прочитать заново
 game-engine.texGone	pass has not drawn yet	проход ещё не рисовал
 game-engine.texNoSurfaces	no surface hit: sky only	поверхностей нет: только небо
@@ -155,11 +155,11 @@ game-engine.tfFillIn	fill pass	проход наполнения
 game-engine.tfPrevFull	previous full frame	прошлый полный кадр
 game-engine.tfFrame	frame	кадр
 game-engine.tfSkyPass	sky: gradient, sun, stars	небо: градиент, солнце, звёзды
-game-engine.tfScenePass	faces: light, shadows, sky mask	грани: свет, тени, маска неба
-game-engine.tfWirePass	edges over the frame, cut by distance	рёбра поверх кадра, по расстояниям
+game-engine.tfScenePass	faces: colour + sky mask, z-buffer	грани: цвет + маска неба, z-буфер
+game-engine.tfWirePass	edges: colour + sky mask, own z-buffer	рёбра: цвет + маска неба, свой z-буфер
 game-engine.tfFillPass	fill: grid points, pass by pass	наполнение: точки решётки, проход за проходом
 game-engine.tfMergePass	merge fill points into the full frame	слияние точек наполнения в полный кадр
-game-engine.tfPresentPass	screen: frame + sky by mask	экран: кадр + небо по маске
+game-engine.tfPresentPass	assembly: faces + edges + sky by z and masks	сборка: грани + рёбра + небо по z и маскам
 game-engine.tfScreen	screen: the final render	экран: финальный рендер
 game-engine.tfOnScreen	final render	финальный рендер
 game-engine.tfOffline	not on the diagram: add a node for this texture	не на схеме: добавьте узел для этой текстуры
@@ -182,3 +182,22 @@ game-engine.failWebgpuFirefox	Weak or unsupported GPU? Update Firefox; in about:
 game-engine.failWebgpuSafari	Weak or unsupported GPU? WebGPU needs Safari 26+ (macOS 26 / iOS 26) or Chrome/Edge on macOS 13+. On older Safari turn on Develop → Feature Flags → WebGPU.	Слабая или неподдерживаемая видеокарта? WebGPU нужен Safari 26+ (macOS 26 / iOS 26) или Chrome/Edge на macOS 13+. В старом Safari включите Develop → Feature Flags → WebGPU.
 game-engine.failWebgpuLinux	Linux: WebGPU in Chrome/Edge needs a working Vulkan driver (Mesa ANV/RADV or NVIDIA) and chrome://flags/#enable-vulkan; Firefox has WebGPU on Linux only in Nightly.	Linux: WebGPU в Chrome/Edge нужен рабочий драйвер Vulkan (Mesa ANV/RADV или NVIDIA) и chrome://flags/#enable-vulkan; в Firefox WebGPU на Linux есть только в Nightly.
 game-engine.tfFrameNo	frame {0}	кадр {0}
+
+game-engine.texFaces	faces: colour + sky mask (moving frame)	грани: цвет + маска неба (кадр движения)
+game-engine.texFacesZ	faces: distance, z-buffer (moving frame)	грани: расстояние, z-буфер (кадр движения)
+game-engine.texWire	edges: colour x cover + sky mask (moving frame)	рёбра: цвет × покрытие + маска неба (кадр движения)
+game-engine.texWireZ	edges: distance, z-buffer (moving frame)	рёбра: расстояние, z-буфер (кадр движения)
+game-engine.texFacesFull	faces: colour + sky mask (full frame, pause)	грани: цвет + маска неба (полный кадр, пауза)
+game-engine.texFacesZFull	faces: distance, z-buffer (full frame)	грани: расстояние, z-буфер (полный кадр)
+game-engine.texWireFull	edges: colour x cover + sky mask (full frame)	рёбра: цвет × покрытие + маска неба (полный кадр)
+game-engine.texWireZFull	edges: distance, z-buffer (full frame)	рёбра: расстояние, z-буфер (полный кадр)
+game-engine.tfUpdFrame	every frame	каждый кадр
+game-engine.tfUpdOnDemand	on demand	по требованию
+game-engine.tfUpdTiles	tiles, between frames	плитки, между кадрами
+game-engine.tfFail	shader failed	шейдер не собрался
+game-engine.tfOk	ready	готов
+game-engine.tfBaking	compiling…	собирается…
+game-engine.tfOff	off	выключен
+game-engine.tfIdle	pending	ожидает
+game-engine.tfViewing	viewing: {0}	показ: {0}
+game-engine.tfViewOn	viewing a texture	показ текстуры

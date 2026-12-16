@@ -1,31 +1,31 @@
 /* textures.js — раздел панели «промежуточные текстуры»: блок-схема всего рендера.
-   Что нарисовал каждый проход, лежит в своей текстуре (см. js/gfx/renderer.js):
-   небо, кадр движения, расстояния, проход наполнения и полные кадры A/B.
-   До сих пор их видел только шейдер-сборщик.
+   Что нарисовал каждый проход, лежит в своей текстуре (см. js/gfx/renderer.js).
 
    Как читается схема (слева направо):
-     • три прохода рисуют своё: sky.wgsl — небо, scene.wgsl — грани (кадр тел:
-       цвет + маска неба, и буфер расстояний), wire.wgsl — рёбра поверх кадра
-       тел по расстояниям;
-     • из этого собирается готовый кадр, и путь зависит от паузы: пока сцена
-       движется, на экран идёт кадр движения (малый); на паузе scene.wgsl
-       рисует точки решётки (проход наполнения), blit.wgsl сливает их в полные
-       кадры A/B — это и есть рендер в высоком разрешении;
-     • последний проход blit.wgsl кладёт кадр и небо по маске на экран —
-       последний узел, финальный рендер.
+     • столбец 0 — текстуры кадра движения: небо, грани (цвет+маска неба и z-буфер),
+       рёбра (свой цвет+маска и свой z-буфер);
+     • столбец 1 — шейдеры-проходы: sky.wgsl рисует небо, scene.wgsl — грани,
+       wire.wgsl — рёбра (читает z-буфер граней и пишет в свои текстуры),
+       blit.wgsl собирает грани + рёбра + небо в экран (последний узел — финальный
+       рендер); на узлах шейдеров — выключатели и значок сборки (печётся ✓ провал);
+     • столбец 2 — полные текстуры (пауза, высокое разрешение). Их накапливают
+       МЕЖДУ КАДРАМИ те же scene.wgsl и wire.wgsl: по одной плитке за кадр
+       (setScissorRect), сначала подложка-растяжка кадра движения.
 
-   Данные процессора (значения кадра, шаг решётки) на схеме нарочно не
-   показаны: они уходят во все проходы и только перегружают картинку.
+   Значок у имени текстуры говорит, когда она обновляется:
+     ↻ кадр    — каждый отрисованный кадр;
+     ⏱ треб.   — по требованию (небо: камера, солнце, размер слоя);
+     ▦ плитки  — копится между кадрами (полный кадр на паузе).
 
-   Ничего не перерисовывается: панель берёт готовые текстуры
-   (renderer.js → previewAll: copyTextureToBuffer), раскладывает их пиксели
-   в маленькие canvas и раскрашивает числа без цвета — расстояние получает
-   логарифмический градиент, небо — ровный серый. Узел «экран» собирается из
-   кадра и неба той же формулой, что в shaders/blit.wgsl → fs_present.
+   Клик по текстуре показывает её НА ВЕСЬ ЭКРАН вместо финального кадра (тот же
+   размер и пропорции полотна, обновляется каждый кадр); повторный клик по ней —
+   вернуть финальный кадр. Клик по узлу «экран» — тоже финальный кадр. Подпись
+   показа — в отладочной строке поверх кадра.
 
-   Все узлы обновляются КАЖДЫЙ ОТРИСОВАННЫЙ КАДР (пока раздел раскрыт):
+   Все миниатюры обновляются КАЖДЫЙ ОТРИСОВАННЫЙ КАДР (пока раздел раскрыт):
    холст движка зовёт frame() после кадра, забор идёт одним буфером и одним
-   ожиданием. Свёрнут раздел — ни одной копии.
+   ожиданием. Свёрнут раздел — ни одной копии. Сцена не перерисовывается:
+   текстуры копируются (copyTextureToBuffer) и раскладываются по пикселям.
 
    Стрелки не пересекают таблички: каждый отрезок идёт либо по свободной
    полосе между столбцами (вертикально), либо по короткому плечу от узла до
@@ -33,71 +33,83 @@
    ни один узел.
 
    ПРАВИЛО (то же — в README, «Промежуточные текстуры»): новый проход или
-   новая текстура — это новый узел в NODES (id, вид, col/row, подпись) плюс
-   запись в LINKS (что проход читает и что пишет); для текстуры — ещё запись
-   в renderer.previewSources. Координат, стрелок и разметки руками не рисуется:
-   узлы раскладываются по col/row, стрелки строятся из LINKS и обходят таблички
-   сами. Текстура, которой нет узлом в NODES, не пропадает — она падает в
-   пунктирный ряд «не на схеме» как напоминание. */
+   новая текстура — это новый узел в NODES (id, вид, col/row, подпись, тумблеры)
+   плюс запись в LINKS (что проход читает и что пишет); для текстуры — ещё запись
+   в renderer.previewSources (id, tex, kind, upd). Координат, стрелок и разметки
+   руками не рисуется: узлы раскладываются по col/row (высота ряда — по самому
+   высокому узлу), стрелки строятся из LINKS и обходят таблички сами. Текстура,
+   которой нет узлом в NODES, не пропадает — она падает в пунктирный ряд
+   «не на схеме» как напоминание. */
 (function (GE) {
   'use strict';
 
   var NS = 'http://www.w3.org/2000/svg';
 
   // ---- сетка схемы ---------------------------------------------------------
-  var CELL_W = 140;      // ширина узла
-  var COL_GAP = 40;      // зазор между столбцами: в нём идут стрелки
-  var ROW_H = 128;       // высота ряда (узел-текстура выше остальных)
-  var ROW_GAP = 16;
+  var CELL_W = 172;      // ширина узла
+  var COL_GAP = 72;      // зазор между столбцами: в нём идут стрелки
+  var ROW_GAP = 18;      // зазор между рядами
   var PAD = 8;
-  var COLS = 6, ROWS = 5;
+  var COLS = 3, ROWS = 5;
 
   // Узлы схемы. kind:
-  //   pass — проход-шейдер (его связи — в LINKS);
-  //   tex — текстура (id совпадает с id в renderer.previewSources);
+  //   pass — шейдер-проход (связи — в LINKS; bake — чей значок сборки,
+  //          toggles — строки с тумблерами внизу узла, как у нод Blender);
+  //   tex  — текстура (id совпадает с id в renderer.previewSources);
   //   screen — экран, финальный рендер.
   // col/row — место в сетке; связей здесь нет, они выводятся из LINKS.
   var NODES = [
-    // три прохода рисуют своё
-    { id: 'skyP', kind: 'pass', col: 0, row: 0, label: 'sky.wgsl',
-      role: 'game-engine.tfSkyPass', roleFb: 'sky: gradient, sun, stars' },
-    { id: 'facesP', kind: 'pass', col: 0, row: 1, label: 'scene.wgsl',
-      role: 'game-engine.tfScenePass', roleFb: 'faces: light, shadows, sky mask' },
-    { id: 'edgesP', kind: 'pass', col: 0, row: 2, label: 'wire.wgsl',
-      role: 'game-engine.tfWirePass', roleFb: 'edges over the frame, cut by distance' },
+    // столбец 0: текстуры кадра движения
+    { id: 'sky', kind: 'tex', col: 0, row: 0 },
+    { id: 'faces', kind: 'tex', col: 0, row: 1 },
+    { id: 'facesZ', kind: 'tex', col: 0, row: 2 },
+    { id: 'wire', kind: 'tex', col: 0, row: 3 },
+    { id: 'wireZ', kind: 'tex', col: 0, row: 4 },
 
-    // их текстуры
-    { id: 'sky', kind: 'tex', col: 1, row: 0 },
-    { id: 'dyn', kind: 'tex', col: 1, row: 1 },
-    { id: 'distDyn', kind: 'tex', col: 1, row: 2 },
+    // столбец 1: шейдеры и экран
+    { id: 'skyP', kind: 'pass', col: 1, row: 0, label: 'sky.wgsl', bake: 'sky',
+      role: 'game-engine.tfSkyPass', roleFb: 'sky: gradient, sun, stars',
+      toggles: [{ key: 'sky', label: 'game-engine.skyBox', fb: 'sky', main: true }] },
+    { id: 'sceneP', kind: 'pass', col: 1, row: 1, label: 'scene.wgsl', bake: 'scene',
+      role: 'game-engine.tfScenePass', roleFb: 'faces: colour + sky mask, z-buffer',
+      toggles: [{ key: 'faces', label: 'game-engine.facesOn', fb: 'faces', main: true }] },
+    { id: 'wireP', kind: 'pass', col: 1, row: 2, label: 'wire.wgsl', bake: 'wire',
+      role: 'game-engine.tfWirePass', roleFb: 'edges: colour + sky mask, own z-buffer',
+      toggles: [
+        { key: 'edges', label: 'game-engine.edgesOn', fb: 'edges', main: true },
+        { key: 'wirePrims', label: 'game-engine.wirePrims', fb: 'primitive wireframe' },
+        { key: 'wireMesh', label: 'game-engine.wireMesh', fb: 'mesh wireframe' },
+        { key: 'wireBoxes', label: 'game-engine.wireBoxes', fb: 'tree boxes' }
+      ] },
+    { id: 'presentP', kind: 'pass', col: 1, row: 3, label: 'blit.wgsl', bake: null,
+      role: 'game-engine.tfPresentPass', roleFb: 'assembly: faces + edges + sky by z and masks' },
+    { id: 'screen', kind: 'screen', col: 1, row: 4 },
 
-    // пауза: наполнение по точкам решётки и слияние в полный кадр
-    { id: 'fillP', kind: 'pass', col: 0, row: 3, label: 'scene.wgsl',
-      role: 'game-engine.tfFillPass', roleFb: 'fill: grid points, pass by pass' },
-    { id: 'small', kind: 'tex', col: 1, row: 3 },
-    { id: 'mergeP', kind: 'pass', col: 2, row: 3, label: 'blit.wgsl',
-      role: 'game-engine.tfMergePass', roleFb: 'merge fill points into the full frame' },
-    { id: 'fullA', kind: 'tex', col: 3, row: 3 },
-    { id: 'fullB', kind: 'tex', col: 3, row: 4 },
-
-    // экран: кадр + небо по маске
-    { id: 'presentP', kind: 'pass', col: 4, row: 2, label: 'blit.wgsl',
-      role: 'game-engine.tfPresentPass', roleFb: 'screen: frame + sky by mask' },
-    { id: 'screen', kind: 'screen', col: 5, row: 2 }
+    // столбец 2: полные текстуры (пауза, плитки между кадрами)
+    { id: 'facesFull', kind: 'tex', col: 2, row: 1 },
+    { id: 'facesZFull', kind: 'tex', col: 2, row: 2 },
+    { id: 'wireFull', kind: 'tex', col: 2, row: 3 },
+    { id: 'wireZFull', kind: 'tex', col: 2, row: 4 }
   ];
 
   // Связи проходов: что проход читает (in) и что пишет (out). Стрелки строятся
-  // отсюда; пара встречных связей (проход ↔ текстура) рисуется одной стрелкой
-  // с наконечниками в обе стороны. Буферы процессора сюда не входят — они есть
-  // у каждого прохода и на схеме не показаны.
+  // отсюда; пара встречных связей рисуется одной стрелкой с двумя наконечниками.
+  // Полные текстуры пишут те же scene.wgsl и wire.wgsl (на паузе, плитками),
+  // поэтому у них те же проходы-источники. Буферы процессора сюда не входят.
   var LINKS = {
     skyP: { in: [], out: ['sky'] },
-    facesP: { in: ['sky'], out: ['dyn', 'distDyn'] },
-    edgesP: { in: ['distDyn'], out: ['dyn'] },
-    fillP: { in: [], out: ['small'] },
-    mergeP: { in: ['small', 'fullA', 'fullB'], out: ['fullA', 'fullB'] },
-    presentP: { in: ['sky', 'dyn', 'fullA', 'fullB'], out: ['screen'] }
+    sceneP: { in: ['sky'], out: ['faces', 'facesZ', 'facesFull', 'facesZFull'] },
+    wireP: { in: ['facesZ', 'facesZFull'], out: ['wire', 'wireZ', 'wireFull', 'wireZFull'] },
+    presentP: {
+      in: ['sky', 'faces', 'facesZ', 'wire', 'wireZ',
+        'facesFull', 'facesZFull', 'wireFull', 'wireZFull'],
+      out: ['screen']
+    }
   };
+
+  var UPD_KEYS = { frame: 'game-engine.tfUpdFrame', ondemand: 'game-engine.tfUpdOnDemand',
+    tiles: 'game-engine.tfUpdTiles' };
+  var UPD_FB = { frame: 'every frame', ondemand: 'on demand', tiles: 'tiles, between frames' };
 
   // ---- панель ---------------------------------------------------------------
 
@@ -108,8 +120,14 @@
     this.btn = document.getElementById('tex-refresh');
 
     this.getRenderer = null;   // app.js: () => текущий renderer (после перезапуска он новый)
+    this.getGfx = null;        // app.js: () => настройки рендера (gfx)
+    this.onChange = null;      // app.js: сохранить gfx и применить (applyGfx)
     this.cells = null;         // id -> [{ canvas, ctx, info }]
-    this.nodes = {};           // id узла -> элемент (для стрелок)
+    this.nodes = {};           // id узла -> элемент (для стрелок и выбора)
+    this.toggles = [];         // [{ key, box }] — тумблеры на узлах шейдеров
+    this.icons = {};           // 'sky' | 'scene' | 'wire' -> значок сборки на узле
+    this.bake = {};            // состояние сборки шейдеров (обновляет setBake)
+    this.srcById = {};         // id -> описание источника (label и т.п.)
     this.sig = '';             // из чего собрана схема
     this.frames = 0;           // сколько кадров показано (счётчик в заголовке)
     this.pending = false;      // был отрисован кадр, который ещё не прочитан
@@ -133,10 +151,12 @@
     }
   }
 
-  // кто отдаёт текстуры: app.js передаёт функцию, потому что движок перезапускается
-  // и renderer после сбоя уже другой объект
-  TexPanel.prototype.attach = function (getRenderer) {
+  // кто отдаёт текстуры и настройки: app.js передаёт функции, потому что движок
+  // перезапускается и renderer после сбоя уже другой объект
+  TexPanel.prototype.attach = function (getRenderer, getGfx, onChange) {
     this.getRenderer = getRenderer;
+    this.getGfx = getGfx || null;
+    this.onChange = onChange || null;
     return this;
   };
 
@@ -146,8 +166,64 @@
     return (r && typeof r.previewAll === 'function') ? r : null;
   };
 
+  TexPanel.prototype.gfx = function () {
+    var g = null;
+    try { g = this.getGfx ? this.getGfx() : null; } catch (e) { g = null; }
+    return g;
+  };
+
   TexPanel.prototype.setStatus = function (text) {
     if (this.status) this.status.textContent = text || '';
+  };
+
+  // состояние сборки шейдера от рендерера: значок на узле
+  TexPanel.prototype.setBake = function (which, state, ms) {
+    this.bake[which] = { state: state, ms: ms || 0 };
+    this.refreshIcons();
+  };
+
+  // тумблеры на узлах повторяют настройки (после «Сброса», пресета, сбоя)
+  TexPanel.prototype.sync = function (gfx) {
+    var g = gfx || this.gfx();
+    if (!g) return;
+    for (var i = 0; i < this.toggles.length; i++) {
+      var t = this.toggles[i];
+      var v = g[t.key];
+      t.box.checked = v === undefined ? false : v > 0.5;
+    }
+    this.refreshIcons();
+  };
+
+  // значки сборки у шейдеров: печётся (крутится), готов (✓), провал (✕), выкл
+  TexPanel.prototype.refreshIcons = function () {
+    var g = this.gfx();
+    for (var which in this.icons) {
+      var icon = this.icons[which];
+      var b = this.bake[which] || { state: 'idle', ms: 0 };
+      var en = true;
+      if (g) {
+        if (which === 'sky') en = g.sky > 0.5;
+        else if (which === 'scene') en = g.faces > 0.5;
+        else if (which === 'wire') {
+          en = g.edges > 0.5 && ((g.wirePrims === undefined || g.wirePrims > 0.5) ||
+            (g.wireMesh === undefined || g.wireMesh > 0.5) || (g.wireBoxes > 0.5));
+        }
+      }
+      var state = b.state;
+      if (state !== 'fail') state = en ? state : 'off';
+      icon.dataset.state = state;
+      icon.title = state === 'fail' ? GE.t('game-engine.tfFail', 'shader failed')
+        : state === 'ok' ? GE.t('game-engine.tfOk', 'ready') +
+          (b.ms > 0 ? ' · ' + Math.round(b.ms) + ' ms' : '')
+          : state === 'baking' ? GE.t('game-engine.tfBaking', 'compiling…')
+            : state === 'off' ? GE.t('game-engine.tfOff', 'off')
+              : GE.t('game-engine.tfIdle', 'pending');
+      if (icon.parentNode && icon.parentNode.parentNode) {
+        var node = icon.parentNode.parentNode;
+        var off = (state === 'off' || state === 'fail');
+        if (node.classList) node.classList.toggle('off', !!off);
+      }
+    }
   };
 
   // Холст движка отрисовал кадр — обновляем все узлы. Пока забор идёт, новый
@@ -170,7 +246,10 @@
         break;
       }
       var list = r.previewSources();
+      // состояние сборки берём у рендерера (события onBake могли прийти до сборки схемы)
+      for (var k in r.bake) this.bake[k] = { state: r.bake[k].state, ms: r.bake[k].ms || 0 };
       this.build(list);
+      this.sync();
       var res = null;
       try { res = await r.previewAll(); } catch (e) { res = null; }
       if (!this.panel.open) break;      // закрыли, пока читали
@@ -185,37 +264,140 @@
 
   // ---- узлы ------------------------------------------------------------------
 
-  // узел-текстура: картинка и подпись под ней; id — id образца в рендерере
-  TexPanel.prototype.texNode = function (id, src) {
+  // узел-шейдер: заголовок с именем и значком сборки, подпись роли и строки
+  // с тумблерами внизу (как у нод Blender; позже там появятся поля значений)
+  TexPanel.prototype.passNode = function (n) {
+    var self = this;
     var el = document.createElement('div');
-    el.className = 'dg-node ' + (id === 'screen' ? 'screen' : 'tex');
+    el.className = 'dg-node pass';
+    el.dataset.id = n.id;
 
-    var cv = document.createElement('canvas');
-    cv.width = 16;
-    cv.height = 9;
+    var head = document.createElement('div');
+    head.className = 'dg-head';
+    var name = document.createElement('span');
+    name.className = 'dg-label';
+    name.textContent = n.label;
+    head.appendChild(name);
+    if (n.bake) {
+      var ic = document.createElement('i');
+      ic.className = 'dg-status';
+      ic.dataset.state = 'off';
+      ic.title = GE.t('game-engine.tfOff', 'off');
+      head.appendChild(ic);
+      this.icons[n.bake] = ic;
+    }
+    el.appendChild(head);
 
-    var name = document.createElement('div');
+    if (n.role) {
+      var role = document.createElement('div');
+      role.className = 'dg-role';
+      role.setAttribute('data-i18n', n.role);
+      role.textContent = GE.t(n.role, n.roleFb || '');
+      el.appendChild(role);
+    }
+
+    if (n.toggles && n.toggles.length) {
+      var rows = document.createElement('div');
+      rows.className = 'dg-rows';
+      n.toggles.forEach(function (t) {
+        var row = document.createElement('label');
+        row.className = 'dg-row' + (t.main ? ' main' : '');
+        var box = document.createElement('input');
+        box.type = 'checkbox';
+        box.dataset.key = t.key;
+        var g = self.gfx();
+        box.checked = g ? g[t.key] > 0.5 : false;
+        box.addEventListener('change', function () {
+          var gg = self.gfx();
+          if (!gg) return;
+          gg[t.key] = box.checked ? 1 : 0;
+          self.refreshIcons();
+          if (self.onChange) self.onChange(gg);
+        });
+        var txt = document.createElement('span');
+        txt.setAttribute('data-i18n', t.label);
+        txt.textContent = GE.t(t.label, t.fb || t.key);
+        row.appendChild(box);
+        row.appendChild(txt);
+        rows.appendChild(row);
+        self.toggles.push({ key: t.key, box: box });
+      });
+      el.appendChild(rows);
+    }
+    return el;
+  };
+
+  // узел-текстура: заголовок с именем и значком «когда обновляется», картинка
+  // и подпись; клик показывает текстуру на весь экран вместо финального кадра
+  TexPanel.prototype.texNode = function (id, src) {
+    var self = this;
+    var isScreen = id === 'screen';
+    var el = document.createElement('div');
+    el.className = 'dg-node ' + (isScreen ? 'screen' : 'tex');
+    el.dataset.id = id;
+
+    var head = document.createElement('div');
+    head.className = 'dg-head';
+    var name = document.createElement('span');
     name.className = 'dg-name';
     if (src) {
       name.setAttribute('data-i18n', src.label);
       name.textContent = GE.t(src.label, src.fb);
-      cv.title = GE.t(src.label, src.fb);
     } else {
       name.setAttribute('data-i18n', 'game-engine.tfScreen');
       name.textContent = GE.t('game-engine.tfScreen', 'screen: the final render');
     }
+    head.appendChild(name);
 
+    if (src && src.upd && UPD_KEYS[src.upd]) {
+      var up = document.createElement('i');
+      up.className = 'dg-upd';
+      up.dataset.upd = src.upd;
+      up.setAttribute('data-i18n', UPD_KEYS[src.upd]);
+      up.textContent = GE.t(UPD_KEYS[src.upd], UPD_FB[src.upd]);
+      head.appendChild(up);
+    }
+    el.appendChild(head);
+
+    var cv = document.createElement('canvas');
+    cv.width = 16;
+    cv.height = 9;
     var info = document.createElement('div');
     info.className = 'tex-info';
     info.textContent = '—';
-
     el.appendChild(cv);
-    el.appendChild(name);
     el.appendChild(info);
+
+    el.addEventListener('click', function () {
+      self.pick(isScreen ? 'screen' : id);
+    });
 
     if (!this.cells[id]) this.cells[id] = [];
     this.cells[id].push({ canvas: cv, ctx: cv.getContext('2d'), info: info });
     return el;
+  };
+
+  // выбор текстуры для показа на весь экран: повторный клик или узел «экран» —
+  // вернуть финальный кадр, клик по другой текстуре — показать её
+  TexPanel.prototype.pick = function (id) {
+    var r = this.renderer();
+    if (!r || !r.setView) return;
+    var cur = r.viewId || null;
+    var next = (id === 'screen' || cur === id) ? null : id;
+    r.setView(next);
+    this.syncPick();
+  };
+
+  TexPanel.prototype.syncPick = function () {
+    var r = this.renderer();
+    var cur = r ? (r.viewId || null) : null;
+    for (var id in this.nodes) {
+      var el = this.nodes[id];
+      if (!el || !el.classList) continue;
+      if (!el.classList.contains('tex') && !el.classList.contains('screen')) continue;
+      var sel = (id === 'screen') ? !cur : (cur === id);
+      el.classList.toggle('sel', !!sel);
+    }
   };
 
   // ---- связи -----------------------------------------------------------------
@@ -270,14 +452,15 @@
   // Возвращает { pts, lane } или null, если обе полосы чем-то загорожены.
   function route(e, A, B, rects) {
     var la = A.col, lb = B.col;
-    var sideA = (lb >= la) ? 1 : -1;            // 1 — выходим справа, -1 — слева
-    var sideB = (lb > la) ? -1 : 1;             // куда входим: -1 — слева, 1 — справа
+    var same = la === lb;
+    var sideA = same ? 1 : (lb > la ? 1 : -1);   // 1 — выходим справа, -1 — слева
+    var sideB = same ? 1 : (lb > la ? -1 : 1);   // куда входим: -1 — слева, 1 — справа
 
     // полосы-кандидаты: рядом с целью (короче плечо у цели) и рядом с началом
     var near, far;
-    if (lb > la) { near = lb - 1; far = la; }
-    else if (lb < la) { near = lb; far = la - 1; }
-    else { near = la; far = la; }
+    if (same) { near = la; far = la; }
+    else if (lb > la) { near = lb - 1; far = la; }
+    else { near = lb; far = la - 1; }
 
     var ax = sideA > 0 ? A.x + A.w : A.x;
     var bx = sideB < 0 ? B.x : B.x + B.w;
@@ -305,7 +488,6 @@
 
   // ломаная в SVG-путь со скруглёнными углами
   function pathFrom(pts) {
-    // убрать совпадающие точки
     var p = [];
     for (var i = 0; i < pts.length; i++) {
       var q = pts[i];
@@ -313,7 +495,6 @@
           Math.abs(p[p.length - 1][1] - q[1]) < 0.5) continue;
       p.push(q);
     }
-    // убрать точки, лежащие на прямой между соседями
     var o = [p[0]];
     for (var k = 1; k < p.length - 1; k++) {
       var a = o[o.length - 1], b = p[k], c = p[k + 1];
@@ -347,52 +528,63 @@
   // Схема одна на весь рендер: пересобираем, только если сменился набор текстур.
   TexPanel.prototype.build = function (list) {
     if (!this.map) return;
+    var self = this;
     var byId = {};
     list.forEach(function (s) { byId[s.id] = s; });
+    this.srcById = byId;
 
     var sig = list.map(function (s) { return s.id; }).join(',');
     if (this.cells && this.sig === sig) return;
     this.sig = sig;
     this.cells = {};
     this.nodes = {};
+    this.toggles = [];
+    this.icons = {};
     this.map.textContent = '';
 
     var W = PAD * 2 + COLS * CELL_W + (COLS - 1) * COL_GAP;
-    var H = PAD * 2 + ROWS * ROW_H + (ROWS - 1) * ROW_GAP;
-
     var stage = document.createElement('div');
     stage.className = 'dg-stage';
     stage.style.width = W + 'px';
-    stage.style.height = H + 'px';
 
-    var self = this;
-
-    // узлы: раскладываются по col/row, поэтому ручных координат для новых нет
+    // 1) узлы — в порядке NODES, пока без координат (меряем их высоту)
+    var made = [];
     NODES.forEach(function (n) {
       var el = null;
-      if (n.kind === 'pass') {
-        el = document.createElement('div');
-        el.className = 'dg-node pass';
-        var pn = document.createElement('span');
-        pn.className = 'dg-name';
-        pn.textContent = n.label;
-        var pr = document.createElement('i');
-        pr.className = 'dg-role';
-        pr.setAttribute('data-i18n', n.role);
-        pr.textContent = GE.t(n.role, n.roleFb || '');
-        el.appendChild(pn);
-        el.appendChild(pr);
-      } else {
-        el = self.texNode(n.id, n.kind === 'tex' ? byId[n.id] : null);
-      }
-      el.style.left = (PAD + n.col * (CELL_W + COL_GAP)) + 'px';
-      el.style.top = (PAD + n.row * (ROW_H + ROW_GAP)) + 'px';
+      if (n.kind === 'pass') el = self.passNode(n);
+      else el = self.texNode(n.id, n.kind === 'tex' ? byId[n.id] : null);
       el.style.width = CELL_W + 'px';
+      el.style.left = '0px';
+      el.style.top = '0px';
       stage.appendChild(el);
       self.nodes[n.id] = el;
+      made.push({ n: n, el: el });
+    });
+    this.map.appendChild(stage);
+
+    // 2) высота ряда — по самому высокому узлу ряда (узлы разной высоты:
+    //    у wire.wgsl четыре строки тумблеров)
+    var rowH = [];
+    for (var r0 = 0; r0 < ROWS; r0++) rowH.push(0);
+    made.forEach(function (m) {
+      var h = m.el.offsetHeight || 0;
+      if (h > rowH[m.n.row]) rowH[m.n.row] = h;
     });
 
-    this.map.appendChild(stage);
+    function topOf(row) {
+      var y = PAD;
+      for (var r = 0; r < row; r++) y += rowH[r] + ROW_GAP;
+      return y;
+    }
+
+    // 3) раскладка по col/row
+    made.forEach(function (m) {
+      m.el.style.left = (PAD + m.n.col * (CELL_W + COL_GAP)) + 'px';
+      m.el.style.top = topOf(m.n.row) + 'px';
+    });
+    var H = PAD * 2;
+    for (var r1 = 0; r1 < ROWS; r1++) { H += rowH[r1]; if (r1 < ROWS - 1) H += ROW_GAP; }
+    stage.style.height = H + 'px';
 
     // прямоугольники узлов для прокладки стрелок
     var rects = NODES.map(function (n) {
@@ -498,14 +690,18 @@
       box.appendChild(row);
       this.map.appendChild(box);
     }
+
+    this.refreshIcons();
+    this.syncPick();
   };
 
   // ---- обновление узлов ------------------------------------------------------
 
-  function infoOf(id, g) {
+  function infoOf(id, g, viewId) {
     var parts = [];
     if (id === 'screen') {
-      parts.push(GE.t('game-engine.tfOnScreen', 'final render'));
+      parts.push(viewId ? GE.t('game-engine.tfViewOn', 'viewing a texture') :
+        GE.t('game-engine.tfOnScreen', 'final render'));
       parts.push(g.src[0] + '×' + g.src[1]);
       return parts.join(' · ');
     }
@@ -519,6 +715,8 @@
 
   TexPanel.prototype.paint = function (res) {
     var got = (res && res.got) || {};
+    var r = this.renderer();
+    var viewId = r ? (r.viewId || null) : null;
     for (var id in this.cells) {
       var cells = this.cells[id];
       var g = got[id];
@@ -539,8 +737,18 @@
           c.info.textContent = GE.t('game-engine.texGone', 'pass has not drawn yet');
           continue;
         }
-        c.info.textContent = infoOf(id, g);
+        c.info.textContent = infoOf(id, g, viewId);
       }
+    }
+    this.syncPick();
+    // в заголовке — номер кадра и, если показывается текстура, её имя
+    if (this.frames > 0) {
+      var txt = GE.t('game-engine.tfFrameNo', 'frame {0}', [String(this.frames)]);
+      if (viewId && this.srcById[viewId]) {
+        var src = this.srcById[viewId];
+        txt += ' · ' + GE.t('game-engine.tfViewing', 'viewing: {0}', [GE.t(src.label, src.fb || viewId)]);
+      }
+      this.setStatus(txt);
     }
   };
 

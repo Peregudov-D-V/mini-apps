@@ -538,9 +538,13 @@
     out[38] = counts.nodes;
     out[39] = 0;
 
-    // Рубильники проходов: небо и тела. Это настройки рендера, не сцены.
+    // Рубильники проходов: небо, грани и рёбра. Это настройки рендера, не сцены.
+    // Грани (бит 0) и рёбра (биты 1–3) — независимые проходы со своими текстурами;
+    // objectsOn = есть ли вообще тела (хотя бы один из двух слоёв) — для app.js и отладки.
     renderer.skyOn = gfx.sky === undefined ? true : gfx.sky > 0.5;
-    renderer.objectsOn = gfx.objects === undefined ? true : gfx.objects > 0.5;
+    renderer.facesOn = showFaces !== 0;
+    renderer.wireOn = (wPrims || wMesh || wBoxes) !== 0;
+    renderer.objectsOn = renderer.facesOn || renderer.wireOn;
 
     // [40..47] — постоянные кадра: всё, что не зависит от пикселя, считает процессор
     // (см. shaders/params.wgsl → frame и frame2)

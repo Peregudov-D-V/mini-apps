@@ -48,7 +48,6 @@
       gpuInfo: $('gpu-info'),
       frameSize: $('frame-size'),
       frameScene: $('frame-scene'),
-      frameBake: $('frame-bake'),
       dbg: $('dbg-overlay'),
       overlay: $('overlay'),
       fps: $('m-fps'),
@@ -88,12 +87,8 @@
     if (this.el.gpuInfo) this.el.gpuInfo.textContent = 'GPU: ' + text;
   };
 
-  // упаковка шейдеров: что и сколько пеклось (см. renderer.js → bake)
-  HUD.prototype.setBake = function (text) {
-    if (!this.el.frameBake) return;
-    this.el.frameBake.textContent = text || '';
-    this.el.frameBake.title = (text || '') + '\nshaders/scene.wgsl + sky.wgsl';
-  };
+  // упаковка шейдеров больше не пишется в шапку кадра: её состояние показывают
+  // значки на узлах схемы рендера (js/ui/textures.js)
 
   // в шапке рамки — имя открытой сцены
   HUD.prototype.setScene = function (def) {

@@ -214,12 +214,15 @@
           st.push(k + '=' + (b ? b.state + '/' + Math.round(b.ms || 0) + 'ms' : '-'));
         });
         f.bake = st.join(' ');
-        f.pipes = Object.keys(r.scenePipes || {}).map(function (k) {
-          var s = r.scenePipes[k];
-          return k + ':' + (s.pipeline ? 'ok' : s.failed ? 'fail' : 'wait');
-        }).join(' ') || '-';
+        f.pipes = 'scene:' + (r.scenePipe ? 'ok' : r.sceneFailed ? 'fail' :
+          r.sceneBaking ? 'wait' : 'off') +
+          ' wire:' + (r.wirePipe ? 'ok' : r.wireFailed ? 'fail' :
+            r.wireBaking ? 'wait' : 'off') +
+          ' sky:' + (r.skyPipeline ? 'ok' : r.skyBaking ? 'wait' : 'off') +
+          ' blit:' + (r.presentPipeline ? 'ok' : 'fail');
         f.wire = r.wirePipe ? 'ok' : r.wireFailed ? 'fail' : 'off';
         f.skyOn = !!r.skyOn;
+        f.facesOn = !!r.facesOn;
         f.objectsOn = !!r.objectsOn;
       }
     } catch (e) {}

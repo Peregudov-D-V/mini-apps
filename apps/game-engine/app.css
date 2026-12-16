@@ -262,18 +262,7 @@ select:hover{border-color:var(--cyan)}
   border:solid var(--bg);border-width:0 1.5px 1.5px 0;transform:rotate(45deg);
 }
 
-/* значок запекания шейдера у галочки: печём — крутится, готово — ✓, отказ — ✕ */
-.bake{flex:0 0 auto;width:11px;height:11px;border-radius:50%;position:relative;opacity:.45;
-  background:var(--line);box-sizing:border-box}
-.bake[data-state="baking"]{background:transparent;border:1.5px solid var(--line);
-  border-top-color:var(--cyan);opacity:1;animation:bake-spin .8s linear infinite}
-.bake[data-state="ok"]{background:transparent}
-.bake[data-state="ok"]::after{content:"✓";position:absolute;left:0;right:0;top:-3px;
-  font-size:11px;line-height:14px;text-align:center;color:var(--ok);font-weight:700}
-.bake[data-state="fail"]{background:transparent;opacity:1}
-.bake[data-state="fail"]::after{content:"✕";position:absolute;left:0;right:0;top:-2px;
-  font-size:10px;line-height:14px;text-align:center;color:var(--bad);font-weight:700}
-@keyframes bake-spin{to{transform:rotate(360deg)}}
+/* значки сборки шейдеров теперь живут на узлах схемы рендера (.dg-status) */
 
 .row-actions{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
 .row-actions[hidden]{display:none}
@@ -295,33 +284,63 @@ select:hover{border-color:var(--cyan)}
 .tex-title{flex:1 1 auto;min-width:0}
 .tex-count{color:var(--cyan);font-size:10px;letter-spacing:0;text-transform:none}
 
-.tex-flow{overflow-x:auto;overflow-y:hidden;margin-top:4px}
+.tex-flow{overflow-x:auto;overflow-y:hidden;margin-top:6px}
 .dg-stage{position:relative;margin:0 auto}
 .dg-edges{position:absolute;left:0;top:0;pointer-events:none}
-.dg-edges path{fill:none;stroke-width:1.2;opacity:.7}
-.dg-edges path.e-cpu{stroke:var(--amber)}
-.dg-edges path.e-pass{stroke:var(--cyan);opacity:.55}
-.dg-edges path.e-gpu,.dg-edges path.e-tex{stroke:var(--dim);opacity:.55}
-.dg-edges path.e-screen{stroke:var(--ok);opacity:.6}
+.dg-edges path{fill:none;stroke-width:1.2;opacity:.75}
+.dg-edges path.e-pass{stroke:var(--cyan);opacity:.65}
+.dg-edges path.e-tex{stroke:var(--dim);opacity:.6}
+.dg-edges path.e-screen{stroke:var(--ok);opacity:.7}
 
-.dg-node{
-  position:absolute;box-sizing:border-box;display:flex;flex-direction:column;gap:2px;
-  padding:5px 7px;border:1px solid var(--line);border-radius:10px;background:var(--panel2);
-}
-.dg-node.cpu{border-color:var(--amber);justify-content:center}
-.dg-node.gpu{border-color:var(--cyan);justify-content:center}
-.dg-node.pass{background:var(--bg);justify-content:center}
-.dg-node.tex{padding:4px 5px 5px}
-.dg-node.screen{border-color:var(--ok);padding:4px 5px 5px}
-.dg-tag{font-size:8.5px;letter-spacing:.06em;font-weight:700;line-height:1.1}
-.dg-node.cpu .dg-tag{color:var(--amber)}
-.dg-node.gpu .dg-tag{color:var(--cyan)}
-.dg-name{font-size:10px;color:var(--tx);line-height:1.2}
-.dg-node.pass .dg-name{font-size:10.5px;color:var(--cyan);font-weight:600}
-.dg-role{font-size:9px;color:var(--dim);font-style:normal;line-height:1.2}
-.dg-node canvas{display:block;width:100%;height:auto;border-radius:5px;background:var(--bg);
-  image-rendering:pixelated}
-.dg-node .tex-info{font-size:9px;line-height:1.15;color:var(--dim);font-variant-numeric:tabular-nums}
+/* узлы в духе нод Blender: шапка с именем и значком, подпись роли, строки
+   тумблеров внизу; у текстур — шапка, картинка и подпись */
+.dg-node{position:absolute;box-sizing:border-box;display:flex;flex-direction:column;gap:3px;
+  padding:0 0 6px;border:1px solid var(--line);border-radius:9px;background:var(--panel2);
+  box-shadow:0 2px 10px rgba(0,0,0,.25);overflow:hidden}
+.dg-head{display:flex;align-items:center;gap:6px;padding:4px 7px;background:var(--bg);
+  border-bottom:1px solid var(--line-soft)}
+.dg-label,.dg-name{flex:1 1 auto;min-width:0;font-size:10px;line-height:1.25;color:var(--tx);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dg-node.pass .dg-label{color:var(--cyan);font-weight:600}
+.dg-node.off{border-color:var(--line-soft);opacity:.62}
+.dg-node.off .dg-label{color:var(--dim)}
+
+/* значок сборки шейдера: печём — крутится, готов — ✓, провал — ✕, выкл — точка */
+.dg-status{flex:0 0 auto;width:12px;height:12px;border-radius:50%;position:relative;
+  box-sizing:border-box;background:var(--line)}
+.dg-status[data-state="baking"]{background:transparent;border:1.5px solid var(--line);
+  border-top-color:var(--cyan);animation:bake-spin .8s linear infinite}
+.dg-status[data-state="ok"]{background:transparent}
+.dg-status[data-state="ok"]::after{content:"✓";position:absolute;left:0;right:0;top:-2px;
+  font-size:11px;line-height:14px;text-align:center;color:var(--ok);font-weight:700}
+.dg-status[data-state="fail"]{background:transparent}
+.dg-status[data-state="fail"]::after{content:"✕";position:absolute;left:0;right:0;top:-2px;
+  font-size:10px;line-height:14px;text-align:center;color:var(--bad);font-weight:700}
+@keyframes bake-spin{to{transform:rotate(360deg)}}
+
+.dg-role{font-size:8.5px;color:var(--dim);font-style:normal;line-height:1.2;padding:0 7px}
+.dg-rows{display:flex;flex-direction:column;gap:1px;margin:2px 5px 0;
+  border-top:1px solid var(--line-soft);padding-top:3px}
+.dg-row{display:flex;align-items:center;gap:5px;font-size:9px;color:var(--dim);cursor:pointer;
+  line-height:1.5}
+.dg-row.main{color:var(--tx)}
+.dg-row input{margin:0;accent-color:var(--cyan);width:11px;height:11px;flex:0 0 auto}
+.dg-row span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+.dg-node.tex,.dg-node.screen{cursor:pointer;transition:border-color .12s}
+.dg-node.tex:hover{border-color:var(--cyan)}
+.dg-node.tex.sel{border-color:var(--cyan);box-shadow:0 0 0 1px var(--cyan)}
+.dg-node.screen{border-color:var(--ok)}
+.dg-node.screen.sel{border-color:var(--ok);box-shadow:0 0 0 1px var(--ok)}
+.dg-upd{flex:0 0 auto;font-style:normal;font-size:8px;line-height:1;padding:2px 4px;border-radius:4px;
+  border:1px solid var(--line);color:var(--dim);background:var(--panel)}
+.dg-upd[data-upd="frame"]{color:var(--cyan);border-color:var(--cyan)}
+.dg-upd[data-upd="ondemand"]{color:var(--amber);border-color:var(--amber)}
+.dg-upd[data-upd="tiles"]{color:var(--ok);border-color:var(--ok)}
+.dg-node canvas{display:block;width:calc(100% - 10px);margin:0 5px;height:auto;border-radius:5px;
+  background:var(--bg);image-rendering:pixelated}
+.dg-node .tex-info{font-size:8.5px;line-height:1.15;color:var(--dim);font-variant-numeric:tabular-nums;
+  padding:0 6px;word-break:break-word}
 
 .dg-extra{margin-top:10px;padding-top:8px;border-top:1px dashed var(--bad)}
 .tf-warn{font-size:9.5px;color:var(--bad);margin-bottom:6px}

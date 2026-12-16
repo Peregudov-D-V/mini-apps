@@ -12,16 +12,16 @@
   // faces — поверхности, edges — общий рубильник линий, под ним три группы:
   //   wirePrims (кубы, конусы, цилиндры, прямоугольники и сферы),
   //   wireMesh  (рёбра полигональной модели), wireBoxes (коробки дерева).
-  // sky и objects — рубильники проходов. Значок рядом с галочкой — состояние
-  // запекания шейдера (см. renderer.js → setBake).
+  // Рубильники проходов (небо, грани, рёбра + группы) и значки запекания шейдеров
+  // живут НА СХЕМЕ РЕНДЕРА (js/ui/textures.js): здесь их нет, чтобы не дублировать.
   // Раздел «отладка производительности»: vsync (ждать ли экран), edgePx (отсев
   // линий по экранному размеру), boxMax и wireMax (пределы), wireCull и
   // wireNoDepth — отладочные выключатели отсева и теста глубины.
   var GFX_DEFAULTS = { scale: 1, auto: 1, shadows: 1, debug: 1, duty: 1,
     faces: 1, edges: 1, wirePrims: 1, wireMesh: 1, wireBoxes: 0,
-    sky: 1, objects: 1, lodCam: 1, lodShadow: 1,
+    sky: 1, lodCam: 1, lodShadow: 1,
     vsync: 1, edgePx: 2, boxMax: 128, wireMax: 512, wireCull: 1, wireNoDepth: 0,
-    v: 3 };
+    v: 4 };
 
   // масштаб кадра: 0.01 — предел, на котором видно только счётчик работы;
   // 3× и 4× — не для красоты: так проверяют движок за старое слабое устройство
@@ -47,26 +47,13 @@
   var LOD_MAX = 16;
 
   var GFX_TOGGLES = [
-    { key: 'sky', label: 'game-engine.skyBox', fb: 'skybox', bake: 'sky' },
-    { key: 'objects', label: 'game-engine.objectsOn', fb: 'objects', bake: 'scene' },
     { key: 'auto', label: 'game-engine.autoScale', fb: 'auto scale' },
     { key: 'shadows', label: 'game-engine.shadows', fb: 'shadows' },
     { key: 'debug', label: 'game-engine.debug', fb: 'debug overlay' }
   ];
 
-  // Отладочные переключатели видимости: что вообще рисовать — поверхности тел
-  // и/или каркас. Стоят в панели сцены (видно их влияние на сцену), а живут
-  // в настройках рендера — одни на все сцены. faces: 0 — режим «только линии».
-  // edges — общий рубильник линий: пока он включён, под ним видно три группы,
-  // у каждой своя галочка (они и решают, какой код линий нужен шейдеру).
-  var SCENE_GFX_TOGGLES = [
-    { key: 'faces', label: 'game-engine.facesOn', fb: 'faces' },
-    { key: 'edges', label: 'game-engine.edgesOn', fb: 'edges', children: [
-      { key: 'wirePrims', label: 'game-engine.wirePrims', fb: 'primitive wireframe' },
-      { key: 'wireMesh', label: 'game-engine.wireMesh', fb: 'mesh wireframe' },
-      { key: 'wireBoxes', label: 'game-engine.wireBoxes', fb: 'tree boxes' }
-    ] }
-  ];
+  // Переключатели граней и рёбер переехали на узлы схемы рендера (js/ui/textures.js):
+  // небо — узел sky.wgsl, грани — scene.wgsl, рёбра и три их группы — wire.wgsl.
 
   // нагрузка на ядро: внутри кадра шейдер всё равно занимает ядро целиком
   // (прервать его нельзя) — ограничиваем долю времени, а не саму работу
@@ -108,16 +95,7 @@
     this.dutySelect = null;
     this.lodSliders = [];
     this.gfxBoxes = [];
-    this.bakes = {};             // 'sky' / 'scene' -> значок запекания у галочки
   }
-
-  // состояние запекания шейдера у галочки: печём (крутится), готово (✓), отказ (✕)
-  Panels.prototype.setBake = function (which, state, ms) {
-    var el = this.bakes[which];
-    if (!el) return;
-    el.dataset.state = state;
-    el.title = (ms > 0 ? Math.round(ms) + ' ms' : '') || GE.t('game-engine.bake', 'shader bake');
-  };
 
   // ---- настройки рендера --------------------------------------------------
 
@@ -262,16 +240,6 @@
 
       lab.appendChild(box);
       lab.appendChild(text);
-
-      // значок запекания: печём — крутится, готово — зелёная галочка, не собралось — крестик
-      if (def.bake) {
-        var mark = document.createElement('i');
-        mark.className = 'bake';
-        mark.dataset.state = 'idle';
-        mark.title = GE.t('game-engine.bake', 'shader bake');
-        lab.appendChild(mark);
-        self.bakes[def.bake] = mark;
-      }
       tools.appendChild(lab);
 
       self.gfxBoxes.push({ key: def.key, box: box });
@@ -289,10 +257,6 @@
       s.input.value = String(v);
       s.val.textContent = v + ' px';
     });
-    // галочки в панели сцены (грани, рёбра и их подпункты) — тоже из настроек:
-    // сюда приходит и «Сброс», и пресет «только каркас»
-    this.gfxToggles.forEach(function (t) { t.box.checked = gfx[t.key] > 0.5; });
-    if (this.refreshSubs) this.refreshSubs();
     this.syncPerf(gfx);
   };
 
@@ -551,56 +515,7 @@
       host.appendChild(tools);
     }
 
-    // Переключатели видимости граней и рёбер — у КАЖДОЙ сцены, в панели сцены
-    // (видно их влияние сразу). Значения общие: лежат в настройках рендера.
-    if (gfx) {
-      var toolsG = document.createElement('div');
-      toolsG.className = 'toggles';
-
-      // подпункты «рёбер»: видны, только пока общий рубильник включён
-      var subs = [];
-      function refreshSubs() {
-        var on = gfx.edges > 0.5;
-        for (var si = 0; si < subs.length; si++) subs[si].el.hidden = !on;
-      }
-
-      function makeToggle(t, cls) {
-        var lab = document.createElement('label');
-        lab.className = 'toggle' + (cls ? ' ' + cls : '');
-
-        var box = document.createElement('input');
-        box.type = 'checkbox';
-        box.checked = gfx[t.key] > 0.5;
-        box.addEventListener('change', function () {
-          gfx[t.key] = box.checked ? 1 : 0;
-          self.saveGfx(gfx);
-          refreshSubs();
-          if (onGfx) onGfx(gfx);
-        });
-
-        var text = document.createElement('span');
-        text.setAttribute('data-i18n', t.label);
-        text.textContent = GE.t(t.label, t.fb || t.key);
-
-        lab.appendChild(box);
-        lab.appendChild(text);
-        self.gfxToggles.push({ key: t.key, box: box, el: lab });
-        return lab;
-      }
-
-      SCENE_GFX_TOGGLES.forEach(function (t) {
-        toolsG.appendChild(makeToggle(t, ''));
-        (t.children || []).forEach(function (c) {
-          var lab = makeToggle(c, 'sub');
-          toolsG.appendChild(lab);
-          subs.push({ el: lab, key: c.key });
-        });
-      });
-      refreshSubs();
-      this.refreshSubs = refreshSubs;
-
-      host.appendChild(toolsG);
-    }
+    // переключатели граней и рёбер — на узлах схемы рендера (js/ui/textures.js)
 
     // свои кнопки сцены (например, «заполнить сразу» у бенчмарка)
     var hostA = this.el.actions;
