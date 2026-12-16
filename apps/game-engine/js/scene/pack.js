@@ -25,8 +25,23 @@
   var PRIM_FLOATS = GE.PRIM_FLOATS || 32;
 
   var KIND = {
-    sphere: 1, box: 2, cone: 3, cylinder: 4, plane: 5, rect: 6, mesh: 7
+    sphere: 1, box: 2, cone: 3, cylinder: 4, plane: 5, rect: 6, model: 7
   };
+
+  // Упакованные байты примитива (m.w): matId | modelId << 8 | type << 16 | запас << 24.
+  // Типы: 0 обычный, 1 невидимый, 2 с моделью внутри, 3..254 резерв (свой проход),
+  // 255 — нет/неизвестно. Материалов и моделей тоже по 255 (0..254).
+  var bitsF = new Float32Array(1);
+  var bitsU = new Uint32Array(bitsF.buffer);
+  function packedWord(matId, modelId, type) {
+    return (((matId || 0) & 255) |
+      (((modelId == null ? 255 : modelId) & 255) << 8) |
+      (((type || 0) & 255) << 16)) >>> 0;
+  }
+  function putPacked(d, o, w) {
+    bitsU[0] = w >>> 0;
+    d[o] = bitsF[0];
+  }
 
   // Пол — обычный примитив сцены, а не отдельная формула в шейдере:
   // плита 200×200×10 м, верхняя грань на y = 0. Он лежит в буфере примитивов,
@@ -123,12 +138,12 @@
       h = hMix(h, obj.cx); h = hMix(h, obj.cy); h = hMix(h, obj.cz);
       h = hVec(h, obj.u, DEF_X); h = hVec(h, obj.v, DEF_Y);
       h = hMix(h, obj.hw); h = hMix(h, obj.hh);
-    } else if (k === 'mesh') {
+    } else if (k === 'model') {
       h = hMix(h, obj.x || 0); h = hMix(h, obj.y || 0); h = hMix(h, obj.z || 0);
       h = hMix(h, obj.scale || 1);
       h = hVec(h, obj.X, DEF_X); h = hVec(h, obj.Y, DEF_Y); h = hVec(h, obj.Z, DEF_Z);
-      // сама модель: сменили файл — другая геометрия (моделей в сцене единицы)
-      if (obj.mesh && obj.mesh.uid != null) h = hText(h, obj.mesh.uid);
+      // сама модель: сменили модель (или её загрузку) — другая геометрия
+      if (obj.model && obj.model.uid != null) h = hText(h, obj.model.uid);
     }
     // булевы связи: от них зависит, какие тела попадут в один узел
     var ops = obj.ops;
@@ -146,6 +161,7 @@
   // вид объекта — всё, что видно, но на коробки не влияет
   function hashLook(obj, h) {
     var c = obj.color;
+    h = hMix(h, obj.type || 0);
     h = hMix(h, c ? c[0] : 0.8);
     h = hMix(h, c ? c[1] : 0.8);
     h = hMix(h, c ? c[2] : 0.8);
@@ -191,20 +207,30 @@
   // обрезается не там (или пропадает целиком).
   function writePrim(d, o, obj, renderer, index, ox, oy, oz) {
     ox = ox || 0; oy = oy || 0; oz = oz || 0;
-    d[o] = KIND[obj.kind] || 0;
+    var k = obj.kind;
+    var type = obj.type || 0;
+    var kk = KIND[k] || 0;
+    var modelId = 255;                         // 255 — «модели нет»
+    if (k === 'model') {
+      // тип 2 «с моделью внутри»: шейдер смотрит тип и modelId, форма не нужна
+      var res0 = obj.model;
+      modelId = (res0 && renderer) ? renderer.modelSlot(res0) : 255;
+      kk = 0;
+    }
+    d[o] = kk;
     d[o + 1] = obj.invert ? 1 : 0;
     d[o + 2] = obj.doubleSided ? 1 : 0;
-    d[o + 3] = obj.matId || 0;
+    putPacked(d, o + 3, packedWord(obj.matId || 0, modelId, type));
 
-    for (var k = 4; k < 28; k++) d[o + k] = 0;
+    for (var k0 = 4; k0 < 28; k0++) d[o + k0] = 0;
     var c = obj.color || [0.8, 0.8, 0.8];
     d[o + 28] = c[0];
     d[o + 29] = c[1];
     d[o + 30] = c[2];
     d[o + 31] = 0;
 
-    var k = obj.kind;
-    if (k === 'sphere') {
+    var knd = obj.kind;
+    if (knd === 'sphere') {
       d[o + 4] = obj.x - ox; d[o + 5] = obj.y - oy; d[o + 6] = obj.z - oz; d[o + 7] = obj.r;
     } else if (k === 'box') {
       d[o + 4] = obj.cx - ox; d[o + 5] = obj.cy - oy; d[o + 6] = obj.cz - oz;
@@ -231,28 +257,17 @@
       d[o + 8] = u[0]; d[o + 9] = u[1]; d[o + 10] = u[2];
       d[o + 12] = v[0]; d[o + 13] = v[1]; d[o + 14] = v[2];
       d[o + 16] = obj.hw; d[o + 17] = obj.hh;
-    } else if (k === 'mesh') {
-      // модель уже лежит своей копией в буфере сеток; здесь только смещение и поворот
-      var res = obj.mesh;
-      var slot = renderer ? renderer.meshSlot(res) : -1;
-      if (!res || slot < 0) { d[o] = 0; return; }   // не поместилась — просто не рисуем
-      d[o + 4] = slot + res.triBase;
-      d[o + 5] = res.triCount;
-      d[o + 6] = slot + res.nodeBase;
-      d[o + 7] = res.nodeCount;
-      d[o + 8] = res.bboxMin[0]; d[o + 9] = res.bboxMin[1]; d[o + 10] = res.bboxMin[2];
-      d[o + 11] = obj.scale || 1;
-      d[o + 12] = res.bboxMax[0]; d[o + 13] = res.bboxMax[1]; d[o + 14] = res.bboxMax[2];
-      // сдвиг модели тоже приходит относительно узла: он лежит по осям поворота,
-      // поэтому смещение проецируется на каждую ось отдельно
-      var rx = (obj.x || 0) - ox, ry = (obj.y || 0) - oy, rz = (obj.z || 0) - oz;
+    } else if (k === 'model') {
+      // Тип 2 «объект с моделью внутри»: здесь только экземпляр — положение,
+      // равномерный масштаб и поворот (оси X/Y/Z); сама модель (вершины, индексы,
+      // BVH) лежит в буфере моделей под своим id (m.w).
+      // a = (позиция относительно узла, масштаб), b/c/d = оси X/Y/Z.
       var bx = obj.X || [1, 0, 0], by = obj.Y || [0, 1, 0], bz = obj.Z || [0, 0, 1];
-      d[o + 16] = bx[0]; d[o + 17] = bx[1]; d[o + 18] = bx[2];
-      d[o + 19] = bx[0] * rx + bx[1] * ry + bx[2] * rz;
-      d[o + 20] = by[0]; d[o + 21] = by[1]; d[o + 22] = by[2];
-      d[o + 23] = by[0] * rx + by[1] * ry + by[2] * rz;
-      d[o + 24] = bz[0]; d[o + 25] = bz[1]; d[o + 26] = bz[2];
-      d[o + 27] = bz[0] * rx + bz[1] * ry + bz[2] * rz;
+      d[o + 4] = (obj.x || 0) - ox; d[o + 5] = (obj.y || 0) - oy; d[o + 6] = (obj.z || 0) - oz;
+      d[o + 7] = obj.scale || 1;
+      d[o + 8] = bx[0]; d[o + 9] = bx[1]; d[o + 10] = bx[2]; d[o + 11] = 0;
+      d[o + 12] = by[0]; d[o + 13] = by[1]; d[o + 14] = by[2]; d[o + 15] = 0;
+      d[o + 16] = bz[0]; d[o + 17] = bz[1]; d[o + 18] = bz[2]; d[o + 19] = 0;
     }
 
     // Отладочный каркас: два флага (грани/рёбра), толщина линий и цвет рёбер — в e и f.
@@ -264,7 +279,7 @@
       var ec = obj.edgeColor || [1.0, 1.0, 1.0];
       d[o + 24] = ec[0]; d[o + 25] = ec[1]; d[o + 26] = ec[2];   // f.rgb: цвет рёбер
     } else {
-      // у прямоугольника и сетки e/f заняты геометрией, поэтому флаг граней — в g.w
+      // у прямоугольника и модели e/f заняты геометрией, поэтому флаг граней — в g.w
       d[o + 31] = obj.faces === 0 ? 0 : 1;
     }
     if (k !== 'plane' && renderer) renderer.addWire(obj, index, ox, oy, oz);
@@ -393,9 +408,6 @@
       mm.set(tree.minMax.subarray(0, lim));
       ax.set(tree.aux.subarray(0, lim));
 
-      var objsN = Math.min(tree.objs.length, renderer.nodeObjData.length);
-      renderer.nodeObjData.set(tree.objs.subarray(0, objsN));
-
       var csgN = Math.min(tree.csgInstr * 2, renderer.csgData.length);
       renderer.csgData.set(tree.csg.subarray(0, csgN));
 
@@ -408,7 +420,6 @@
       renderer.treeBuilds += 1;   // по нему renderer.uploadAll видит, что дерево новое
 
       renderer.nodeCount = Math.min(tree.count, renderer.maxNodes);
-      renderer.nodeObjCount = objsN / 4;
       renderer.csgCount = csgN / 2;
       renderer.treeStats = tree.stats;
       // цена кадра в условных единицах (js/scene/cost.js): пол тоже всегда трассируется
@@ -519,6 +530,8 @@
     var wMesh = (edges && (gfx.wireMesh === undefined || gfx.wireMesh > 0.5)) ? 1 : 0;
     // boxes — старое имя того же рубильника (осталось в памяти у тех, кто уже открывал)
     var wBoxes = (edges && (gfx.wireBoxes > 0.5 || gfx.boxes > 0.5)) ? 1 : 0;
+    // отдельный режим отладки для BVH модели (коробки её собственного дерева)
+    var wModel = (edges && gfx.wireModelBvh > 0.5) ? 1 : 0;
     var dbg = 0;
     if (gfx.wireCull === 0) dbg |= 32;       // отсев линий по экранному размеру снят
     if (gfx.wireNoDepth === 1) dbg |= 64;    // тест глубины снят: линии сквозь тела
@@ -528,9 +541,10 @@
       : Math.min(512, wireN);
     cu[32] = counts.primCount;
     cu[33] = counts.csg;
-    cu[34] = (wPrims || wMesh) ? wireCap : 0;
+    // модели читаются и для рёбер, и для отладочной сетки BVH модели
+    cu[34] = (wPrims || wMesh || wModel) ? wireCap : 0;
     cu[35] = (showFaces ? 1 : 0) | (wPrims ? 2 : 0) | (wBoxes ? 4 : 0) |
-      (wMesh ? 8 : 0) | dbg;
+      (wMesh ? 8 : 0) | (wModel ? 16 : 0) | dbg;
 
     out[36] = env.exposure;
     out[37] = gfx.shadows > 0.5 ? 1 : 0;
@@ -543,7 +557,7 @@
     // objectsOn = есть ли вообще тела (хотя бы один из двух слоёв) — для app.js и отладки.
     renderer.skyOn = gfx.sky === undefined ? true : gfx.sky > 0.5;
     renderer.facesOn = showFaces !== 0;
-    renderer.wireOn = (wPrims || wMesh || wBoxes) !== 0;
+    renderer.wireOn = (wPrims || wMesh || wBoxes || wModel) !== 0;
     renderer.objectsOn = renderer.facesOn || renderer.wireOn;
 
     // [40..47] — постоянные кадра: всё, что не зависит от пикселя, считает процессор

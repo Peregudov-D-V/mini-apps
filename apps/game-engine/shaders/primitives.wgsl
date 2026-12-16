@@ -3,10 +3,18 @@
 // прямоугольник) как отдельные листы.
 //
 // Раскладка буфера (заполняет js/scene/pack.js → GE.packScene): один примитив = 8 vec4 = 32 float = 128 Б.
-//   m : vec4f   x = вид (1 сфера, 2 куб, 3 конус, 4 цилиндр, 5 плоскость, 6 прямоугольник, 7 сетка),
-//               y = вывернуть (0/1), z = двусторонний (0/1), w = matId (задел под карту нормалей, 0 — нет)
+//   m : vec4f   x = вид (1 сфера, 2 куб, 3 конус, 4 цилиндр, 5 плоскость, 6 прямоугольник;
+//                       0 — у типа «с моделью» форма не нужна),
+//               y = вывернуть (0/1), z = двусторонний (0/1),
+//               w = упакованные байты (биты u32): matId | modelId << 8 | type << 16
 //   a..f : vec4f — геометрия вида (см. ниже)
-//   g : vec4f   rgb = цвет, a = зарезервировано
+//   g : vec4f   rgb = цвет, a = флаг видимости граней (у прямоугольника и модели)
+//
+// Типы объектов (байт из m.w, см. shaders/data.wgsl):
+//   0 — обычный примитив (цветное тело); 1 — невидимый (проход граней его полностью
+//       игнорирует, виден только в режиме рёбер); 2 — объект с моделью внутри (куб + BVH);
+//   3..254 — резерв под будущие типы со своим проходом; 255 — нет/неизвестно.
+//   Тип решает, чем занят примитив; вид (m.x) нужен только обычному типу.
 //
 // Геометрия по видам:
 //   сфера:    a = (центр.xyz, r)
@@ -16,14 +24,12 @@
 //   цилиндр:  то же, что конус (rA = rB = r)
 //   плоскость:a = (точка.xyz, 0), b = (нормаль.xyz, 0), e.x = радиус (0 — бесконечная)
 //   прямоуг.: a = (центр.xyz, 0), b = (базис U.xyz, 0), c = (базис V.xyz, 0), d = (полуW, полуH, 0, 0)
-//   сетка:    a = (смещение треугольников, число, смещение узлов BVH, число узлов) — в float'ах буфера meshBuf
-//             b = (bmin.xyz модели, масштаб), c = (bmax.xyz, 0),
-//             d/e/f = (оси поворота X/Y/Z, сдвиг центра модели по этой оси в w); см. js/scene/mesh.js
-//             Сдвиг в w — это проекция центра модели на свою же ось (dot(ось, центр − начало узла)),
-//             поэтому при развороте луча он вычитается ПОСЛЕ проекции.
-//             Поворот и сдвиг применяются к лучу, а не к вершинам: модель можно крутить
-//             без пересылки буфера. Масштаб равномерный.
-//             Сетка — тоже лист, как плоскость: булевы операции над её объёмом не считаются.
+//   модель (тип 2): a = (позиция экземпляра относительно узла, равномерный масштаб),
+//             b/c/d = оси поворота X/Y/Z экземпляра; сама модель — в общем буфере моделей
+//             под своим id (modelId из m.w): вершины (позиция+нормаль), индексы uint32 и BVH.
+//             Луч переводится в систему модели, поэтому поворот и масштаб ничего не
+//             перестраивают; t остаётся в мировых метрах (масштаб делит ro и rd разом).
+//             Модель — лист, как плоскость: булевы операции над её объёмом не считаются.
 //
 // Плоскости конуса/цилиндра заданы уравнением dot(n, x) + d <= 0 (внутри тела).
 // Правило видимости: грань видна, только если нормаль смотрит на луч (dot(n, rd) < 0);
@@ -85,6 +91,16 @@ fn setIv(base : i32, k : i32, t0 : f32, t1 : f32, n0 : vec3f, n1 : vec3f, albedo
   s_al[i] = albedo;
 }
 
+// заготовка материалов (до 255, id в m.w): материал 0 — просто цвет примитива;
+// остальные пока выводят тот же цвет — таблица материалов (цвет, свойства, текстуры)
+// появится отдельным буфером и подставится сюда одной функцией.
+fn materialColor(m : u32, base : vec3f) -> vec3f { return base; }
+fn primAlbedo(p : Prim) -> vec3f {
+  let m = primMat(p);
+  if (m == 0u) { return p.g.rgb; }
+  return materialColor(m, p.g.rgb);
+}
+
 // ---------------- сфера --------------
 
 // грани могут быть спрятаны переключателем в интерфейсе («видимость граней»).
@@ -107,7 +123,7 @@ fn sphereIntervals(pid : u32, ro : vec3f, rd : vec3f, base : i32, shadow : bool)
 //#endif
   if (p.e.x < 0.5 || !facesOn()) { return 0; }   // грани выключены — остаётся каркас
   let inv = p.m.y;
-  let alb = vec4f(p.g.rgb, p.m.z);
+  let alb = vec4f(primAlbedo(p), p.m.z);
   if (r <= 1e-5) { return 0; }
 
   let disc = b * b - cc;
@@ -135,7 +151,7 @@ fn boxIntervals(pid : u32, ro : vec3f, rd : vec3f, base : i32) -> i32 {
   let Y = p.d.xyz;
   let Z = cross(X, Y);
   let inv = p.m.y;
-  let alb = vec4f(p.g.rgb, p.m.z);
+  let alb = vec4f(primAlbedo(p), p.m.z);
 
   let o = ro - c;
   let ol = vec3f(dot(o, X), dot(o, Y), dot(o, Z));
@@ -192,7 +208,7 @@ fn coneIntervals(pid : u32, ro : vec3f, rd : vec3f, base : i32) -> i32 {
   let n2 = p.d.xyz;
   let d2 = p.d.w;
   let inv = p.m.y;
-  let alb = vec4f(p.g.rgb, p.m.z);
+  let alb = vec4f(primAlbedo(p), p.m.z);
 
   let ba = B - A;
   let baba = dot(ba, ba);
@@ -304,7 +320,7 @@ fn planeInterval(pid : u32, ro : vec3f, rd : vec3f, base : i32) -> i32 {
   let p0 = p.a.xyz;
   let n = p.b.xyz;
   let inv = p.m.y;
-  let alb = vec4f(p.g.rgb, p.m.z);
+  let alb = vec4f(primAlbedo(p), p.m.z);
   let den = dot(rd, n);
   if (abs(den) < 1e-7) { return 0; }
   let t = dot(p0 - ro, n) / den;
@@ -334,7 +350,7 @@ fn rectInterval(pid : u32, ro : vec3f, rd : vec3f, base : i32) -> i32 {
   let hw = p.d.x;
   let hh = p.d.y;
   let inv = p.m.y;
-  let alb = vec4f(p.g.rgb, p.m.z);
+  let alb = vec4f(primAlbedo(p), p.m.z);
   let n = cross(U, V);
   let den = dot(rd, n);
   if (abs(den) < 1e-7) { return 0; }
@@ -354,12 +370,12 @@ fn rectInterval(pid : u32, ro : vec3f, rd : vec3f, base : i32) -> i32 {
 }
 
 // ------------------------------------------------------------
-// ТРЕУГОЛЬНЫЕ СЕТКИ (полигональные модели)
-// Раскладку буфера задаёт js/scene/mesh.js: сначала узлы BVH (8 float на узел),
-// затем треугольники (24 float), всё — в пространстве модели.
-// Узел: A = (bmin.xyz, left или -(начало треугольников + 1)), B = (bmax.xyz, right или число).
-// Луч переводится в пространство модели здесь же: мировые вершины не пересчитываются,
-// поэтому поворот и сдвиг модели ничего не стоят, а расстояние t вдоль луча сохраняется.
+// ТРЕУГОЛЬНЫЕ МОДЕЛИ (тип 2 — «объект с моделью внутри»)
+// Раскладку общего буфера моделей задаёт js/scene/mesh.js: у каждой модели свой
+// блок — вершины (позиция + нормаль), индексы треугольников (uint32) и узлы BVH.
+// Заголовок по id модели пишет рендерер; helpers — в shaders/data.wgsl.
+// Луч переводится в систему модели здесь же: вершины не пересчитываются, поэтому
+// поворот и масштаб экземпляра ничего не стоят, а t остаётся в мировых метрах.
 // ------------------------------------------------------------
 
 struct TriHit {
@@ -394,71 +410,69 @@ fn triCoords(ro : vec3f, rd : vec3f, v0 : vec3f, e1 : vec3f, e2 : vec3f, tmax : 
   return TriHit(t, u, v);
 }
 
-// обход дерева: ближайшее попадание (для цвета) или любое (для тени — выход сразу).
-// Обход ВСЕГДА начинается с корня модели (узел 0): вход с листа, который записывало
-// зеркало дерева, пересечений не давал вовсе — у модели пропадали грани, оставался
-// один каркас. Отсев от этого не слабеет: дерево сцены пускает луч только в нужные
-// коробки, а лишний спуск по BVH — несколько проверок коробок, а не перебор
-// треугольников. Параметр startNode оставлен в раскладке nodeObjs как резерв.
-fn meshLeaf(pid : u32, roW : vec3f, rdW : vec3f, base : i32, shadow : bool, startNode : u32) -> i32 {
+// Полигональная модель (тип 2): лист дерева сцены — куб экземпляра; внутри его
+// свой BVH модели (строится один раз при загрузке, js/scene/mesh.js). Обход дерева
+// модели всегда с корня (узел 0); ближайшее попадание (цвет) или любое (тень).
+fn modelLeaf(pid : u32, roG : vec3f, rdG : vec3f, base : i32, shadow : bool) -> i32 {
   let p = prims[pid];
   if (p.g.w < 0.5 || !facesOn()) { return 0; }   // грани выключены — остаётся каркас
-  let scl = max(p.b.w, 1e-6);
-  // мир -> модель: оси поворота лежат в d/e/f как столбцы, а смещение модели
-  // (d.w/e.w/f.w) — проекциями на эти же оси (js/scene/pack.js). Значит вычитать его
-  // надо ПОСЛЕ проекции: dot(ось, мир − сдвиг) = dot(ось, мир) − dot(ось, сдвиг).
-  // Вычесть его из мировых чисел раньше — всё равно что убрать оси: модель уезжает
-  // от своей коробки (на нулевом повороте сходится, потому что оси совпадают с миром).
-  let ro = vec3f(dot(p.d.xyz, roW) - p.d.w,
-                 dot(p.e.xyz, roW) - p.e.w,
-                 dot(p.f.xyz, roW) - p.f.w) / scl;
-  let rd = vec3f(dot(p.d.xyz, rdW), dot(p.e.xyz, rdW), dot(p.f.xyz, rdW)) / scl;
+  let mid = primModel(p);
+  if (mid == NO_MODEL) { return 0; }
+  if (modelTris(mid) == 0u) { return 0; }
+  let vBase = modelVBase(mid);
+  let triBase = modelTriBase(mid);
+  let nodeBase = modelNodeBase(mid);
 
-  let rootBox = boxEnter(ro, rd, p.b.xyz, p.c.xyz);
+  // система узла -> система модели: обратный поворот (оси X/Y/Z экземпляра)
+  // и деление на масштаб. ro и rd делятся одним и тем же множителем, поэтому
+  // параметр t луча остаётся в мировых метрах.
+  let rr = modelRay(p, roG, rdG);
+  let ro = rr[0];
+  let rd = rr[1];
+
+  // корневая коробка модели — быстрая отсечка
+  let r0 = modelNodeLo(nodeBase, 0u);
+  let r1 = modelNodeHi(nodeBase, 0u);
+  let rootBox = boxEnter(ro, rd, bitcast<vec3f>(r0.xyz), bitcast<vec3f>(r1.xyz));
   if (rootBox.y < max(rootBox.x, 0.0)) { return 0; }
-
-  // смещения в примитиве — в float'ах, а meshBuf индексируется vec4 (4 float)
-  let nodeBase = i32(p.a.z) / 4;
-  let triBase = i32(p.a.x) / 4;
 
   var bestT = T_MISS;
   var bestU = 0.0;
   var bestV = 0.0;
-  var bestTri = -1;
-  var stack : array<i32, 32>;
-  stack[0] = 0;   // корень BVH модели (см. комментарий функции)
+  var bestTri = 0xffffffffu;
+  var stack : array<u32, 32>;
+  stack[0] = 0u;   // корень BVH модели
   var sp = 1;
 
   loop {
     if (sp == 0) { break; }
     sp = sp - 1;
     let ni = stack[sp];
-    let na = meshBuf[u32(nodeBase + ni * 2)];
-    let nb = meshBuf[u32(nodeBase + ni * 2 + 1)];
+    let lo = modelNodeLo(nodeBase, ni);
+    let hi = modelNodeHi(nodeBase, ni);
 
-    if (na.w < 0.0) {
-      // лист: треугольники идут подряд, начало — в na.w
-      let start = i32(-na.w - 1.0);
-      let cnt = i32(nb.w);
-      var k = 0;
-      loop {
-        if (k >= cnt) { break; }
-        let o = u32(triBase + (start + k) * 6);
-        let v0 = meshBuf[o].xyz;
-        let e1 = meshBuf[o + 1u].xyz;
-        let e2 = meshBuf[o + 2u].xyz;
-        let h = triCoords(ro, rd, v0, e1, e2, bestT);
+    if (modelLeafNode(lo)) {
+      // лист: треугольники идут подряд, начало — в lo.w (без старшего бита)
+      let start = lo.w & 0x7fffffffu;
+      let cnt = hi.w;
+      for (var k = 0u; k < cnt; k = k + 1u) {
+        let ti = modelTri(triBase, start + k);
+        let v0 = modelVertPos(vBase, ti.x);
+        let v1 = modelVertPos(vBase, ti.y);
+        let v2 = modelVertPos(vBase, ti.z);
+        let h = triCoords(ro, rd, v0, v1 - v0, v2 - v0, bestT);
         if (h.t < bestT) { bestT = h.t; bestU = h.u; bestV = h.v; bestTri = start + k; }
-        k = k + 1;
       }
     } else {
       // ветвь: дальняя половина в стек первой, поэтому ближняя проверяется следующей
-      let left = i32(na.w);
-      let right = i32(nb.w);
-      let lb = boxEnter(ro, rd,
-        meshBuf[u32(nodeBase + left * 2)].xyz, meshBuf[u32(nodeBase + left * 2 + 1)].xyz);
-      let rb = boxEnter(ro, rd,
-        meshBuf[u32(nodeBase + right * 2)].xyz, meshBuf[u32(nodeBase + right * 2 + 1)].xyz);
+      let left = lo.w;
+      let right = hi.w;
+      let llo = modelNodeLo(nodeBase, left);
+      let lhi = modelNodeHi(nodeBase, left);
+      let rlo = modelNodeLo(nodeBase, right);
+      let rhi = modelNodeHi(nodeBase, right);
+      let lb = boxEnter(ro, rd, bitcast<vec3f>(llo.xyz), bitcast<vec3f>(lhi.xyz));
+      let rb = boxEnter(ro, rd, bitcast<vec3f>(rlo.xyz), bitcast<vec3f>(rhi.xyz));
       let okL = lb.y >= max(lb.x, 0.0) && lb.x < bestT;
       let okR = rb.y >= max(rb.x, 0.0) && rb.x < bestT;
       if (okL && okR) {
@@ -479,24 +493,28 @@ fn meshLeaf(pid : u32, roW : vec3f, rdW : vec3f, base : i32, shadow : bool, star
     }
 
     // тени хватает одного попадания
-    if (shadow && bestTri >= 0) { break; }
+    if (shadow && bestTri != 0xffffffffu) { break; }
   }
 
-  if (bestTri < 0) { return 0; }
+  if (bestTri == 0xffffffffu) { return 0; }
 
   // нормаль по нормалям вершин треугольника (гладкое затенение)
-  let o = u32(triBase + bestTri * 6);
+  let ti = modelTri(triBase, bestTri);
   let w0 = 1.0 - bestU - bestV;
-  var nl = meshBuf[o + 3u].xyz * w0 + meshBuf[o + 4u].xyz * bestU + meshBuf[o + 5u].xyz * bestV;
-  if (dot(nl, nl) < 1e-12) { nl = cross(meshBuf[o + 1u].xyz, meshBuf[o + 2u].xyz); }
+  var nl = modelVertNrm(vBase, ti.x) * w0 + modelVertNrm(vBase, ti.y) * bestU + modelVertNrm(vBase, ti.z) * bestV;
+  if (dot(nl, nl) < 1e-12) {
+    let v0 = modelVertPos(vBase, ti.x);
+    nl = cross(modelVertPos(vBase, ti.y) - v0, modelVertPos(vBase, ti.z) - v0);
+  }
   nl = normalize(nl);
 
-  var nw = normalize(p.d.xyz * nl.x + p.e.xyz * nl.y + p.f.xyz * nl.z);
+  // нормаль обратно в систему узла: оси экземпляра и есть строки обратного поворота
+  var nw = normalize(p.b.xyz * nl.x + p.c.xyz * nl.y + p.d.xyz * nl.z);
   if (p.m.y > 0.5) { nw = -nw; }
   // открытая модель: нормаль развёрнута к лучу, иначе свет пропадает на изнанке
-  if (p.m.z > 0.5 && dot(nw, rdW) > 0.0) { nw = -nw; }
+  if (p.m.z > 0.5 && dot(nw, rdG) > 0.0) { nw = -nw; }
 
-  setIv(base, 0, bestT, bestT, nw, nw, vec4f(p.g.rgb, p.m.z));
+  setIv(base, 0, bestT, bestT, nw, nw, vec4f(primAlbedo(p), p.m.z));
   return 1;
 }
 
@@ -511,16 +529,23 @@ fn csgReset() {
   for (var i = 0; i < STACK_MAX; i = i + 1) { s_cnt[i] = 0; }
 }
 
-fn csgPushLeaf(pid : u32, ro : vec3f, rd : vec3f, shadow : bool, startNode : u32) {
+fn csgPushLeaf(pid : u32, ro : vec3f, rd : vec3f, shadow : bool) {
   let base = s_top * INT_MAX;
-  let kind = u32(prims[pid].m.x);
+  let p = prims[pid];
+  let tp = primType(p);
   var n : i32 = 0;
-  if (kind == 1u) { n = sphereIntervals(pid, ro, rd, base, shadow); }
-  else if (kind == 2u) { n = boxIntervals(pid, ro, rd, base); }
-  else if (kind == 3u || kind == 4u) { n = coneIntervals(pid, ro, rd, base); }
-  else if (kind == 5u) { n = planeInterval(pid, ro, rd, base); }
-  else if (kind == 6u) { n = rectInterval(pid, ro, rd, base); }
-  else if (kind == 7u) { n = meshLeaf(pid, ro, rd, base, shadow, startNode); }
+  if (tp == TYPE_MODEL) {
+    n = modelLeaf(pid, ro, rd, base, shadow);
+  } else if (tp == TYPE_NORMAL) {
+    let kind = u32(p.m.x);
+    if (kind == 1u) { n = sphereIntervals(pid, ro, rd, base, shadow); }
+    else if (kind == 2u) { n = boxIntervals(pid, ro, rd, base); }
+    else if (kind == 3u || kind == 4u) { n = coneIntervals(pid, ro, rd, base); }
+    else if (kind == 5u) { n = planeInterval(pid, ro, rd, base); }
+    else if (kind == 6u) { n = rectInterval(pid, ro, rd, base); }
+  }
+  // тип 1 (невидимый) и неизвестные типы проходу граней не видны: ни цвета,
+  // ни тени, ни участия в булевых операциях — пустой список интервалов
   s_cnt[s_top] = n;
   s_top = s_top + 1;
 }
@@ -737,7 +762,7 @@ fn runProgram(base : u32, count : u32, ro : vec3f, rd : vec3f, bestIn : Hit) -> 
   for (var ip = 0u; ip < count; ip = ip + 1u) {
     let at = (base + ip) * 2u;
     let op = csg[at];
-    if (op == OP_LEAF) { csgPushLeaf(csg[at + 1u], ro, rd, false, 0u); }
+    if (op == OP_LEAF) { csgPushLeaf(csg[at + 1u], ro, rd, false); }
     else if (op == OP_ROOT) { best = csgFoldHit(best, ro, rd); }
     else { csgCombine(op); }
   }
@@ -750,38 +775,15 @@ fn runProgramShadow(base : u32, count : u32, ro : vec3f, rd : vec3f) -> bool {
   for (var ip = 0u; ip < count; ip = ip + 1u) {
     let at = (base + ip) * 2u;
     let op = csg[at];
-    if (op == OP_LEAF) { csgPushLeaf(csg[at + 1u], ro, rd, true, 0u); }
+    if (op == OP_LEAF) { csgPushLeaf(csg[at + 1u], ro, rd, true); }
     else if (op == OP_ROOT) { if (csgBlocked(rd)) { return true; } }
     else { csgCombine(op); }
   }
   return false;
 }
 
-// прямые сетки узла: сетка + узел BVH, с которого начинать обход.
-// ro приходит в системе СЦЕНЫ, а геометрия модели — в системе своего узла-начала
-// (третье число в паре): поэтому луч переводится в неё отдельно для каждого входа.
-fn runDirect(base : u32, count : u32, ro : vec3f, rd : vec3f, bestIn : Hit) -> Hit {
-  var best = bestIn;
-  for (var k = 0u; k < count; k = k + 1u) {
-    let e = nodeObjs[base + k];
-    let rol = ro - nodeOrigin(e.z);
-    csgReset();
-    csgPushLeaf(e.x, rol, rd, false, e.y);
-    best = csgFoldHit(best, rol, rd);
-  }
-  return best;
-}
-
-fn runDirectShadow(base : u32, count : u32, ro : vec3f, rd : vec3f) -> bool {
-  for (var k = 0u; k < count; k = k + 1u) {
-    let e = nodeObjs[base + k];
-    let rol = ro - nodeOrigin(e.z);
-    csgReset();
-    csgPushLeaf(e.x, rol, rd, true, e.y);
-    if (csgBlocked(rd)) { return true; }
-  }
-  return false;
-}
+// Прямых моделей в узлах больше нет: модель (тип 2) — обычный лист программы,
+// её куб приходит в лист вместе с остальными примитивами.
 
 fn traceScene(ro : vec3f, rd : vec3f, k : f32) -> Hit {
   var best = miss();
@@ -816,8 +818,6 @@ fn traceScene(ro : vec3f, rd : vec3f, k : f32) -> Hit {
     }
     let aux = nodeAux[ni * 2u];
     if (aux.w > 0u) { best = runProgram(aux.z, aux.w, rol, rd, best); }
-    let aux2 = nodeAux[ni * 2u + 1u];
-    if (aux2.y > 0u) { best = runDirect(aux2.x, aux2.y, ro, rd, best); }
     let cc = aux.y;
     if (cc > 0u && sp < TREE_STACK_MAX) {
       sNext[sp] = aux.x;
@@ -828,7 +828,7 @@ fn traceScene(ro : vec3f, rd : vec3f, k : f32) -> Hit {
   // пол — фон сцены: в дереве его нет (см. шапку раздела), проверяется всегда
   if (P.counts.x > 0u) {
     csgReset();
-    csgPushLeaf(P.counts.x - 1u, ro, rd, false, 0u);
+    csgPushLeaf(P.counts.x - 1u, ro, rd, false);
     best = csgFoldHit(best, ro, rd);
   }
   return best;
@@ -859,8 +859,6 @@ fn shadowScene(ro : vec3f, rd : vec3f, k : f32) -> f32 {
     }
     let aux = nodeAux[ni * 2u];
     if (aux.w > 0u && runProgramShadow(aux.z, aux.w, rol, rd)) { return 0.0; }
-    let aux2 = nodeAux[ni * 2u + 1u];
-    if (aux2.y > 0u && runDirectShadow(aux2.x, aux2.y, o, rd)) { return 0.0; }
     let cc = aux.y;
     if (cc > 0u && sp < TREE_STACK_MAX) {
       sNext[sp] = aux.x;
@@ -871,7 +869,7 @@ fn shadowScene(ro : vec3f, rd : vec3f, k : f32) -> f32 {
   // пол тоже даёт тень (в дереве его нет — см. шапку раздела)
   if (P.counts.x > 0u) {
     csgReset();
-    csgPushLeaf(P.counts.x - 1u, o, rd, true, 0u);
+    csgPushLeaf(P.counts.x - 1u, o, rd, true);
     if (csgBlocked(rd)) { return 0.0; }
   }
   return 1.0;

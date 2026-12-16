@@ -70,7 +70,7 @@ fn fs_present(v : VSOut) -> @location(0) vec4f {
   let size = max(P.resolution, vec2f(1.0, 1.0));
   let flags = P.counts.w;
   let facesOn = (flags & 1u) != 0u;
-  let wireOn = (flags & 14u) != 0u;          // биты 1, 2, 3 — хоть одна группа рёбер
+  let wireOn = (flags & 30u) != 0u;          // биты 1..4 — хоть одна группа линий (вкл. BVH модели)
   let through = (flags & 64u) != 0u;         // «линии сквозь тела»
 
   let sky = textureSample(skyTex, samp, v.uv).rgb;

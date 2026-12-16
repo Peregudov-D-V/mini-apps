@@ -241,55 +241,65 @@ fn sphereOutline(p : Prim, ro : vec3f, rd : vec3f, c : vec3f, R : f32, b : f32, 
   sphereRings(p, ro, rd, c, R, b, cc, halfPx, k);
 }
 
-// Каркас сетки: рёбра треугольников. Луч переводится в пространство модели, как
-// в meshLeaf (поворот и сдвиг модели ничего не стоят), но направление остаётся единичным:
-// тогда параметр t — расстояние в модельных единицах, а «мир на пиксель» k — тот же,
-// поэтому глубина наружу отдаётся умноженной на масштаб модели.
-// Обход дерева с отсевом по коробкам, расширенным на толщину линии: пиксель, который
-// не проходит рядом с коробкой, не может задеть ни одного ребра внутри неё.
-fn meshWire(pid : u32, roW : vec3f, rdW : vec3f, halfPx : f32, k : f32, limit : f32,
-            minPx : f32) -> vec2f {
+// Рёбра модели (тип 2 — «объект с моделью внутри»): треугольники читаются из
+// общего буфера моделей по индексам вершин, луч переводится в систему модели, как
+// в primitives.wgsl → modelLeaf. Направление в модели нормируется, поэтому параметр t —
+// в модельных единицах, а «мир на пиксель» k тот же: глубина наружу отдаётся
+// умноженной на масштаб экземпляра (t * scl). Обход дерева с отсевом по коробкам,
+// расширенным на толщину линии: пиксель мимо коробки не может задеть рёбер внутри неё.
+fn modelWire(pid : u32, roG : vec3f, rdG : vec3f, halfPx : f32, k : f32, limit : f32,
+             minPx : f32) -> vec2f {
   let p = prims[pid];
-  let scl = max(p.b.w, 1e-6);
-  // смещение модели — проекциями на оси поворота, поэтому после проекции (см. meshLeaf)
-  let ro = vec3f(dot(p.d.xyz, roW) - p.d.w,
-                 dot(p.e.xyz, roW) - p.e.w,
-                 dot(p.f.xyz, roW) - p.f.w) / scl;
-  let rd = normalize(vec3f(dot(p.d.xyz, rdW), dot(p.e.xyz, rdW), dot(p.f.xyz, rdW)));
+  let mid = primModel(p);
+  if (mid == NO_MODEL) { return vec2f(0.0, 0.0); }
+  if (modelTris(mid) == 0u) { return vec2f(0.0, 0.0); }
+  let vBase = modelVBase(mid);
+  let triBase = modelTriBase(mid);
+  let nodeBase = modelNodeBase(mid);
+
+  let scl = max(p.a.w, 1e-6);
+  let rel = roG - p.a.xyz;
+  let ro = vec3f(dot(p.b.xyz, rel), dot(p.c.xyz, rel), dot(p.d.xyz, rel)) / scl;
+  var rd = vec3f(dot(p.b.xyz, rdG), dot(p.c.xyz, rdG), dot(p.d.xyz, rdG));
+  let rl = length(rd);
+  if (rl < 1e-12) { return vec2f(0.0, 0.0); }
+  rd = rd / rl;
   let limitM = limit / scl;
 
-  let radBox = length(p.c.xyz - p.b.xyz) * 0.5;
+  let n0 = modelNodeLo(nodeBase, 0u);
+  let n1 = modelNodeHi(nodeBase, 0u);
+  let bmin = bitcast<vec3f>(n0.xyz);
+  let bmax = bitcast<vec3f>(n1.xyz);
+  let radBox = length(bmax - bmin) * 0.5;
   let tc = max(dot(-ro, rd), 0.0);
   // отсев по экранному размеру: модель мельче minPx пикселей — рёбер не различить
-  if (minPx > 0.0 && 2.0 * radBox < minPx * k * tc * scl) { return vec2f(0.0, 0.0); }
+  // (размер в пикселях = 2·radBox / (t_local·k), масштаб сокращается)
+  if (minPx > 0.0 && 2.0 * radBox < minPx * k * tc) { return vec2f(0.0, 0.0); }
   let grow = halfPx * k * (tc + radBox) * 2.0 + 1e-4;
-  let rootBox = boxEnter(ro, rd, p.b.xyz - grow, p.c.xyz + grow);
+  let rootBox = boxEnter(ro, rd, bmin - grow, bmax + grow);
   if (rootBox.y < max(rootBox.x, 0.0) || rootBox.x > limitM) { return vec2f(0.0, 0.0); }
 
-  let nodeBase = i32(p.a.z) / 4;
-  let triBase = i32(p.a.x) / 4;
   var bestA = 0.0;
   var bestT = 1e9;
-  var stack : array<i32, 32>;
-  stack[0] = 0;
+  var stack : array<u32, 32>;
+  stack[0] = 0u;
   var sp = 1;
 
   loop {
     if (sp == 0) { break; }
     sp = sp - 1;
     let ni = stack[sp];
-    let na = meshBuf[u32(nodeBase + ni * 2)];
-    let nb = meshBuf[u32(nodeBase + ni * 2 + 1)];
-
-    if (na.w < 0.0) {
-      // лист: четыре треугольника по три ребра
-      let start = i32(-na.w - 1.0);
-      let cnt = i32(nb.w);
-      for (var j = 0; j < cnt; j = j + 1) {
-        let o = u32(triBase + (start + j) * 6);
-        let A = meshBuf[o].xyz;
-        let B = A + meshBuf[o + 1u].xyz;
-        let C = A + meshBuf[o + 2u].xyz;
+    let lo = modelNodeLo(nodeBase, ni);
+    let hi = modelNodeHi(nodeBase, ni);
+    if (modelLeafNode(lo)) {
+      // лист: треугольники подряд, три ребра на каждый
+      let start = lo.w & 0x7fffffffu;
+      let cnt = hi.w;
+      for (var j = 0u; j < cnt; j = j + 1u) {
+        let ti = modelTri(triBase, start + j);
+        let A = modelVertPos(vBase, ti.x);
+        let B = modelVertPos(vBase, ti.y);
+        let C = modelVertPos(vBase, ti.z);
         let ab = lineCover(ro, rd, A, B, halfPx, k);
         if (ab.x > bestA && ab.y < limitM) { bestA = ab.x; bestT = ab.y; }
         let bc = lineCover(ro, rd, B, C, halfPx, k);
@@ -298,14 +308,14 @@ fn meshWire(pid : u32, roW : vec3f, rdW : vec3f, halfPx : f32, k : f32, limit : 
         if (ca.x > bestA && ca.y < limitM) { bestA = ca.x; bestT = ca.y; }
       }
     } else {
-      let left = i32(na.w);
-      let right = i32(nb.w);
-      let lb = boxEnter(ro, rd,
-        meshBuf[u32(nodeBase + left * 2)].xyz - grow,
-        meshBuf[u32(nodeBase + left * 2 + 1)].xyz + grow);
-      let rb = boxEnter(ro, rd,
-        meshBuf[u32(nodeBase + right * 2)].xyz - grow,
-        meshBuf[u32(nodeBase + right * 2 + 1)].xyz + grow);
+      let left = lo.w;
+      let right = hi.w;
+      let l0 = modelNodeLo(nodeBase, left);
+      let l1 = modelNodeHi(nodeBase, left);
+      let r0 = modelNodeLo(nodeBase, right);
+      let r1 = modelNodeHi(nodeBase, right);
+      let lb = boxEnter(ro, rd, bitcast<vec3f>(l0.xyz) - grow, bitcast<vec3f>(l1.xyz) + grow);
+      let rb = boxEnter(ro, rd, bitcast<vec3f>(r0.xyz) - grow, bitcast<vec3f>(r1.xyz) + grow);
       let okL = lb.y >= max(lb.x, 0.0) && lb.x < limitM;
       let okR = rb.y >= max(rb.x, 0.0) && rb.x < limitM;
       if (okL && sp < 31) { stack[sp] = left; sp = sp + 1; }
@@ -317,10 +327,80 @@ fn meshWire(pid : u32, roW : vec3f, rdW : vec3f, halfPx : f32, k : f32, limit : 
   return vec2f(bestA, bestT * scl);
 }
 
+// Итог отладочной сетки BVH модели: покрытие, глубина (в мире) и цвет линии.
+struct BvhLine {
+  cov : f32,
+  t : f32,
+  col : vec3f,
+}
+
+// Отдельный режим отладки «BVH модели» (counts.w бит 4): коробки собственного
+// дерева модели в системе мира — через её поворот и масштаб. Корень дерева — это и
+// есть куб объекта. У больших моделей узлов десятки тысяч, поэтому показывается
+// выборка: каждый step-й узел, не больше maxBox штук (ползунок «коробок дерева»).
+// Цвет: корень тёплый, остальные — голубые; цвет линий постоянный, не от тела.
+fn modelBvhLines(pid : u32, roG : vec3f, rdG : vec3f, halfPx : f32, k : f32, limit : f32,
+                 maxBox : u32, minPx : f32) -> BvhLine {
+  var out = BvhLine(0.0, -1.0, vec3f(0.0));
+  let p = prims[pid];
+  let mid = primModel(p);
+  if (mid == NO_MODEL) { return out; }
+  let nCount = modelNodes(mid);
+  if (nCount == 0u) { return out; }
+  let nodeBase = modelNodeBase(mid);
+
+  let scl = max(p.a.w, 1e-6);
+  let rel = roG - p.a.xyz;
+  let ro = vec3f(dot(p.b.xyz, rel), dot(p.c.xyz, rel), dot(p.d.xyz, rel)) / scl;
+  var rd = vec3f(dot(p.b.xyz, rdG), dot(p.c.xyz, rdG), dot(p.d.xyz, rdG));
+  let rl = length(rd);
+  if (rl < 1e-12) { return out; }
+  rd = rd / rl;
+  let limitM = limit / scl;
+
+  var edge : array<vec2i, 12> = array<vec2i, 12>(
+    vec2i(0, 1), vec2i(2, 3), vec2i(4, 5), vec2i(6, 7),
+    vec2i(0, 2), vec2i(1, 3), vec2i(4, 6), vec2i(5, 7),
+    vec2i(0, 4), vec2i(1, 5), vec2i(2, 6), vec2i(3, 7));
+
+  let want = max(maxBox, 1u);
+  let step = max(1u, nCount / want);
+  for (var i = 0u; i < nCount; i = i + step) {
+    let lo = modelNodeLo(nodeBase, i);
+    let hi = modelNodeHi(nodeBase, i);
+    let mn = bitcast<vec3f>(lo.xyz);
+    let mx = bitcast<vec3f>(hi.xyz);
+    let c = (mn + mx) * 0.5;
+    let h = (mx - mn) * 0.5;
+    let tc = max(dot(c - ro, rd), 0.0);
+    let grow = vec3f(halfPx * k * tc * 2.0 + 1e-4);
+    let bb = boxEnter(ro, rd, mn - grow, mx + grow);
+    if (bb.y < max(bb.x, 0.0) || bb.x > limitM) { continue; }
+    if (minPx > 0.0 && i != 0u && 2.0 * length(h) < minPx * k * tc) { continue; }
+
+    var cor : array<vec3f, 8>;
+    for (var j = 0; j < 8; j = j + 1) {
+      let sx = f32(j & 1) * 2.0 - 1.0;
+      let sy = f32((j >> 1) & 1) * 2.0 - 1.0;
+      let sz = f32((j >> 2) & 1) * 2.0 - 1.0;
+      cor[j] = c + vec3f(h.x * sx, h.y * sy, h.z * sz);
+    }
+    let col = select(vec3f(0.35, 0.80, 1.00), vec3f(1.00, 0.78, 0.25), i == 0u);
+    for (var e = 0; e < 12; e = e + 1) {
+      let cov = lineCover(ro, rd, cor[edge[e].x], cor[edge[e].y], halfPx, k);
+      if (cov.x > out.cov && cov.y < limitM) {
+        out = BvhLine(cov.x, cov.y, col);
+      }
+    }
+  }
+  if (out.cov > 0.0) { out.t = out.t * scl; }
+  return out;
+}
+
 // ЗАПИСЬ КАРКАСА: 6 vec4 (24 float), раскладка — js/gfx/renderer.js → addWire
-//   w0 = (вид: 1 куб, 3 цилиндр/конус, 4 прямоугольник, 5 сетка,
+//   w0 = (вид: 1 куб, 3 цилиндр/конус, 4 прямоугольник, 5 модель (рёбра и BVH),
 //          толщина в пикселях экрана, 0 — резерв, попросило ли тело рёбра 0/1)
-//   w1 = (центр.xyz, радиус) | у сетки: (номер примитива, начало узла в мире)
+//   w1 = (центр.xyz, радиус) | у модели: (номер примитива, начало узла в мире)
 //   w2 = (ось X.xyz, полуразмер по X)      у прямоугольника — (u.xyz, полуширина)
 //   w3 = (ось Y.xyz, полуразмер по Y)      у прямоугольника — (v.xyz, полувысота)
 //   w4 = (ось Z.xyz, полуразмер по Z)
@@ -328,12 +408,14 @@ fn meshWire(pid : u32, roW : vec3f, rdW : vec3f, halfPx : f32, k : f32, limit : 
 const WIRE_BOX : f32 = 1.0;
 const WIRE_TUBE : f32 = 3.0;
 const WIRE_RECT : f32 = 4.0;
-const WIRE_MESH : f32 = 5.0;
+const WIRE_MODEL : f32 = 5.0;
 
-// Разбор рубильников линий (counts.w): бит 1 — каркас примитивов, бит 3 — рёбра сетки,
-// бит 5 — не отсекать по экранному размеру (отладка), бит 6 — не тестировать глубину.
+// Разбор рубильников линий (counts.w): бит 1 — каркас примитивов, бит 3 — рёбра модели,
+// бит 4 — отладочная сетка BVH модели, бит 5 — не отсекать по экранному размеру,
+// бит 6 — не тестировать глубину.
 fn wirePrimsOn() -> bool { return (P.counts.w & 2u) != 0u; }
 fn wireMeshOn() -> bool { return (P.counts.w & 8u) != 0u; }
+fn wireModelOn() -> bool { return (P.counts.w & 16u) != 0u; }
 fn wireBoxesOn() -> bool { return (P.counts.w & 4u) != 0u; }
 fn wireCullOff() -> bool { return (P.counts.w & 32u) != 0u; }
 
@@ -360,6 +442,7 @@ fn wireOverlay(ro : vec3f, rd : vec3f, tMax : f32, k : f32, pxScale : f32, count
   let minPx = max(P.lod.z, 0.0);          // «мельче этого — не рисуем», пиксели экрана
   let wantPrims = wirePrimsOn();
   let wantMesh = wireMeshOn();
+  let wantModel = wireModelOn();
 
   // углы нумеруются битами знаков (x — 1, y — 2, z — 4), рёбра — пары углов
   var edge : array<vec2i, 12> = array<vec2i, 12>(
@@ -380,7 +463,7 @@ fn wireOverlay(ro : vec3f, rd : vec3f, tMax : f32, k : f32, pxScale : f32, count
     let kind = w0.x;
     // каждая группа рубильников отвечает за свои виды тел
     if (kind < 4.5) { if (!wantPrims) { continue; } }
-    else { if (!wantMesh) { continue; } }       // 5 — сетка
+    else { if (!wantMesh && !wantModel) { continue; } }   // 5 — модель (рёбра и BVH)
     // толщина в пикселях кадра: задана в экранных, но не тоньше одного пикселя кадра
     let halfPx = max(w0.y * pxScale, 1.0) * 0.5;
     let tc = max(dot(c - ro, rd), 0.0);
@@ -517,14 +600,25 @@ fn wireOverlay(ro : vec3f, rd : vec3f, tMax : f32, k : f32, pxScale : f32, count
         bestT = tt;
       }
     } else {
-      // ---------------- сетка: рёбра треугольников ----------------
-      // луч переводится в систему узла, в которой записаны смещения модели
+      // ---------------- модель: рёбра треугольников и/или сетка BVH ----------------
+      // луч переводится в систему узла, в которой записано смещение экземпляра
       let rol = ro - vec3f(w1.y, w1.z, w1.w);
-      let mw = meshWire(u32(w1.x), rol, rd, halfPx, k, limit, select(0.0, minPx, cull));
-      if (mw.x > bestA && mw.y < limit) {
-        bestA = mw.x;
-        bestC = cw.rgb;
-        bestT = mw.y;
+      let pid = u32(w1.x);
+      if (wantMesh) {
+        let mw = modelWire(pid, rol, rd, halfPx, k, limit, select(0.0, minPx, cull));
+        if (mw.x > bestA && mw.y < limit) {
+          bestA = mw.x;
+          bestC = cw.rgb;
+          bestT = mw.y;
+        }
+      }
+      if (wantModel) {
+        let mb = modelBvhLines(pid, rol, rd, halfPx, k, limit, u32(P.lod.w), select(0.0, minPx, cull));
+        if (mb.cov > bestA && mb.t < limit) {
+          bestA = mb.cov;
+          bestC = mb.col;
+          bestT = mb.t;
+        }
       }
     }
   }

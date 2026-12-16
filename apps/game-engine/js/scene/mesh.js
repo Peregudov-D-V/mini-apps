@@ -1,45 +1,66 @@
-/* mesh.js — полигональная модель в виде, который понимает шейдер: плоский буфер
-   треугольников плюс дерево ограничивающих коробок (BVH) над ними.
+/* mesh.js — полигональная модель в виде, который понимает шейдер: вершины
+   (позиция + нормаль), индексы треугольников и дерево ограничивающих коробок (BVH).
+   Строится один раз при загрузке OBJ (js/scene/obj.js) и дальше не пересчитывается:
+   ни при повороте, ни при другом размере, ни при повторном появлении на сцене.
 
    Зачем дерево. Луч в шейдере проверяется против всех треугольников модели, если
-   перебирать их подряд: модель на 2 тыс. треугольников — это 2 тыс. проверок на
+   перебирать их подряд: модель на 100 тыс. треугольников — это 100 тыс. проверок на
    каждый пиксель кадра (и на каждый луч к солнцу). Дерево отсекает сразу целые
-   пачки: на путь луча остаётся 2–3 десятка проверок. Для моделей на десятки тысяч
-   треугольников это разница между «секунда на кадр» и «миллисекунды».
+   пачки: на путь луча остаётся 2–3 десятка проверок.
 
-   Раскладка буфера (float'ы, всё в пространстве модели):
-     узлы BVH: 8 float на узел, узел 0 — корень
-       A = (bmin.xyz, left или -(triStart+1))     left < 0 — это лист
-       B = (bmax.xyz, right или triCount)
-     треугольники: 24 float на штуку
-       v0, e1 = v1 - v0, e2 = v2 - v0, n0, n1, n2 (нормали в вершинах)
-   Тот же порядок читает shaders/primitives.wgsl (meshLeaf).
-   Смещения задаёт рендерер: он складывает модели в один буфер подряд. */
+   Хранение без дублирования. Вершина хранится один раз (позиция + нормаль), а
+   треугольник ссылается на неё тремя индексами uint32. Нормаль нужна на вершину,
+   поэтому на жёстком стыке (разные нормали у одной точки) позиция дублируется с
+   другой нормалью — это неизбежно у любой индексной сетки; зато больше нет трёх
+   копий каждой вершины на каждый треугольник, как было в плоском формате.
+
+   Раскладка блока модели (в общем буфере моделей, shaders/data.wgsl → models,
+   массив vec4u; смещения ниже — в vec4):
+     вершина:     2 vec4 (8 u32) — (x, y, z, 0), (nx, ny, nz, 0)
+     треугольник: 1 vec4 (4 u32) — (i0, i1, i2, 0)
+     узел BVH:    2 vec4 (8 u32) — (bmin.xyz, left|лист), (bmax.xyz, right|число)
+       лист:  в первом .w — 0x80000000 | номер первого треугольника, во втором — их число
+       ветвь: в .w — номера левого и правого потомков (левый сразу за родителем)
+     Заголовок модели (256 мест по 2 vec4, id 0..254) пишет рендерер при первом
+     размещении модели в буфере (js/gfx/renderer.js → modelSlot):
+       (vBase, vCount, triBase, triCount), (nodeBase, nodeCount, root, flags).
+
+   Модель нормирована: центр габаритов в нуле, длинная сторона = 1. Размер, поворот
+   и положение задаёт экземпляр на сцене (примитив типа 2 «с моделью внутри»):
+   поэтому одна модель может стоять на сцене сколько угодно раз и крутиться без
+   пересборки дерева — луч переводится в систему модели в шейдере. */
 (function (GE) {
   'use strict';
 
-  var LEAF = 4;          // треугольников в листе дерева
-  var NODE_FLOATS = 8;   // узел: два vec4
-  var TRI_FLOATS = 24;   // треугольник: шесть vec4
+  var LEAF = 4;            // треугольников в листе дерева
+  var VERT_WORDS = 8;      // вершина: pos vec4 + normal vec4
+  var TRI_WORDS = 4;       // треугольник: три индекса + запас
+  var NODE_WORDS = 8;      // узел BVH: bmin/left, bmax/right
+  var LEAF_BIT = 0x80000000;
 
   var nextUid = 1;
 
-  function put3(d, o, x, y, z) { d[o] = x; d[o + 1] = y; d[o + 2] = z; }
+  // float ↔ u32 биты через один буфер: в общем буфере моделей лежат и числа, и индексы
+  var fb = new Float32Array(1);
+  var ub = new Uint32Array(fb.buffer);
+  function f2u(x) { fb[0] = x; return ub[0]; }
 
-  function putNorm(d, o, x, y, z) {
+  function norm3(x, y, z) {
     var l = Math.sqrt(x * x + y * y + z * z);
-    if (!(l > 1e-20)) { d[o] = 0; d[o + 1] = 1; d[o + 2] = 0; return; }
-    d[o] = x / l; d[o + 1] = y / l; d[o + 2] = z / l;
+    if (!(l > 1e-20)) return [0, 1, 0];
+    return [x / l, y / l, z / l];
   }
 
   GE.Mesh = {
     LEAF: LEAF,
+    VERT_WORDS: VERT_WORDS,
+    TRI_WORDS: TRI_WORDS,
+    NODE_WORDS: NODE_WORDS,
 
-    // Разобранный OBJ (js/scene/obj.js → GE.Obj.parse) -> ресурс для рендерера.
-    // opts: { size: 2, smooth: true, color: [r,g,b] }
+    // Разобранный OBJ (js/scene/obj.js → GE.Obj.parse) -> ресурс модели.
+    // opts: { smooth: true, color: [r,g,b] }  (smooth: false — жёсткие грани)
     fromObj: function (obj, opts) {
       var o = opts || {};
-      var size = o.size > 0 ? o.size : 2;      // длинная сторона модели в метрах
       var smooth = o.smooth !== false;
       var v = obj.v;
       var faces = obj.faces;
@@ -47,11 +68,12 @@
       if (!nTri) throw new Error('в модели нет граней');
       var nv = (v.length / 3) | 0;
 
-      // ---- габариты: модель ставим центром в ноль, длинную сторону вписываем в size ----
+      // ---- габариты и нормировка: центр в ноль, длинная сторона = 1 ----
       var bmin = [Infinity, Infinity, Infinity];
       var bmax = [-Infinity, -Infinity, -Infinity];
-      for (var i = 0; i < nv; i++) {
-        for (var a = 0; a < 3; a++) {
+      var i, a;
+      for (i = 0; i < nv; i++) {
+        for (a = 0; a < 3; a++) {
           var q = v[i * 3 + a];
           if (q < bmin[a]) bmin[a] = q;
           if (q > bmax[a]) bmax[a] = q;
@@ -61,22 +83,30 @@
       var cy = (bmin[1] + bmax[1]) * 0.5;
       var cz = (bmin[2] + bmax[2]) * 0.5;
       var ext = Math.max(bmax[0] - bmin[0], bmax[1] - bmin[1], bmax[2] - bmin[2]);
-      var k = size / (ext > 1e-9 ? ext : 1);
+      var k = 1 / (ext > 1e-9 ? ext : 1);
 
       var pos = new Float32Array(nv * 3);
+      var nmin = [Infinity, Infinity, Infinity];
+      var nmax = [-Infinity, -Infinity, -Infinity];
       for (i = 0; i < nv; i++) {
-        pos[i * 3] = (v[i * 3] - cx) * k;
-        pos[i * 3 + 1] = (v[i * 3 + 1] - cy) * k;
-        pos[i * 3 + 2] = (v[i * 3 + 2] - cz) * k;
+        for (a = 0; a < 3; a++) {
+          var p = (v[i * 3 + a] - (a === 0 ? cx : (a === 1 ? cy : cz))) * k;
+          pos[i * 3 + a] = p;
+          if (p < nmin[a]) nmin[a] = p;
+          if (p > nmax[a]) nmax[a] = p;
+        }
       }
 
-      // ---- сглаженные нормали по вершинам: среднее нормалей граней с весом по площади ----
+      // ---- нормали ----
+      // есть в файле (vn) и включено сглаживание — берём их; иначе для гладкой
+      // модели считаем средние по площади нормали вершин (как раньше)
+      var useFileNormals = smooth && obj.hasNormals && obj.vn.length >= 3;
       var vnrm = null;
-      if (smooth && !obj.hasNormals) {
+      if (smooth && !useFileNormals) {
         vnrm = new Float32Array(nv * 3);
         for (i = 0; i < nTri; i++) {
-          var f = i * 7;
-          var ia = faces[f], ib = faces[f + 1], ic = faces[f + 2];
+          var f0 = i * 7;
+          var ia = faces[f0], ib = faces[f0 + 1], ic = faces[f0 + 2];
           var ax = pos[ia * 3], ay = pos[ia * 3 + 1], az = pos[ia * 3 + 2];
           var e1x = pos[ib * 3] - ax, e1y = pos[ib * 3 + 1] - ay, e1z = pos[ib * 3 + 2] - az;
           var e2x = pos[ic * 3] - ax, e2y = pos[ic * 3 + 1] - ay, e2z = pos[ic * 3 + 2] - az;
@@ -90,68 +120,77 @@
         }
       }
 
-      // ---- треугольники и их коробки ----
-      var tris = new Float32Array(nTri * TRI_FLOATS);
-      var tmin = new Float32Array(nTri * 3);
-      var tmax = new Float32Array(nTri * 3);
-      var cen = new Float32Array(nTri * 3);
-      var usesFileNormals = smooth && obj.hasNormals && obj.vn.length >= 3;
+      // ---- вершины: пара «позиция + нормаль», одинаковые пары склеиваются ----
+      var vx = [], vy = [], vz = [], nxA = [], nyA = [], nzA = [];
+      var vmap = new Map();
+      function addVertex(pi, nx, ny, nz) {
+        var qx = Math.round(nx * 1e4), qy = Math.round(ny * 1e4), qz = Math.round(nz * 1e4);
+        var key = pi + '|' + qx + ',' + qy + ',' + qz;
+        var id = vmap.get(key);
+        if (id !== undefined) return id;
+        var n = norm3(nx, ny, nz);
+        id = vx.length;
+        vmap.set(key, id);
+        vx.push(pos[pi * 3]); vy.push(pos[pi * 3 + 1]); vz.push(pos[pi * 3 + 2]);
+        nxA.push(n[0]); nyA.push(n[1]); nzA.push(n[2]);
+        return id;
+      }
 
+      var triI = new Uint32Array(nTri * 3);
+      var gn = [0, 0, 0];
       for (i = 0; i < nTri; i++) {
         var ff = i * 7;
         var A = faces[ff], B = faces[ff + 1], C = faces[ff + 2];
-        var o2 = i * TRI_FLOATS;
         var p0x = pos[A * 3], p0y = pos[A * 3 + 1], p0z = pos[A * 3 + 2];
-        var e1x2 = pos[B * 3] - p0x, e1y2 = pos[B * 3 + 1] - p0y, e1z2 = pos[B * 3 + 2] - p0z;
-        var e2x2 = pos[C * 3] - p0x, e2y2 = pos[C * 3 + 1] - p0y, e2z2 = pos[C * 3 + 2] - p0z;
+        var q1x = pos[B * 3] - p0x, q1y = pos[B * 3 + 1] - p0y, q1z = pos[B * 3 + 2] - p0z;
+        var q2x = pos[C * 3] - p0x, q2y = pos[C * 3 + 1] - p0y, q2z = pos[C * 3 + 2] - p0z;
+        gn = norm3(q1y * q2z - q1z * q2y, q1z * q2x - q1x * q2z, q1x * q2y - q1y * q2x);
 
-        put3(tris, o2, p0x, p0y, p0z);
-        put3(tris, o2 + 4, e1x2, e1y2, e1z2);
-        put3(tris, o2 + 8, e2x2, e2y2, e2z2);
-
-        if (usesFileNormals) {
+        var r0 = gn, r1 = gn, r2 = gn;
+        if (useFileNormals) {
           var na = faces[ff + 3], nb = faces[ff + 4], nc = faces[ff + 5];
           if (na >= 0 && nb >= 0 && nc >= 0) {
-            putNorm(tris, o2 + 12, obj.vn[na * 3], obj.vn[na * 3 + 1], obj.vn[na * 3 + 2]);
-            putNorm(tris, o2 + 16, obj.vn[nb * 3], obj.vn[nb * 3 + 1], obj.vn[nb * 3 + 2]);
-            putNorm(tris, o2 + 20, obj.vn[nc * 3], obj.vn[nc * 3 + 1], obj.vn[nc * 3 + 2]);
-          } else {
-            var gnx = e1y2 * e2z2 - e1z2 * e2y2;
-            var gny = e1z2 * e2x2 - e1x2 * e2z2;
-            var gnz = e1x2 * e2y2 - e1y2 * e2x2;
-            for (var c2 = 0; c2 < 3; c2++) putNorm(tris, o2 + 12 + c2 * 4, gnx, gny, gnz);
+            r0 = norm3(obj.vn[na * 3], obj.vn[na * 3 + 1], obj.vn[na * 3 + 2]);
+            r1 = norm3(obj.vn[nb * 3], obj.vn[nb * 3 + 1], obj.vn[nb * 3 + 2]);
+            r2 = norm3(obj.vn[nc * 3], obj.vn[nc * 3 + 1], obj.vn[nc * 3 + 2]);
           }
         } else if (vnrm) {
-          putNorm(tris, o2 + 12, vnrm[A * 3], vnrm[A * 3 + 1], vnrm[A * 3 + 2]);
-          putNorm(tris, o2 + 16, vnrm[B * 3], vnrm[B * 3 + 1], vnrm[B * 3 + 2]);
-          putNorm(tris, o2 + 20, vnrm[C * 3], vnrm[C * 3 + 1], vnrm[C * 3 + 2]);
-        } else {
-          var fx = e1y2 * e2z2 - e1z2 * e2y2;
-          var fy = e1z2 * e2x2 - e1x2 * e2z2;
-          var fz = e1x2 * e2y2 - e1y2 * e2x2;
-          for (var c3 = 0; c3 < 3; c3++) putNorm(tris, o2 + 12 + c3 * 4, fx, fy, fz);
+          r0 = norm3(vnrm[A * 3], vnrm[A * 3 + 1], vnrm[A * 3 + 2]);
+          r1 = norm3(vnrm[B * 3], vnrm[B * 3 + 1], vnrm[B * 3 + 2]);
+          r2 = norm3(vnrm[C * 3], vnrm[C * 3 + 1], vnrm[C * 3 + 2]);
         }
-
-        // коробка треугольника: вершины v0, v0+e1, v0+e2
-        var x0 = p0x, y0 = p0y, z0 = p0z;
-        var x1 = p0x + e1x2, y1 = p0y + e1y2, z1 = p0z + e1z2;
-        var x2 = p0x + e2x2, y2 = p0y + e2y2, z2 = p0z + e2z2;
-        tmin[i * 3] = Math.min(x0, x1, x2);
-        tmin[i * 3 + 1] = Math.min(y0, y1, y2);
-        tmin[i * 3 + 2] = Math.min(z0, z1, z2);
-        tmax[i * 3] = Math.max(x0, x1, x2);
-        tmax[i * 3 + 1] = Math.max(y0, y1, y2);
-        tmax[i * 3 + 2] = Math.max(z0, z1, z2);
-        cen[i * 3] = (tmin[i * 3] + tmax[i * 3]) * 0.5;
-        cen[i * 3 + 1] = (tmin[i * 3 + 1] + tmax[i * 3 + 1]) * 0.5;
-        cen[i * 3 + 2] = (tmin[i * 3 + 2] + tmax[i * 3 + 2]) * 0.5;
+        triI[i * 3] = addVertex(A, r0[0], r0[1], r0[2]);
+        triI[i * 3 + 1] = addVertex(B, r1[0], r1[1], r1[2]);
+        triI[i * 3 + 2] = addVertex(C, r2[0], r2[1], r2[2]);
       }
 
-      // ---- дерево: делим пополам по самой длинной оси центров ----
+      var nVerts = vx.length;
+      var vertsData = new Uint32Array(nVerts * VERT_WORDS);
+      for (i = 0; i < nVerts; i++) {
+        var w = i * VERT_WORDS;
+        vertsData[w] = f2u(vx[i]); vertsData[w + 1] = f2u(vy[i]); vertsData[w + 2] = f2u(vz[i]);
+        vertsData[w + 4] = f2u(nxA[i]); vertsData[w + 5] = f2u(nyA[i]); vertsData[w + 6] = f2u(nzA[i]);
+      }
+
+      // ---- коробки и центры треугольников для BVH ----
+      var tmin = new Float32Array(nTri * 3);
+      var tmax = new Float32Array(nTri * 3);
+      var cen = new Float32Array(nTri * 3);
+      for (i = 0; i < nTri; i++) {
+        var a0 = triI[i * 3], b0 = triI[i * 3 + 1], c0 = triI[i * 3 + 2];
+        for (a = 0; a < 3; a++) {
+          var pa = (a === 0 ? vx : (a === 1 ? vy : vz));
+          var v0a = pa[a0], v1a = pa[b0], v2a = pa[c0];
+          var lo = Math.min(v0a, v1a, v2a), hi = Math.max(v0a, v1a, v2a);
+          tmin[i * 3 + a] = lo; tmax[i * 3 + a] = hi;
+          cen[i * 3 + a] = (lo + hi) * 0.5;
+        }
+      }
+
+      // ---- дерево BVH: делим пополам по самой длинной оси центров ----
       var order = new Int32Array(nTri);
       for (i = 0; i < nTri; i++) order[i] = i;
-
-      var nodes = [];            // плоский список по 8 float
+      var nodes = [];            // 8 u32 на узел
       var maxDepth = 0;
 
       function sortRange(lo, hi, axis) {
@@ -162,8 +201,10 @@
       }
 
       function build(lo, hi, depth) {
-        var ni = nodes.length;         // = индекс * 8
-        nodes.length += NODE_FLOATS;
+        var ni = nodes.length / NODE_WORDS;
+        nodes.length += NODE_WORDS;
+        nodes[ni * NODE_WORDS + 3] = 0;
+        nodes[ni * NODE_WORDS + 7] = 0;
 
         var mnx = Infinity, mny = Infinity, mnz = Infinity;
         var mxx = -Infinity, mxy = -Infinity, mxz = -Infinity;
@@ -176,18 +217,18 @@
           if (tmax[ti * 3 + 1] > mxy) mxy = tmax[ti * 3 + 1];
           if (tmax[ti * 3 + 2] > mxz) mxz = tmax[ti * 3 + 2];
         }
-        nodes[ni] = mnx; nodes[ni + 1] = mny; nodes[ni + 2] = mnz;
-        nodes[ni + 4] = mxx; nodes[ni + 5] = mxy; nodes[ni + 6] = mxz;
+        var o2 = ni * NODE_WORDS;
+        nodes[o2] = f2u(mnx); nodes[o2 + 1] = f2u(mny); nodes[o2 + 2] = f2u(mnz);
+        nodes[o2 + 4] = f2u(mxx); nodes[o2 + 5] = f2u(mxy); nodes[o2 + 6] = f2u(mxz);
 
         if (hi - lo <= LEAF) {
-          nodes[ni + 3] = -(lo + 1);   // отрицательный — это лист, начало треугольников
-          nodes[ni + 7] = hi - lo;
+          nodes[o2 + 3] = (LEAF_BIT | lo) >>> 0;
+          nodes[o2 + 7] = hi - lo;
           if (depth > maxDepth) maxDepth = depth;
-          return;
+          return ni;
         }
 
         // ось деления — самая длинная по центрам треугольников
-        var emx = -Infinity, emy = -Infinity, emz = -Infinity;
         var lx = Infinity, ly = Infinity, lz = Infinity;
         var hx = -Infinity, hy = -Infinity, hz = -Infinity;
         for (t = lo; t < hi; t++) {
@@ -199,60 +240,61 @@
           if (cen[ci + 2] < lz) lz = cen[ci + 2];
           if (cen[ci + 2] > hz) hz = cen[ci + 2];
         }
-        emx = hx - lx; emy = hy - ly; emz = hz - lz;
-        var axis = (emx >= emy && emx >= emz) ? 0 : (emy >= emz ? 1 : 2);
-        if (emx <= 0 && emy <= 0 && emz <= 0) {
+        var ex = hx - lx, ey = hy - ly, ez = hz - lz;
+        if (ex <= 0 && ey <= 0 && ez <= 0) {
           // все центры совпали (вырожденная пачка) — дальше не делим
-          nodes[ni + 3] = -(lo + 1);
-          nodes[ni + 7] = hi - lo;
+          nodes[o2 + 3] = (LEAF_BIT | lo) >>> 0;
+          nodes[o2 + 7] = hi - lo;
           if (depth > maxDepth) maxDepth = depth;
-          return;
+          return ni;
         }
-
+        var axis = (ex >= ey && ex >= ez) ? 0 : (ey >= ez ? 1 : 2);
         sortRange(lo, hi, axis);
         var mid = (lo + hi) >> 1;
-        build(lo, mid, depth + 1);
-        var right = nodes.length / NODE_FLOATS;   // правый потомок идёт за левым поддеревом
-        build(mid, hi, depth + 1);
-        nodes[ni + 3] = ni / NODE_FLOATS + 1;     // левый потомок — сразу следующий узел
-        nodes[ni + 7] = right;
+        var left = build(lo, mid, depth + 1);
+        var right = build(mid, hi, depth + 1);
+        nodes[o2 + 3] = left >>> 0;
+        nodes[o2 + 7] = right >>> 0;
+        return ni;
       }
 
       build(0, nTri, 1);
 
-      // ---- один буфер: узлы, затем треугольники в порядке дерева ----
-      var nodeFloats = nodes.length;
-      var data = new Float32Array(nodeFloats + nTri * TRI_FLOATS);
-      for (i = 0; i < nodeFloats; i++) data[i] = nodes[i];
+      // треугольники в порядке обхода дерева: лист ссылается на них подряд
+      var trisData = new Uint32Array(nTri * TRI_WORDS);
       for (i = 0; i < nTri; i++) {
-        var src = order[i] * TRI_FLOATS;
-        var dst = nodeFloats + i * TRI_FLOATS;
-        for (var z = 0; z < TRI_FLOATS; z++) data[dst + z] = tris[src + z];
+        var src = order[i] * 3;
+        var dst = i * TRI_WORDS;
+        trisData[dst] = triI[src];
+        trisData[dst + 1] = triI[src + 1];
+        trisData[dst + 2] = triI[src + 2];
+        trisData[dst + 3] = 0;
       }
 
-      var rootMin = [data[0], data[1], data[2]];
-      var rootMax = [data[4], data[5], data[6]];
+      var nodesData = new Uint32Array(nodes.length);
+      for (i = 0; i < nodes.length; i++) nodesData[i] = nodes[i] >>> 0;
 
+      var bytes = (vertsData.length + trisData.length + nodesData.length) * 4;
       return {
         uid: nextUid++,
-        data: data,
-        triBase: nodeFloats,          // смещение треугольников внутри буфера модели
-        triCount: nTri,
-        nodeBase: 0,
-        nodeCount: nodeFloats / NODE_FLOATS,
-        bboxMin: rootMin,
-        bboxMax: rootMax,
+        verts: nVerts,
         tris: nTri,
-        nodes: nodeFloats / NODE_FLOATS,
+        nodes: nodesData.length / NODE_WORDS,
         depth: maxDepth,
-        bytes: data.length * 4,
+        bytes: bytes,
+        bboxMin: nmin,
+        bboxMax: nmax,
+        vertsData: vertsData,
+        trisData: trisData,
+        nodesData: nodesData,
         color: GE.Obj.colorOf(obj, o.color)
       };
     },
 
-    // Загрузка одной или нескольких моделей: GE.Mesh.load(['3d_objects/model.obj'], {size:2})
-    // Готовая модель запоминается: возврат в сцену не читает файл заново и не занимает
-    // в буфере новое место (иначе каждый заход в сцену добавлял бы свою копию).
+    // Загрузка одной или нескольких моделей: GE.Mesh.load(['3d_objects/model.obj'], {smooth:true})
+    // Готовая модель запоминается по адресу файла: сколько бы раз она ни стояла на
+    // сцене и сколько бы сцен её ни показывали, файл читается и BVH строится один раз.
+    // Модель нормирована (длинная сторона = 1), размер задаёт экземпляр на сцене.
     load: function (urls, opts) {
       var list = [].concat(urls || []);
       var o = opts || {};
@@ -261,66 +303,13 @@
         jobs.push(loadOne(list[i], o));
       }
       return Promise.all(jobs);
-    },
-
-    // ---- рёбра ПО ВЕРШИНАМ (задел под новый каркас сетки) ------------------
-    // Сейчас буфер сеток хранит треугольники плоско (v0, e1, e2), и каркас идёт
-    // по ним: каждая внутренняя кромка попадает в два треугольника и считается
-    // дважды. Этот метод готовит то, что нужно для каркаса по рёбрам:
-    //   verts — плоский [x,y,z, x,y,z, …]; tris — индексы вершин по три на грань.
-    // Возвращает { welds, edges }: welds[i] — номер склеенной вершины, edges —
-    // пары склеенных вершин без повторов (a < b), то есть каждая кромка ОДИН раз.
-    // Склейка — по совпадению координат с точностью eps: в OBJ соседние грани
-    // часто ссылаются на разные записи одних и тех же точек.
-    uniqueEdges: function (verts, tris, eps) {
-      var n = (verts.length / 3) | 0;
-      var tol = eps > 0 ? eps : 1e-5;
-      var inv = 1 / tol;
-      var seen = {};
-      var welds = new Int32Array(n);
-      var reps = [];                 // склеенная вершина -> её первая позиция
-      for (var i = 0; i < n; i++) {
-        var qx = Math.round(verts[i * 3] * inv);
-        var qy = Math.round(verts[i * 3 + 1] * inv);
-        var qz = Math.round(verts[i * 3 + 2] * inv);
-        var key = qx + '|' + qy + '|' + qz;
-        var w = seen[key];
-        if (w === undefined) {
-          w = reps.length;
-          seen[key] = w;
-          reps.push(i);
-        }
-        welds[i] = w;
-      }
-      var edges = [];
-      var got = {};
-      var nt = (tris.length / 3) | 0;
-      for (var t = 0; t < nt; t++) {
-        var a = welds[tris[t * 3]], b = welds[tris[t * 3 + 1]], c = welds[tris[t * 3 + 2]];
-        addEdge(a, b); addEdge(b, c); addEdge(c, a);
-      }
-      function addEdge(a, b) {
-        if (a === b) return;           // вырожденное ребро
-        var lo = a < b ? a : b, hi = a < b ? b : a;
-        var k2 = lo * 16777216 + hi;
-        if (got[k2]) return;
-        got[k2] = 1;
-        edges.push([lo, hi]);
-      }
-      // позиции склеенных вершин: то, из чего строится буфер рёбер
-      var pos = new Float32Array(reps.length * 3);
-      for (var r = 0; r < reps.length; r++) {
-        var s = reps[r] * 3;
-        pos[r * 3] = verts[s]; pos[r * 3 + 1] = verts[s + 1]; pos[r * 3 + 2] = verts[s + 2];
-      }
-      return { welds: welds, points: pos, edges: edges };
     }
   };
 
   var cache = {};
 
   function loadOne(url, opts) {
-    var key = url + '|' + (opts.size || 2) + '|' + (opts.smooth === false ? 'flat' : 'smooth');
+    var key = url + '|' + (opts.smooth === false ? 'flat' : 'smooth');
     if (cache[key]) return cache[key];
     var job = GE.Obj.load(url).then(function (obj) {
       return GE.Mesh.fromObj(obj, opts);

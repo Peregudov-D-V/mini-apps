@@ -10,31 +10,39 @@
 // @group(0) @binding(0)), а здесь от него ничего не зависит — P не объявляется.
 //
 // Раскладка буфера примитивов (заполняет js/scene/pack.js → GE.packScene):
-// один примитив = 8 vec4 = 32 float = 128 Б.
-//   m : vec4f   x = вид (1 сфера, 2 куб, 3 конус, 4 цилиндр, 5 плоскость, 6 прямоугольник, 7 сетка),
-//               y = вывернуть (0/1), z = двусторонний (0/1), w = matId
+// один примитив = 8 vec4 = 32 float = 128 Б — структура ФИКСИРОВАННОГО размера.
+//   m : vec4f   x = вид (1 сфера, 2 куб, 3 конус, 4 цилиндр, 5 плоскость, 6 прямоугольник;
+//                       0 — у типа «с моделью» форма не нужна),
+//               y = вывернуть (0/1), z = двусторонний (0/1),
+//               w = упакованные байты (биты u32): matId | modelId << 8 | type << 16
 //   a..f : vec4f — геометрия вида (см. шапку primitives.wgsl)
-//   g : vec4f   rgb = цвет, a = зарезервировано
+//   g : vec4f   rgb = цвет, a = флаг граней (у прямоугольника и модели)
+//
+// Типы объектов (байт, 0..254; 255 — нет/неизвестно):
+//   0 — обычный примитив (цветное тело), 1 — невидимый (виден только в режиме рёбер,
+//   проход граней его полностью игнорирует), 2 — объект с моделью внутри (куб + BVH),
+//   3..254 — резерв под отдельные проходы своих шейдеров.
+// Материалов и моделей тоже по 255 (id 0..254); материал 0 — просто цвет примитива.
+// Модель с id N лежит в общем буфере models: заголовок по адресу N * 2 (vec4),
+// данные (вершины, индексы, узлы BVH) — по смещениям из заголовка.
 
 @group(0) @binding(1) var<storage, read> prims : array<Prim>;
 @group(0) @binding(2) var<storage, read> csg : array<u32>;
-// треугольные сетки: узлы BVH и треугольники подряд (js/scene/mesh.js)
-@group(0) @binding(3) var<storage, read> meshBuf : array<vec4f>;
+// модели: заголовки 256 мест по 2 vec4, дальше блоки данных (js/scene/mesh.js)
+@group(0) @binding(3) var<storage, read> models : array<vec4u>;
 // отладочные каркасы: по 6 vec4 на тело — вид и толщина в пикселях, центр и радиус,
 // три оси с полуразмерами, цвет и верхний радиус (см. js/gfx/renderer.js → addWire)
 @group(0) @binding(4) var<storage, read> wires : array<vec4f>;
 // дерево коробок: узел = 4 vec4, два массива по 2 vec4 на узел (см. js/scene/tree.js):
 //   nodes     : [(начало.xyz относительно начала сцены), глубина], [(размер.xyz), вид узла]
 //   nodeAux   : [детейBase, детей, программаBase, программа],
-//               [объектовBase, объектов, цвет u32, 0]
-//   nodeObjs  : (примитив, узел BVH, узел-начало координат модели, 0) — прямые сетки
+//               [объектовBase, объектов (0), цвет u32, 0]
 // У каждого узла СВОЁ начало координат: min коробки локально всегда 0, а в буфер
 // кладётся начало и размер. Поэтому геометрия внутри узла лежит маленькими числами
 // (js/scene/pack.js вычитает начало при упаковке), и точность не зависит от того,
 // насколько далеко сцена от нуля мира.
 @group(0) @binding(5) var<storage, read> nodes : array<vec4f>;
 @group(0) @binding(6) var<storage, read> nodeAux : array<vec4u>;
-@group(0) @binding(7) var<storage, read> nodeObjs : array<vec4u>;
 
 struct Prim {
   m : vec4f,
@@ -52,14 +60,53 @@ const T_MISS : f32 = 1e9;
 const T_EPS : f32 = 1e-3;
 const PI : f32 = 3.141592653589793;
 
-// виды примитивов (в m.x)
+// виды примитивов (в m.x; только у типа 0 — обычного примитива)
 const K_SPHERE : f32 = 1.0;
 const K_BOX    : f32 = 2.0;
 const K_CONE   : f32 = 3.0;
 const K_CYL    : f32 = 4.0;
 const K_PLANE  : f32 = 5.0;
 const K_RECT   : f32 = 6.0;
-const K_MESH   : f32 = 7.0;
+
+// типы объектов (байт из m.w); 0 — обычный, 1 — невидимый, 2 — с моделью внутри
+const TYPE_NORMAL    : u32 = 0u;
+const TYPE_INVISIBLE : u32 = 1u;
+const TYPE_MODEL     : u32 = 2u;
+const NO_MODEL       : u32 = 255u;
+
+// упакованные байты примитива (m.w): matId | modelId << 8 | type << 16
+fn primMat(p : Prim) -> u32 { return bitcast<u32>(p.m.w) & 255u; }
+fn primModel(p : Prim) -> u32 { return (bitcast<u32>(p.m.w) >> 8u) & 255u; }
+fn primType(p : Prim) -> u32 { return (bitcast<u32>(p.m.w) >> 16u) & 255u; }
+
+// ---- общий буфер моделей (js/scene/mesh.js, js/gfx/renderer.js → modelSlot) ----
+// Заголовок модели id (0..254) — два vec4 по адресу id * 2:
+//   (vBase, vCount, triBase, triCount), (nodeBase, nodeCount, root, flags).
+// Все смещения — в vec4 (4 слова u32) внутри этого же буфера.
+// Вершина: 2 vec4 — (x, y, z, 0) и (nx, ny, nz, 0) биты float.
+// Треугольник: 1 vec4 — (i0, i1, i2, 0), индексы вершин u32.
+// Узел BVH: 2 vec4 — (bmin.xyz, left | лист), (bmax.xyz, right | число).
+// У листа в первом .w старший бит 1 и номер первого треугольника (0x80000000 | start),
+// во втором .w — число треугольников. У ветви в .w — номера левого и правого потомков.
+fn modelVBase(mid : u32) -> u32 { return models[mid * 2u].x; }
+fn modelTris(mid : u32) -> u32 { return models[mid * 2u].w; }
+fn modelTriBase(mid : u32) -> u32 { return models[mid * 2u].z; }
+fn modelNodeBase(mid : u32) -> u32 { return models[mid * 2u + 1u].x; }
+fn modelNodes(mid : u32) -> u32 { return models[mid * 2u + 1u].y; }
+fn modelNodeLo(nodeBase : u32, ni : u32) -> vec4u { return models[nodeBase + ni * 2u]; }
+fn modelNodeHi(nodeBase : u32, ni : u32) -> vec4u { return models[nodeBase + ni * 2u + 1u]; }
+fn modelVertPos(vBase : u32, v : u32) -> vec3f { return bitcast<vec3f>(models[vBase + v * 2u].xyz); }
+fn modelVertNrm(vBase : u32, v : u32) -> vec3f { return bitcast<vec3f>(models[vBase + v * 2u + 1u].xyz); }
+fn modelTri(triBase : u32, t : u32) -> vec3u { return models[triBase + t].xyz; }
+fn modelLeafNode(lo : vec4u) -> bool { return (lo.w & 0x80000000u) != 0u; }
+// мир -> модель: обратный поворот (столбцы X/Y/Z — оси экземпляра) и деление на масштаб
+fn modelRay(p : Prim, roG : vec3f, rdG : vec3f) -> array<vec3f, 2> {
+  let scl = max(p.a.w, 1e-6);
+  let rel = roG - p.a.xyz;
+  return array<vec3f, 2>(
+    vec3f(dot(p.b.xyz, rel), dot(p.c.xyz, rel), dot(p.d.xyz, rel)) / scl,
+    vec3f(dot(p.b.xyz, rdG), dot(p.c.xyz, rdG), dot(p.d.xyz, rdG)) / scl);
+}
 
 // пересечение луча с коробкой: x — вход, y — выход; y < x — промах
 fn boxEnter(ro : vec3f, rd : vec3f, bmin : vec3f, bmax : vec3f) -> vec2f {

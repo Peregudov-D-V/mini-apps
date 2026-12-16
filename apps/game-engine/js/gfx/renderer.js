@@ -24,8 +24,14 @@
   var PARAMS_MASK = 48;     // .x шаг решётки (1 — весь кадр), .y и .z — смещение
   var PRIM_FLOATS = 32;     // примитив = 8 vec4f = 128 Б, см. shaders/primitives.wgsl
   var MAX_CSG = 131072;     // потолок CSG-программы: инструкций (2 u32 на инструкцию)
-  // потолок буфера сеток (узлы BVH + треугольники): 32 МБ — это примерно 300 тыс. треугольников
-  var MESH_FLOATS_MAX = 8 * 1024 * 1024;
+  // Общий буфер моделей: заголовки 255 моделей (по 2 vec4 на модель, id 0..254)
+  // и блоки данных моделей (вершины, индексы треугольников, узлы BVH) подряд.
+  // Модель лежит в своём непрерывном блоке и копируется один раз — см. modelSlot.
+  // Потолок 32 МБ: хватает на несколько моделей по сотне тысяч треугольников.
+  var MODELS_BYTES_MAX = 32 * 1024 * 1024;
+  var MAX_MODELS = 255;
+  var MODEL_HEADER_WORDS = 8;      // заголовок модели: 2 vec4 = 8 u32
+  var MODEL_DATA_BASE = 512;       // данные с vec4 №512: 256 мест заголовков по 2 vec4
   // отладочные каркасы: 6 vec4 на тело — вид и толщина, центр и радиус, три оси
   // с полуразмерами, цвет и верхний радиус (см. shaders/wires.wgsl → wireOverlay).
   // Потолок буфера — 1024 записи (96 КБ): сколько из них реально читает шейдер,
@@ -74,13 +80,15 @@
     this.csgData = new Uint32Array(MAX_CSG * 2);
     this.csgCount = 0;
 
-    // треугольные сетки: свои данные, буфер создаётся по мере надобности
-    this.meshData = new Float32Array(0);   // float'ы всех загруженных моделей подряд
-    this.meshFloats = 0;                   // сколько из них занято
-    this.meshSlots = {};                   // uid модели -> смещение в meshData
-    this.meshVersion = 0;                  // менялось — переслать на GPU
-    this.meshUploaded = -1;
-    this.lastMeshVersion = -1;
+    // модели: один буфер, у каждой модели свой непрерывный блок и заголовок по id
+    this.modelData = new Uint32Array(0);       // слова буфера (vec4 = 4 слова)
+    this.modelVec4 = MODEL_DATA_BASE;          // занято vec4: заголовки + блоки данных
+    this.modelSlots = {};                      // uid модели -> id модели (0..254)
+    this.modelNextId = 0;                      // следующий свободный id
+    this.modelCount = 0;                       // сколько моделей загружено
+    this.modelVersion = 0;                     // менялось — переслать на GPU
+    this.modelUploaded = -1;
+    this.lastModelVersion = -1;
 
     // отладочный каркас (рёбра линиями): маленький буфер, заполняется при каждой упаковке
     this.wireData = new Float32Array(WIRE_MAX * WIRE_FLOATS);
@@ -91,9 +99,7 @@
     // дерево коробок: заполняет js/scene/pack.js вместе с примитивами
     this.nodeMinMax = new Float32Array(this.maxNodes * 8);   // [начало.xyz, глубина], [размер.xyz, вид]
     this.nodeAux = new Uint32Array(this.maxNodes * 8);       // дети, программы, объекты, цвет
-    this.nodeObjData = new Uint32Array(this.maxObjs * 4);    // (примитив, узел BVH, узел-начало, 0)
     this.nodeCount = 0;
-    this.nodeObjCount = 0;
     this.treeStats = null;       // {groups, nodes, depth, kinds, levels} — для отладочной строки
     this.treeBuilds = 0;         // сколько раз дерево пересобиралось (см. js/scene/pack.js)
     this.treeUploaded = -1;      // при какой сборке дерево последний раз уходило на GPU
@@ -115,7 +121,6 @@
     this.lastCsg = new Uint32Array(MAX_CSG * 2);
     this.lastCount = -1;
     this.lastNodeCount = -1;
-    this.lastNodeObjCount = -1;
     this.forced = true;       // нарисовать обязательно: размер кадра, возврат на вкладку
 
     this.pixelScale = 1;      // 0.01…4 — разрешение кадра движения, главный рычаг отладки
@@ -255,7 +260,6 @@
         { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
         { binding: 5, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
         { binding: 6, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
-        { binding: 7, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
         // готовая картинка неба: по ней проход тел считает дымку
         { binding: 8, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
         { binding: 9, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } }
@@ -279,7 +283,6 @@
         { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
         { binding: 5, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
         { binding: 6, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
-        { binding: 7, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
         // расстояние до поверхности из прохода граней — фильтрация не нужна (textureLoad)
         { binding: 8, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } }
       ]
@@ -421,11 +424,11 @@
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
     });
 
-    // сетки: пока пустышка на 64 байта, настоящий буфер появится с первой моделью
-    this.meshBufferBytes = 64;
-    this.meshBuffer = device.createBuffer({
-      label: 'mesh (storage)',
-      size: this.meshBufferBytes,
+    // модели: пока пустышка на 64 байта, настоящий буфер появится с первой моделью
+    this.modelsBufferBytes = 64;
+    this.modelsBuffer = device.createBuffer({
+      label: 'models (storage)',
+      size: this.modelsBufferBytes,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
     });
 
@@ -445,11 +448,6 @@
     this.nodeAuxBuffer = device.createBuffer({
       label: 'tree aux (storage)',
       size: this.maxNodes * 8 * 4,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
-    });
-    this.nodeObjBuffer = device.createBuffer({
-      label: 'tree objects (storage)',
-      size: this.maxObjs * 4 * 4,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
     });
 
@@ -747,11 +745,10 @@
         { binding: 0, resource: { buffer: this.uniformBuffer } },
         { binding: 1, resource: { buffer: this.primBuffer } },
         { binding: 2, resource: { buffer: this.csgBuffer } },
-        { binding: 3, resource: { buffer: this.meshBuffer } },
+        { binding: 3, resource: { buffer: this.modelsBuffer } },
         { binding: 4, resource: { buffer: this.wireBuffer } },
         { binding: 5, resource: { buffer: this.nodeBuffer } },
         { binding: 6, resource: { buffer: this.nodeAuxBuffer } },
-        { binding: 7, resource: { buffer: this.nodeObjBuffer } },
         { binding: 8, resource: view }
       ]
     });
@@ -774,11 +771,10 @@
         { binding: 0, resource: { buffer: this.uniformBuffer } },
         { binding: 1, resource: { buffer: this.primBuffer } },
         { binding: 2, resource: { buffer: this.csgBuffer } },
-        { binding: 3, resource: { buffer: this.meshBuffer } },
+        { binding: 3, resource: { buffer: this.modelsBuffer } },
         { binding: 4, resource: { buffer: this.wireBuffer } },
         { binding: 5, resource: { buffer: this.nodeBuffer } },
         { binding: 6, resource: { buffer: this.nodeAuxBuffer } },
-        { binding: 7, resource: { buffer: this.nodeObjBuffer } },
         { binding: 8, resource: this.skyView },
         { binding: 9, resource: this.sampler }
       ]
@@ -1105,67 +1101,90 @@
     this.forced = true;
   };
 
-  // ---- треугольные сетки ---------------------------------------------------
+  // ---- модели ----------------------------------------------------------------
 
-  // Пересобрать группу привязок прохода тел: буфер может быть новым (вырос буфер сеток).
+  // Пересобрать группу привязок прохода тел: буфер может быть новым (вырос буфер моделей).
   // Группа одна на все варианты — раскладка у них общая (sceneBGL).
   Renderer.prototype.rebuildBindGroups = function () {
     if (!this.sceneBGL) return;
     var g = this.createSceneGroup();
     if (g) this.bindGroup = g;
-    // группа линий держит тот же буфер сеток — он мог вырасти
+    // группа линий держит тот же буфер моделей — он мог вырасти
     if (this.viewTDyn) this.refreshWireGroups();
   };
 
-  // буфер под модели растёт по мере надобности: пустой он никому не нужен
-  Renderer.prototype.ensureMeshBuffer = function (bytes) {
-    if (this.meshBufferBytes >= bytes) return true;
-    var cap = this.meshBufferBytes;
+  // буфер моделей растёт по мере надобности: пустой он никому не нужен
+  Renderer.prototype.ensureModelsBuffer = function (bytes) {
+    if (this.modelsBufferBytes >= bytes) return true;
+    var cap = this.modelsBufferBytes;
     while (cap < bytes) cap *= 2;
-    var limit = MESH_FLOATS_MAX * 4;
+    var limit = MODELS_BYTES_MAX;
     var devLimit = this.device.limits && this.device.limits.maxStorageBufferBindingSize;
     if (devLimit && devLimit < limit) limit = devLimit;
     if (cap > limit) cap = limit;
     if (cap < bytes) return false;              // модель не помещается в буфер
     var buf = this.device.createBuffer({
-      label: 'mesh (storage)',
+      label: 'models (storage)',
       size: cap,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
     });
-    var old = this.meshBuffer;
-    this.meshBuffer = buf;
-    this.meshBufferBytes = cap;
-    this.meshUploaded = -1;                     // новый буфер — содержимое заново
+    var old = this.modelsBuffer;
+    this.modelsBuffer = buf;
+    this.modelsBufferBytes = cap;
+    this.modelUploaded = -1;                    // новый буфер — содержимое заново
     this.rebuildBindGroups();
     if (old) old.destroy();
     return true;
   };
 
-  // Смещение модели в общем буфере сеток. Модель копируется один раз: смена сцены
-  // или поворот меняют только поля примитива, а не содержимое буфера.
-  // Возвращает -1, если места больше нет (тогда примитив не рисуется).
-  Renderer.prototype.meshSlot = function (res) {
-    if (!res || !res.data || !res.data.length) return -1;
-    var have = this.meshSlots[res.uid];
+  // Разместить модель в общем буфере: модель получает свой id (0..254), свой
+  // непрерывный блок данных (вершины, индексы, узлы BVH) и заголовок по id.
+  // Копируется один раз: экземпляры на сцене, смена сцены и поворот меняют только
+  // поля примитива, а не содержимое буфера. Возвращает id или 255 — «модели нет».
+  Renderer.prototype.modelSlot = function (res) {
+    if (!res || !res.vertsData || !res.trisData || !res.nodesData) return 255;
+    var have = this.modelSlots[res.uid];
     if (have != null) return have;
+    if (this.modelNextId >= MAX_MODELS) return 255;
 
-    var need = this.meshFloats + res.data.length;
-    if (need > MESH_FLOATS_MAX) return -1;
-    if (this.meshData.length < need) {
-      var cap = Math.max(need, 1 << 16);
-      cap = Math.min(MESH_FLOATS_MAX, Math.ceil(cap / 65536) * 65536);
-      var next = new Float32Array(cap);
-      if (this.meshFloats > 0) next.set(this.meshData.subarray(0, this.meshFloats));
-      this.meshData = next;
+    var vVec = res.verts * 2;
+    var tVec = res.tris;
+    var nVec = res.nodes * 2;
+    var vBase = this.modelVec4;
+    var triBase = vBase + vVec;
+    var nodeBase = triBase + tVec;
+    var need = nodeBase + nVec;
+    var needWords = need * 4;
+    if (need * 16 > MODELS_BYTES_MAX) return 255;
+    if (this.modelData.length < needWords) {
+      var maxWords = Math.floor(MODELS_BYTES_MAX / 4);
+      var cap = Math.max(needWords, 1 << 16);
+      cap = Math.min(maxWords, Math.ceil(cap / 16384) * 16384);
+      var next = new Uint32Array(cap);
+      if (this.modelVec4 > 0) next.set(this.modelData.subarray(0, this.modelVec4 * 4));
+      this.modelData = next;
     }
-    if (!this.ensureMeshBuffer(need * 4)) return -1;
+    if (!this.ensureModelsBuffer(need * 16)) return 255;
 
-    this.meshData.set(res.data, this.meshFloats);
-    var base = this.meshFloats;
-    this.meshFloats = need;
-    this.meshSlots[res.uid] = base;
-    this.meshVersion += 1;
-    return base;
+    var id = this.modelNextId;
+    var hw = id * MODEL_HEADER_WORDS;
+    this.modelData[hw] = vBase;
+    this.modelData[hw + 1] = res.verts;
+    this.modelData[hw + 2] = triBase;
+    this.modelData[hw + 3] = res.tris;
+    this.modelData[hw + 4] = nodeBase;
+    this.modelData[hw + 5] = res.nodes;
+    this.modelData[hw + 6] = 0;                  // корневой узел BVH
+    this.modelData[hw + 7] = 0;                  // флаги — запас
+    this.modelData.set(res.vertsData, vBase * 4);
+    this.modelData.set(res.trisData, triBase * 4);
+    this.modelData.set(res.nodesData, nodeBase * 4);
+    this.modelVec4 = need;
+    this.modelSlots[res.uid] = id;
+    this.modelNextId = id + 1;
+    this.modelCount = id + 1;
+    this.modelVersion += 1;
+    return id;
   };
 
   // ---- отладочный каркас ---------------------------------------------------
@@ -1223,10 +1242,10 @@
       c = [obj.cx, obj.cy, obj.cz];
       X = obj.u; Y = obj.v;
       hx = obj.hw; hy = obj.hh;
-    } else if (obj.kind === 'mesh') {
-      type = 5;                                   // рёбра треугольников
+    } else if (obj.kind === 'model') {
+      type = 5;                                   // рёбра модели (и отладочная сетка BVH)
       // w1 = (номер примитива, начало узла в мире): каркас живёт в мировых числах,
-      // а смещения модели в примитиве — от начала своего узла (см. meshWire)
+      // а смещения экземпляра в примитиве — от начала своего узла (см. modelWire)
       c = [primIndex || 0, ox || 0, oy || 0]; r = oz || 0;
     } else {
       type = 1;                                   // куб: 12 рёбер
@@ -1260,8 +1279,8 @@
   // что меняет игрок и сцена: объекты, положение камеры, солнце, окружение.
   Renderer.prototype.contentChanged = function () {
     var i, n, changed = this.forced || this.primCount !== this.lastCount ||
-      this.meshVersion !== this.lastMeshVersion || this.wireCount !== this.lastWireCount ||
-      this.nodeCount !== this.lastNodeCount || this.nodeObjCount !== this.lastNodeObjCount ||
+      this.modelVersion !== this.lastModelVersion || this.wireCount !== this.lastWireCount ||
+      this.nodeCount !== this.lastNodeCount ||
       this.contentHash !== this.lastContentHash;
 
     if (!changed) {
@@ -1290,10 +1309,9 @@
     if (!changed) return false;
 
     this.forced = false;
-    this.lastMeshVersion = this.meshVersion;
+    this.lastModelVersion = this.modelVersion;
     this.lastWireCount = this.wireCount;
     this.lastNodeCount = this.nodeCount;
-    this.lastNodeObjCount = this.nodeObjCount;
     this.lastParams.set(this.params);
     this.lastCount = this.primCount;
     this.lastContentHash = this.contentHash;
@@ -1311,10 +1329,10 @@
     if (this.csgCount > 0) {
       queue.writeBuffer(this.csgBuffer, 0, this.csgData, 0, this.csgCount * 2);
     }
-    // сетки пересылаются только когда появились или выросли — не каждый кадр
-    if (this.meshFloats > 0 && this.meshUploaded !== this.meshVersion) {
-      queue.writeBuffer(this.meshBuffer, 0, this.meshData, 0, this.meshFloats);
-      this.meshUploaded = this.meshVersion;
+    // модели пересылаются только когда появились или выросли — не каждый кадр
+    if (this.modelVec4 > MODEL_DATA_BASE && this.modelUploaded !== this.modelVersion) {
+      queue.writeBuffer(this.modelsBuffer, 0, this.modelData, 0, this.modelVec4 * 4);
+      this.modelUploaded = this.modelVersion;
     }
     // каркасы: маленькие, но меняются вместе со сценой (поворот, толщина, цвет)
     if (this.wireCount > 0) {
@@ -1327,18 +1345,15 @@
     if (this.nodeCount > 0 && this.treeUploaded !== this.treeBuilds) {
       queue.writeBuffer(this.nodeBuffer, 0, this.nodeMinMax, 0, this.nodeCount * 8);
       queue.writeBuffer(this.nodeAuxBuffer, 0, this.nodeAux, 0, this.nodeCount * 8);
-      if (this.nodeObjCount > 0) {
-        queue.writeBuffer(this.nodeObjBuffer, 0, this.nodeObjData, 0, this.nodeObjCount * 4);
-      }
       this.treeUploaded = this.treeBuilds;
     }
   };
 
-  // сколько байт ушло на GPU: примитивы, CSG-программа и сетки (те — разом, при загрузке)
+  // сколько байт ушло на GPU: примитивы, CSG-программа, модели (те — разом, при загрузке)
   Renderer.prototype.primBytes = function () {
     return this.primCount * PRIM_FLOATS * 4 + this.csgCount * 2 * 4 +
       this.wireCount * WIRE_FLOATS * 4 + this.nodeCount * NODE_FLOATS * 4 +
-      (this.meshFloats > 0 ? this.meshFloats * 4 : 0);
+      (this.modelVec4 > 0 ? this.modelVec4 * 16 : 0);
   };
 
   // ---- проходы ------------------------------------------------------------
@@ -1421,9 +1436,10 @@
   };
 
   // Есть ли что рисовать линиями (их пишет js/scene/pack.js в counts.w):
-  // бит 1 — каркас примитивов, бит 2 — коробки дерева, бит 3 — рёбра сетки.
+  // бит 1 — каркас примитивов, бит 2 — коробки дерева сцены, бит 3 — рёбра моделей,
+  // бит 4 — отладочная сетка BVH модели.
   Renderer.prototype.wantWires = function () {
-    return ((this.paramsU32[35] | 0) & (2 | 4 | 8)) !== 0;
+    return ((this.paramsU32[35] | 0) & (2 | 4 | 8 | 16)) !== 0;
   };
 
   // копия цветной текстуры в другую (подложка полного кадра на паузе)
@@ -1946,6 +1962,6 @@
   GE.PARAMS_FLOATS = PARAMS_FLOATS;
   GE.MAX_CSG = MAX_CSG;
   GE.PRIM_FLOATS = PRIM_FLOATS;
-  GE.MESH_FLOATS_MAX = MESH_FLOATS_MAX;
+  GE.MODELS_BYTES_MAX = MODELS_BYTES_MAX;
   GE.Renderer = Renderer;
 })(window.GE = window.GE || {});

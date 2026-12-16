@@ -1,4 +1,4 @@
-﻿key	en	ru
+key	en	ru
 game-engine.title	Game engine — Mini Apps	Игровой движок — Мини-приложения
 game-engine.name	Game engine	Игровой движок
 game-engine.frameNote	analytic ray tracing on GPU · camera and scene on CPU	аналитическая трассировка лучей на GPU · камера и сцена на CPU
@@ -25,10 +25,10 @@ game-engine.primsTurn	box rotation	поворот куба
 game-engine.primsLine	line width	толщина линий
 game-engine.primsStatus	{0} primitives · boolean ops: subtract and union	{0} примитивов · булевы операции: вычитание и объединение
 game-engine.scenePoly	polygonal model	полигональная модель
-game-engine.scenePolyNote	a triangle mesh loaded from an OBJ file, traced through a bounding-volume tree	треугольная сетка из файла OBJ, лучи идут через дерево ограничивающих коробок
+game-engine.scenePolyNote	four OBJ models of different detail, one instance duplicated (static + big rotating); each model is stored once	четыре модели OBJ разной детализации, один экземпляр продублирован (статичный и большой вращающийся); каждая модель хранится один раз
 game-engine.polyTurn	model rotation	поворот модели
-game-engine.polyStatus	{0} triangles · {1} BVH nodes · {2} KB	{0} треугольников · {1} узлов BVH · {2} КБ
-game-engine.polyLoading	loading model…	загружаю модель…
+game-engine.polyStatus	{0} models · {1} triangles · {2} vertices · {3} BVH nodes · {4} KB	{0} моделей · {1} треугольников · {2} вершин · {3} узлов BVH · {4} КБ
+game-engine.polyLoading	loading models…	загружаю модели…
 game-engine.polyError	model failed to load: {0}	модель не загрузилась: {0}
 game-engine.sunHeight	sun height	высота солнца
 game-engine.speed	animation speed	скорость анимации
@@ -127,6 +127,7 @@ game-engine.framesSaved	saved {0} PNG → tests/ref/	сохранено {0} PNG 
 game-engine.wirePrims	primitive wireframe	каркас примитивов
 game-engine.wireMesh	mesh wireframe	рёбра полигональной модели
 game-engine.wireBoxes	tree boxes	коробки дерева
+game-engine.wireModelBvh	model BVH boxes	сетка BVH модели
 game-engine.perfDebug	Performance debug	Отладка производительности
 game-engine.texPanel	Intermediate textures	Промежуточные текстуры
 game-engine.texNote	the block diagram of the render, left to right: sky.wgsl → sky → scene.wgsl → faces (moving frame and full) → wire.wgsl → edges (moving frame and full) → blit.wgsl → screen. Each pass draws its own textures with its own z-buffer; the full frame on pause is tiled between frames. Click a texture to show it full screen, toggles on shader nodes enable or disable the pass, the badge shows the shader bake state	блок-схема рендера слева направо: sky.wgsl → небо → scene.wgsl → грани (кадр движения и полный) → wire.wgsl → рёбра (кадр движения и полный) → blit.wgsl → экран. Каждый проход рисует свои текстуры со своим z-буфером; полный кадр на паузе копится плитками между кадрами. Клик по текстуре показывает её на весь экран, тумблеры на шейдерах включают и выключают проход, значок показывает состояние сборки шейдера

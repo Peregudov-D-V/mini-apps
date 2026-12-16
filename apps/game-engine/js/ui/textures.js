@@ -94,8 +94,9 @@
       toggles: [
         { key: 'edges', label: 'game-engine.edgesOn', fb: 'edges', main: true },
         { key: 'wirePrims', label: 'game-engine.wirePrims', fb: 'primitive wireframe' },
-        { key: 'wireMesh', label: 'game-engine.wireMesh', fb: 'mesh wireframe' },
-        { key: 'wireBoxes', label: 'game-engine.wireBoxes', fb: 'tree boxes' }
+        { key: 'wireMesh', label: 'game-engine.wireMesh', fb: 'model wireframe' },
+        { key: 'wireBoxes', label: 'game-engine.wireBoxes', fb: 'tree boxes' },
+        { key: 'wireModelBvh', label: 'game-engine.wireModelBvh', fb: 'model BVH boxes' }
       ] },
     // столбец 5: текстуры рёбер — кадр движения и полные (пауза, плитки)
     { id: 'wire', kind: 'tex', col: 5, row: 0 },
@@ -466,7 +467,8 @@
         else if (which === 'scene') en = g.faces > 0.5;
         else if (which === 'wire') {
           en = g.edges > 0.5 && ((g.wirePrims === undefined || g.wirePrims > 0.5) ||
-            (g.wireMesh === undefined || g.wireMesh > 0.5) || (g.wireBoxes > 0.5));
+            (g.wireMesh === undefined || g.wireMesh > 0.5) || (g.wireBoxes > 0.5) ||
+            (g.wireModelBvh > 0.5));
         }
       }
       var state = b.state;

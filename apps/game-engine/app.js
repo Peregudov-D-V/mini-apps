@@ -55,7 +55,7 @@
   // Версия ЭТОГО файла. Поднимается вместе с app.json: страница сравнивает её
   // с версией на сервере и, если они разные, значит в браузере остался старый
   // код из кеша — тогда кеш чистится и страница перезагружается сама (syncBuild).
-  var BUILD = '1.40.0';
+  var BUILD = '1.41.0';
 
   // какие старые ползунки переехали в сцену-стенд при миграции
   var LEGACY_SCENE_KEYS = ['sunHeight', 'speed', 'exposure'];
@@ -118,11 +118,12 @@
   }
 
   // Есть ли что рисовать рёбрами (общий рубильник + хоть одна группа).
-  // То же правило, что в js/scene/pack.js → counts.w биты 1–3.
+  // То же правило, что в js/scene/pack.js → counts.w биты 1–4.
   function wireWanted() {
     if (!gfx || !(gfx.edges > 0.5)) return false;
     return (gfx.wirePrims === undefined || gfx.wirePrims > 0.5) ||
-      (gfx.wireMesh === undefined || gfx.wireMesh > 0.5) || (gfx.wireBoxes > 0.5);
+      (gfx.wireMesh === undefined || gfx.wireMesh > 0.5) || (gfx.wireBoxes > 0.5) ||
+      (gfx.wireModelBvh > 0.5);
   }
 
   // ---- настройки рендера поменялись: масштаб кадра и замеры заново ----

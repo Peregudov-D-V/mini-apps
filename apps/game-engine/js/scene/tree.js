@@ -32,12 +32,12 @@
    камера тоже приходит в этой системе, поэтому луч у корня и у соседних узлов
    одинаково точный.
 
-   Сетка (полигональная модель). У неё уже есть своё дерево коробок (js/scene/mesh.js),
-   глубина ~10. Модель спускается вниз по общему дереву на столько узлов, сколько
-   вложений у её собственного: узлы BVH становятся узлами общего дерева, а в листьях
-   лежит «сетка с номером узла BVH». Все они считаются от начала ОДНОЙ коробки —
-   корня зеркала, — поэтому в паре «сетка + узел BVH» третьим числом лежит номер
-   узла-начала: по нему шейдер переводит луч в систему координат модели.
+   Модель (тип 2 — «объект с моделью внутри»). В дерево сцены она попадает
+   ОДНОЙ коробкой — кубом, который обтягивает повёрнутую и масштабированную
+   модель. Своё дерево BVH модель хранит отдельно (js/scene/mesh.js), строит
+   его один раз при загрузке и в общее дерево не спускает; луч переводит в
+   систему модели шейдер (shaders/primitives.wgsl → modelLeaf). Поворот
+   экземпляра меняет только коробку в дереве, но не BVH модели.
 
    Виды узлов (ms.m.x в буфере узлов):
      1 — коробка с коробками (самый обычный)
@@ -73,6 +73,11 @@
     out[2] = Math.abs(X[2]) * hx + Math.abs(Y[2]) * hy + Math.abs(Z[2]) * hz;
     return out;
   }
+
+  // Тип 1 — «невидимый»: проход граней его полностью игнорирует (ни цвета,
+  // ни тени, ни участия в отсеве). В дерево коробок он не попадает вовсе;
+  // его рёбра рисует проход линий (там он виден только в режиме рёбер).
+  function isHidden(obj) { return (obj.type || 0) === 1; }
 
   // ---- мировые габариты одного объекта (AABB) ----
   // Возвращает {mn, mx, inf}: inf — габарита нет (бесконечная плоскость), отсекать нельзя.
@@ -110,10 +115,10 @@
       c = [obj.cx, obj.cy, obj.cz];
       mn = [c[0] - h[0], c[1] - h[1], c[2] - h[2]];
       mx = [c[0] + h[0], c[1] + h[1], c[2] + h[2]];
-    } else if (k === 'mesh') {
-      var res = obj.mesh;
+    } else if (k === 'model') {
+      var res = obj.model;
       if (!res || !res.bboxMin || !res.bboxMax) return { mn: [0, 0, 0], mx: [0, 0, 0], inf: true };
-      // модель: поворот, равномерный масштаб и сдвиг — как в meshLeaf шейдера
+      // куб объекта: поворот, равномерный масштаб и сдвиг экземпляра — как в modelLeaf
       var scl = obj.scale || 1;
       var bx = obj.X || [1, 0, 0], by = obj.Y || [0, 1, 0], bz = obj.Z || [0, 0, 1];
       var bmn = res.bboxMin, bmx = res.bboxMax;
@@ -192,13 +197,16 @@
       var MAX_OBJS = lim.objs;
 
       // ---- id → индекс, и кто на кого ссылается ----
+      // Невидимые (тип 1) в дерево не входят: их нет ни в коробках, ни в программах.
       var byId = {};
       for (var i = 0; i < n; i++) {
+        if (isHidden(objects[i])) continue;
         var id = objects[i].id != null ? objects[i].id : 'obj' + i;
         byId[id] = i;
       }
       var refBy = {};
       for (i = 0; i < n; i++) {
+        if (isHidden(objects[i])) continue;
         var ops = objects[i].ops;
         if (ops) {
           for (var j = 0; j < ops.length; j++) {
@@ -210,7 +218,7 @@
 
       // ---- группы: корень булевой операции + всё, на что он ссылается ----
       var boxes = new Array(n);
-      for (i = 0; i < n; i++) boxes[i] = boxOf(objects[i]);
+      for (i = 0; i < n; i++) boxes[i] = isHidden(objects[i]) ? null : boxOf(objects[i]);
 
       // цена тел (js/scene/cost.js): по ней решается, что делить дальше, что унести
       // в свой узел и сколько всего стоит кадр. Нет модуля — всё по единице.
@@ -223,6 +231,7 @@
       var groups = [];
       var a, gg2;
       for (i = 0; i < n; i++) {
+        if (!boxes[i]) continue;
         var top = i, guard = 0;
         while (refBy[top] != null && guard < 64) { top = refBy[top]; guard += 1; }
         var grp = groupOf[top];
@@ -270,22 +279,22 @@
       var rootInf = n === 0;
       for (i = 0; i < n; i++) {
         var bb = boxes[i];
+        if (!bb) continue;
         if (bb.inf) { rootInf = true; continue; }
         for (a = 0; a < 3; a++) {
           if (bb.mn[a] < rmn[a]) rmn[a] = bb.mn[a];
           if (bb.mx[a] > rmx[a]) rmx[a] = bb.mx[a];
         }
       }
-      if (rootInf) {
-        // бесконечная плоскость в сцене: корень ничего не отсекает (1e6 — заведомо
-        // больше любой сцены, но без риска переполнения в тесте плиток)
+      if (rootInf || rmn[0] === Infinity) {
+        // бесконечная плоскость или только невидимые в сцене: корень ничего не отсекает
+        // (1e6 — заведомо больше любой сцены, но без риска переполнения в тесте плиток)
         rmn = [-1e6, -1e6, -1e6];
         rmx = [1e6, 1e6, 1e6];
       }
 
       var rootIdx = addNode(rmn, rmx, 0);
       var queue = [{ node: rootIdx, groups: groups }];
-      var mirrorMaxDepth = 0;
       var collapses = 0;      // сколько узлов не создано: содержимое переехало в родителя
       var kidsHeavy = 0;      // сколько тяжёлых групп увезли в свой узел
 
@@ -343,69 +352,6 @@
         return { mn: mn, mx: mx };
       }
 
-      // мир вокруг коробки узла BVH: так модель попадает в общее дерево
-      function bvhBoxWorld(meshObj, bvh) {
-        var res = meshObj.mesh;
-        var d = res.data;
-        var o = bvh * 8;
-        var scl = meshObj.scale || 1;
-        var bx = meshObj.X || [1, 0, 0], by = meshObj.Y || [0, 1, 0], bz = meshObj.Z || [0, 0, 1];
-        var lmn = [d[o], d[o + 1], d[o + 2]];
-        var lmx = [d[o + 4], d[o + 5], d[o + 6]];
-        var cm = [(lmn[0] + lmx[0]) * 0.5, (lmn[1] + lmx[1]) * 0.5, (lmn[2] + lmx[2]) * 0.5];
-        var hm = [(lmx[0] - lmn[0]) * 0.5 * scl, (lmx[1] - lmn[1]) * 0.5 * scl,
-          (lmx[2] - lmn[2]) * 0.5 * scl];
-        var h = absHalf(bx, by, bz, hm[0], hm[1], hm[2], [0, 0, 0]);
-        var px = meshObj.x || 0, py = meshObj.y || 0, pz = meshObj.z || 0;
-        var c = [
-          px + (bx[0] * cm[0] + by[0] * cm[1] + bz[0] * cm[2]) * scl,
-          py + (bx[1] * cm[0] + by[1] * cm[1] + bz[1] * cm[2]) * scl,
-          pz + (bx[2] * cm[0] + by[2] * cm[1] + bz[2] * cm[2]) * scl
-        ];
-        return {
-          mn: [c[0] - h[0] - BOX_PAD, c[1] - h[1] - BOX_PAD, c[2] - h[2] - BOX_PAD],
-          mx: [c[0] + h[0] + BOX_PAD, c[1] + h[1] + BOX_PAD, c[2] + h[2] + BOX_PAD]
-        };
-      }
-
-      // сетку кладём деревом: узел BVH = узел общего дерева.
-      // rootNode — узел-начало координат всей модели: геометрия примитива считается
-      // от него, поэтому он же записывается в пару «сетка + узел BVH».
-      function fillMirror(idx, meshObj, primIndex, bvh, depth, rootNode) {
-        var node = nodes[idx];
-        var res = meshObj.mesh;
-        var d = res.data;
-        var left = d[bvh * 8 + 3];
-        if (depth > mirrorMaxDepth) mirrorMaxDepth = depth;
-        if (left < 0 || nodes.length + 2 > MAX_NODES) {
-          // лист BVH (треугольники) — здесь и лежит «сетка с номером узла»
-          node.objs.push([primIndex, bvh, rootNode]);
-          node.type = T_OBJS;
-          return;
-        }
-        var right = d[bvh * 8 + 7] | 0;
-        var base = nodes.length;
-        var bl = bvhBoxWorld(meshObj, bvh + 1);
-        var br = bvhBoxWorld(meshObj, right);
-        addNode(bl.mn, bl.mx, depth + 1);
-        addNode(br.mn, br.mx, depth + 1);
-        node.childBase = base;
-        node.childCount = 2;
-        node.type = T_NODES;
-        fillMirror(base, meshObj, primIndex, bvh + 1, depth + 1, rootNode);
-        fillMirror(base + 1, meshObj, primIndex, right, depth + 1, rootNode);
-      }
-
-      // можно ли спускать объект деревом BVH: только одиночную сетку вне CSG
-      function mirrorable(grp) {
-        if (grp.members.length !== 1) return null;
-        var obj = objects[grp.members[0]];
-        if (obj.kind !== 'mesh' || !obj.mesh || !obj.mesh.data) return null;
-        var idx = grp.members[0];
-        if ((obj.ops && obj.ops.length) || refBy[idx] != null) return null;
-        return obj;
-      }
-
       // ---- обход в ширину: узлы делятся на октанты ----
       // Объект идёт в тот октант, где его ЦЕНТР, а коробка октанта расширяется
       // до его коробки. Иначе крупное тело (или тело на стыке) застряло бы у корня:
@@ -422,7 +368,6 @@
         var node = nodes[task.node];
         var rest = [];
         var buckets = {};
-        var mirrors = [];
         var heavy = [];
         var grps = task.groups;
 
@@ -433,33 +378,26 @@
 
         // один объект в узле — дальше делить незачем (иначе цепочка из 8 узлов, каждый
         // вокруг одного и того же тела)
-        var single = grps.length === 1 ? mirrorable(grps[0]) : null;
-        if (grps.length <= 1 && !single) { node.groups = grps; continue; }
+        if (grps.length <= 1) { node.groups = grps; continue; }
         // Дешёвое поддерево тоже оставляем как есть: лишний узел — это лишний шаг
         // обхода для КАЖДОГО луча, а промах по нему и так стоит одного теста коробки.
-        if (!single && nodeCost <= costStop) { node.groups = grps; continue; }
+        if (nodeCost <= costStop) { node.groups = grps; continue; }
 
         var s = splitsOf(grps, node);
-        if (!single) {
-          for (var g = 0; g < grps.length; g++) {
-            var grp = grps[g];
-            if (node.depth >= MAX_DEPTH || grp.inf) { rest.push(grp); continue; }
-            var meshObj = mirrorable(grp);
-            if (meshObj) { mirrors.push({ grp: grp, obj: meshObj }); continue; }
-            // Тяжёлое тело уносим в свой узел: его коробка обтягивает ТОЛЬКО его,
-            // и лучи, идущие мимо, не платят за его программу (у булевых операций
-            // это интерпретатор интервалов, у сетки — обход треугольников).
-            if (grp.cost >= costHeavy) { heavy.push(grp); continue; }
-            var oct = centerOctant(grp, s);
-            (buckets[oct] || (buckets[oct] = [])).push(grp);
-          }
-        } else {
-          mirrors.push({ grp: grps[0], obj: single });
+        for (var g = 0; g < grps.length; g++) {
+          var grp = grps[g];
+          if (node.depth >= MAX_DEPTH || grp.inf) { rest.push(grp); continue; }
+          // Тяжёлое тело уносим в свой узел: его коробка обтягивает ТОЛЬКО его,
+          // и лучи, идущие мимо, не платят за его программу (у булевых операций
+          // это интерпретатор интервалов, у модели — обход её BVH).
+          if (grp.cost >= costHeavy) { heavy.push(grp); continue; }
+          var oct = centerOctant(grp, s);
+          (buckets[oct] || (buckets[oct] = [])).push(grp);
         }
 
         var keys = Object.keys(buckets).map(Number).sort(function (x, y) { return x - y; });
         var room = MAX_NODES - nodes.length;
-        if (keys.length + heavy.length + mirrors.length > room) {
+        if (keys.length + heavy.length > room) {
           // места нет: остальное остаётся в этом же узле (правильность важнее глубины)
           for (var kk = 0; kk < keys.length; kk++) {
             var lost = buckets[keys[kk]];
@@ -468,16 +406,12 @@
           keys = [];
           for (var hq = 0; hq < heavy.length; hq++) rest.push(heavy[hq]);
           heavy = [];
-          for (var mm = 0; mm < mirrors.length; mm++) {
-            rest.push(mirrors[mm].grp);
-            mirrors[mm].skip = true;
-          }
         }
 
         // Пустых узлов не бывает, а узел с ЕДИНСТВЕННЫМ ребёнком не нужен: его коробка
         // просто становится коробкой этого ребёнка, и деление продолжается в нём же.
         // Так путь к одинокому телу — одна коробка, а не лестница из восьми.
-        if (rest.length === 0 && keys.length + heavy.length + mirrors.length === 1) {
+        if (rest.length === 0 && keys.length + heavy.length === 1) {
           collapses += 1;
           if (keys.length === 1) {
             var only = buckets[keys[0]];
@@ -497,13 +431,6 @@
             node.groups = [honly];
             continue;
           }
-          // единственный ребёнок — сетка: спускаемся своим деревом BVH прямо в этом узле
-          var broot = bvhBoxWorld(mirrors[0].obj, 0);
-          node.mn = broot.mn;
-          node.mx = broot.mx;
-          fillMirror(task.node, mirrors[0].obj, mirrors[0].grp.members[0], 0, node.depth,
-            task.node);
-          continue;
         }
 
         var base = nodes.length;
@@ -524,25 +451,12 @@
           kidsHeavy += 1;
           kidCount += 1;
         }
-        // корни зеркал сеток идут сразу за октантами — дети узла остаются подряд
-        var mirrorRoots = [];
-        for (var m2 = 0; m2 < mirrors.length; m2++) {
-          if (mirrors[m2].skip) continue;
-          var rig = addNode(mirrors[m2].grp.mn.slice(), mirrors[m2].grp.mx.slice(), node.depth + 1);
-          mirrorRoots.push({ idx: rig, grp: mirrors[m2].grp, obj: mirrors[m2].obj });
-          kidCount += 1;
-        }
         if (kidCount > 0) {
           node.childBase = base;
           node.childCount = kidCount;
         }
         for (k = 0; k < keys.length; k++) {
           queue.push({ node: base + k, groups: buckets[keys[k]] });
-        }
-        // зеркала строятся сразу: их поддеревья уходят в конец списка узлов
-        for (var mr = 0; mr < mirrorRoots.length; mr++) {
-          var item = mirrorRoots[mr];
-          fillMirror(item.idx, item.obj, item.grp.members[0], 0, node.depth + 1, item.idx);
         }
 
         node.groups = rest;
@@ -553,7 +467,6 @@
       for (i = 0; i < n; i++) objNode[i] = -1;
 
       var csg = [];
-      var objPairs = [];
       for (i = 0; i < nodes.length; i++) {
         var nd = nodes[i];
         var dynHere = 0;      // есть ли в узле хоть одно динамичное тело
@@ -581,24 +494,10 @@
           }
           if (cm > 0) nd.color = [cr / cm, cg / cm, cb / cm];
         }
-        if (nd.objs.length) {
-          nd.objBase = objPairs.length / 4;
-          for (var oo = 0; oo < nd.objs.length && objPairs.length / 4 < MAX_OBJS; oo++) {
-            var ent = nd.objs[oo];
-            objPairs.push(ent[0], ent[1], ent[2], 0);
-            if (ent[0] >= 0 && ent[0] < n) {
-              objNode[ent[0]] = ent[2];
-              if (objects[ent[0]].dynamic !== 0) dynHere = 1;
-            }
-          }
-          nd.objCount = objPairs.length / 4 - nd.objBase;   // сколько реально поместилось
-          var mc = objects[nd.objs[0][0]].color;
-          if (mc) nd.color = mc;
-        }
         // вид узла
-        if (nd.childCount > 0 && (nd.progCount > 0 || nd.objCount > 0)) nd.type = T_MIX;
+        if (nd.childCount > 0 && nd.progCount > 0) nd.type = T_MIX;
         else if (nd.childCount > 0) nd.type = T_NODES;
-        else if (nd.progCount > 0 || nd.objCount > 0) nd.type = T_OBJS;
+        else if (nd.progCount > 0) nd.type = T_OBJS;
         else nd.type = T_EMPTY;
         nd.dyn = dynHere;
       }
@@ -665,7 +564,7 @@
         if (d2.depth > depthMax) depthMax = d2.depth;
         var lv = Math.min(MAX_DEPTH, d2.depth | 0);
         levelNodes[lv] += 1;
-        levelObjs[lv] += d2.groups.length + d2.objCount;
+        levelObjs[lv] += d2.groups.length;
         kinds[d2.type] += 1;
       }
 
@@ -687,7 +586,8 @@
         origin: origin,
         minMax: minMax,
         aux: aux,
-        objs: new Uint32Array(objPairs.slice(0, MAX_OBJS * 4)),
+        // прямых сеток в дереве больше нет: модель живёт одним кубом в программе узла
+        objs: new Uint32Array(0),
         orgs: orgs,
         objNode: objNode,
         csg: new Uint32Array(csg),
@@ -696,7 +596,7 @@
           groups: groups.length,
           nodes: count,
           depth: depthMax,
-          mirrorDepth: mirrorMaxDepth,
+          mirrorDepth: 0,
           kinds: kinds,
           collapses: collapses,
           levels: levels,

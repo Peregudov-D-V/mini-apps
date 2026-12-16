@@ -26,6 +26,16 @@
   function rotY(a) { var c = Math.cos(a), s = Math.sin(a); return [[c, 0, s], [0, 1, 0], [-s, 0, c]]; }
   function rotZ(a) { var c = Math.cos(a), s = Math.sin(a); return [[c, -s, 0], [s, c, 0], [0, 0, 1]]; }
 
+  // ---- типы объектов, материалы, модели (по байту — 255 значений каждое) ----
+  // Типы: 0 обычный примитив, 1 невидимый (виден только в режиме рёбер),
+  // 2 объект с моделью внутри (куб с BVH), 3..254 — резерв под свои проходы,
+  // 255 — нет/неизвестно. Материалов и моделей тоже по 255 (0..254);
+  // материал 0 — просто цвет примитива (таблица материалов появится позже).
+  GE.TYPE = { NORMAL: 0, INVISIBLE: 1, MODEL: 2 };
+  GE.MAX_TYPES = 255;
+  GE.MAX_MATERIALS = 255;
+  GE.MAX_MODELS = 255;
+
   // поворот по трём углам Эйлера [rx, ry, rz] (радианы), R = Rx·Ry·Rz
   // возвращает базис {X, Y, Z} — столбцы матрицы (локальные оси в мировых координатах)
   GE.Prim = {
@@ -47,12 +57,17 @@
       return { u: u, v: v, n: nn };
     },
 
-    // ---- общие опции (invert, doubleSided, matId, id, ops) ----
+    // ---- общие опции (invert, doubleSided, matId, type, id, ops) ----
     _opts: function (o, opts) {
       var p = opts || {};
       o.invert = p.invert ? 1 : 0;
       o.doubleSided = p.doubleSided ? 1 : 0;
-      o.matId = p.matId || 0;
+      var mat = p.matId | 0;
+      if (!(mat >= 0 && mat <= 254)) mat = 0;
+      o.matId = mat;
+      var tp = p.type | 0;
+      if (!(tp >= 0 && tp <= 254)) tp = 0;
+      o.type = tp;
       if (p.id != null) o.id = p.id;
       if (p.ops) o.ops = p.ops;
       return o;
@@ -144,10 +159,13 @@
       }, opts), opts);
     },
 
-    // полигональная модель (js/scene/mesh.js): ресурс сетки, центр и поворот.
-    // Модель уже вписана в свой размер (opts.size при сборке), scale — добавка к нему.
+    // полигональная модель в кубе (тип 2 — объект с моделью внутри, js/scene/mesh.js).
+    // res — ресурс модели (грузится один раз, GE.Mesh.load); экземпляров на сцене
+    // может быть сколько угодно: у каждого свои pos, scale, rot, color, matId.
+    // Модель нормирована (центр в нуле, длинная сторона 1), поэтому scale — размер в метрах.
+    // Модель не копируется и BVH не перестраивается: поворот идут в примитив.
     // opts.rot = [rx, ry, rz] в радианах или готовый базис {X, Y, Z}.
-    mesh: function (res, pos, color, opts) {
+    model: function (res, pos, color, opts) {
       var p = opts || {};
       var b;
       if (p.rot && p.rot.X) b = p.rot;
@@ -158,10 +176,10 @@
       // открытая модель: по умолчанию двусторонняя, иначе видна только снаружи
       var q = {
         invert: p.invert, doubleSided: p.doubleSided != null ? p.doubleSided : 1,
-        matId: p.matId, id: p.id, ops: p.ops
+        matId: p.matId, id: p.id, ops: p.ops, type: 2
       };
       var o = this._opts({
-        kind: 'mesh', mesh: res,
+        kind: 'model', model: res,
         x: pos[0], y: pos[1], z: pos[2],
         scale: p.scale || 1,
         X: b.X, Y: b.Y, Z: b.Z,

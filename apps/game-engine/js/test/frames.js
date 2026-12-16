@@ -59,7 +59,7 @@
     {
       id: 'polyTurn',
       scene: 'poly',
-      camera: { target: [0, 1.05, 0], yaw: 0.72, pitch: 0.2, distance: 2.7 },
+      camera: { target: [0, 1.6, 0], yaw: 0.72, pitch: 0.22, distance: 5.0 },
       params: { speed: 0, turn: 52 },
       time: 0,
       gfx: { scale: 1, auto: 0, faces: 1, edges: 1, boxes: 0, shadows: 1, sky: 1, objects: 1 }
