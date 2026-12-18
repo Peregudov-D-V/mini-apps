@@ -170,6 +170,31 @@
     return numFixed(n / (1024 * 1024 * 1024), 2) + ' ' + GE.t('game-engine.byteGB', 'GB');
   }
 
+  // «N кадров назад» с русским склонением: три ключа, выбор по числу
+  function agoText(n) {
+    var m10 = n % 10, m100 = n % 100;
+    if (m10 === 1 && m100 !== 11) {
+      return GE.t('game-engine.bufWhenAgo1', 'updated 1 frame ago', [String(n)]);
+    }
+    if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) {
+      return GE.t('game-engine.bufWhenAgo2', 'updated {0} frames ago', [String(n)]);
+    }
+    return GE.t('game-engine.bufWhenAgo5', 'updated {0} frames ago', [String(n)]);
+  }
+
+  // текст «когда обновлялся буфер» по update из renderer.bufferSources:
+  // каждый кадр / N кадров назад / N кадров назад и больше секунды без обновления
+  function whenInfo(u) {
+    if (!u || u.never) return { state: 'never', text: GE.t('game-engine.bufWhenNever', 'never updated') };
+    if (u.every) return { state: 'frame', text: GE.t('game-engine.bufWhenFrame', 'updated every frame') };
+    if (u.stale) {
+      if (u.ago === 0) return { state: 'stale', text: GE.t('game-engine.bufWhenIdle', 'no updates for over 1 second') };
+      return { state: 'stale', text: agoText(u.ago) + ' · ' + GE.t('game-engine.bufWhenStale', '> 1 s without updates') };
+    }
+    if (u.ago === 0) return { state: 'recent', text: GE.t('game-engine.bufWhenNow', 'updated this frame') };
+    return { state: 'recent', text: agoText(u.ago) };
+  }
+
   // ---- панель ---------------------------------------------------------------
 
   function TexPanel() {
@@ -195,6 +220,8 @@
     this.srcById = {};         // id -> описание источника (label и т.п.)
     this.mem = null;           // последний отчёт gpuMemory: буферы, текстуры, суммы
     this.bufSizes = {};        // id буфера -> элемент с размером в шапке узла
+    this.bufWhens = {};        // id буфера -> строка «когда обновлялся»
+    this.memTimer = null;      // обновление надписей памяти, пока раздел открыт
     this.sig = '';             // из чего собрана схема
     this.frames = 0;           // сколько кадров показано (счётчик в заголовке)
     this.pending = false;      // был отрисован кадр, который ещё не прочитан
@@ -219,14 +246,19 @@
         if (self.panel.open) {
           self.frame();
           self.layoutView();
+          self.startMemTimer();
           requestAnimationFrame(function () { self.layoutView(); });
-        } else if (self.helpPop) {
-          self.helpPop.hidden = true;
+        } else {
+          self.stopMemTimer();
+          if (self.helpPop) self.helpPop.hidden = true;
         }
       });
       syncOpen();
       // раздел мог быть раскрыт ещё до нас (браузер помнит состояние)
-      if (this.panel.open) setTimeout(function () { self.frame(); self.layoutView(); }, 0);
+      if (this.panel.open) {
+        setTimeout(function () { self.frame(); self.layoutView(); }, 0);
+        this.startMemTimer();
+      }
       if (window.ResizeObserver && this.map) {
         this.observer = new ResizeObserver(function () {
           self.layoutView();
@@ -670,6 +702,12 @@
       el.appendChild(role);
     }
 
+    var when = document.createElement('div');
+    when.className = 'dg-when';
+    when.dataset.state = 'never';
+    when.textContent = GE.t('game-engine.bufWhenNever', 'never updated');
+    el.appendChild(when);
+
     if (src && src.items && src.items.length) {
       var list = document.createElement('div');
       list.className = 'dg-list';
@@ -685,6 +723,8 @@
 
     if (!this.bufSizes) this.bufSizes = {};
     this.bufSizes[n.id] = sz;
+    if (!this.bufWhens) this.bufWhens = {};
+    this.bufWhens[n.id] = when;
     return el;
   };
 
@@ -911,6 +951,7 @@
     this.toggles = [];
     this.icons = {};
     this.bufSizes = {};
+    this.bufWhens = {};
     this.map.textContent = '';
 
     var W = PAD * 2 + COLS * CELL_W + (COLS - 1) * COL_GAP;
@@ -1093,6 +1134,12 @@
         sz.textContent = fmtBytes(b.bytes);
         sz.title = (b.buffer || b.id) + ' · ' + b.bytes + ' B';
       }
+      var when = this.bufWhens && this.bufWhens[b.id];
+      if (when) {
+        var wi = whenInfo(b.update);
+        when.textContent = wi.text;
+        when.dataset.state = wi.state;
+      }
     }
     var tex = {};
     for (i = 0; i < mem.textures.length; i++) {
@@ -1111,6 +1158,23 @@
       }
     }
     this.showStatus();
+  };
+
+  // Пока раздел открыт, раз в полсекунды обновляем только надписи памяти и
+  // «когда обновлялся»: кадры могут не рисоваться (статика), а время идёт.
+  TexPanel.prototype.startMemTimer = function () {
+    var self = this;
+    if (this.memTimer) return;
+    this.memTimer = setInterval(function () {
+      if (!self.panel || !self.panel.open) { self.stopMemTimer(); return; }
+      var r = self.renderer();
+      if (!r || !r.gpuMemory) return;
+      self.paintMemory(r.gpuMemory());
+    }, 500);
+  };
+
+  TexPanel.prototype.stopMemTimer = function () {
+    if (this.memTimer) { clearInterval(this.memTimer); this.memTimer = null; }
   };
 
   // текст заголовка: номер кадра, показываемая текстура, занятая видеопамять

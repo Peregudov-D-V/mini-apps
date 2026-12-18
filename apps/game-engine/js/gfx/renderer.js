@@ -209,6 +209,12 @@
 
     this.viewParams = new Float32Array(4);   // показ буфера расстояний: lmin, lspan (shaders/blit.wgsl → View)
 
+    // когда какой буфер писали на GPU: номер кадра (submit) и время. По ним
+    // узел схемы пишет «каждый кадр» / «N кадров назад» / «больше 1 с без
+    // обновления». Заполняет markBuffer() из мест queue.writeBuffer.
+    this.frameNo = 0;
+    this.bufWrites = {};     // id буфера -> { last, prev, count, at }
+
     this.renderW = 1;        // размер последнего нарисованного кадра (для панели)
     this.renderH = 1;
   }
@@ -550,6 +556,7 @@
     // толщина отладочных линий (она задана в пикселях экрана, не кадра)
     this.params[PARAMS_MASK + 3] = this.cssW > 0 ? resW / this.cssW : 1;
     this.device.queue.writeBuffer(this.uniformBuffer, 0, this.params);
+    this.markBuffer('params');
     this.renderW = resW;
     this.renderH = resH;
   };
@@ -1323,20 +1330,25 @@
   Renderer.prototype.uploadAll = function () {
     var queue = this.device.queue;
     queue.writeBuffer(this.uniformBuffer, 0, this.params);
+    this.markBuffer('params');
     if (this.primCount > 0) {
       queue.writeBuffer(this.primBuffer, 0, this.primData, 0, this.primCount * PRIM_FLOATS);
+      this.markBuffer('prim');
     }
     if (this.csgCount > 0) {
       queue.writeBuffer(this.csgBuffer, 0, this.csgData, 0, this.csgCount * 2);
+      this.markBuffer('csg');
     }
     // модели пересылаются только когда появились или выросли — не каждый кадр
     if (this.modelVec4 > MODEL_DATA_BASE && this.modelUploaded !== this.modelVersion) {
       queue.writeBuffer(this.modelsBuffer, 0, this.modelData, 0, this.modelVec4 * 4);
       this.modelUploaded = this.modelVersion;
+      this.markBuffer('models');
     }
     // каркасы: маленькие, но меняются вместе со сценой (поворот, толщина, цвет)
     if (this.wireCount > 0) {
       queue.writeBuffer(this.wireBuffer, 0, this.wireData, 0, this.wireCount * WIRE_FLOATS);
+      this.markBuffer('wires');
     }
     // дерево коробок: считается из тех же чисел, что и примитивы, но меняется только
     // при пересборке. На 37 тыс. узлов это 2.4 МБ на кадр — при 60 кадрах почти
@@ -1346,6 +1358,8 @@
       queue.writeBuffer(this.nodeBuffer, 0, this.nodeMinMax, 0, this.nodeCount * 8);
       queue.writeBuffer(this.nodeAuxBuffer, 0, this.nodeAux, 0, this.nodeCount * 8);
       this.treeUploaded = this.treeBuilds;
+      this.markBuffer('nodes');
+      this.markBuffer('nodeAux');
     }
   };
 
@@ -1520,6 +1534,7 @@
       this.viewParams[2] = 0;
       this.viewParams[3] = 0;
       this.device.queue.writeBuffer(this.viewBuffer, 0, this.viewParams);
+      this.markBuffer('view');
       var bgd = this.device.createBindGroup({
         label: 'view depth', layout: this.viewDepthBGL,
         entries: [
@@ -1565,8 +1580,10 @@
     if (t) {
       encoder.resolveQuerySet(t.set, 0, 2, t.resolve, 0);
       encoder.copyBufferToBuffer(t.resolve, 0, t.read, 0, 16);
+      this.markBuffer('service');
     }
     this.device.queue.submit([encoder.finish()]);
+    this.frameNo += 1;
     if (t) this.readTiming();
   };
 
@@ -1714,6 +1731,41 @@
     ];
   };
 
+  // Запомнить, что буфер ушёл на GPU в этом кадре (frame — номер кадра, по
+  // умолчанию следующий: запись идёт до submit). prev нужен, чтобы отличить
+  // «каждый кадр» (два кадра подряд) от разовой записи.
+  Renderer.prototype.markBuffer = function (id, frame) {
+    var rec = this.bufWrites[id];
+    var f = frame === undefined ? this.frameNo + 1 : frame;
+    if (!rec) rec = this.bufWrites[id] = { last: 0, prev: 0, count: 0, at: 0 };
+    // несколько записей в одном кадре — это всё равно обновление одного кадра:
+    // prev хранит предыдущий кадр, а не вторую запись того же
+    if (rec.last !== f) {
+      rec.prev = rec.last;
+      rec.last = f;
+    }
+    rec.count += 1;
+    rec.at = nowMs();
+  };
+
+  // Состояние обновления буфера для схемы: ago — сколько кадров назад писали,
+  // every — писали ли два кадра подряд и не прошло ли больше секунды,
+  // stale — больше секунды без записи, never — ещё ни разу не писали.
+  Renderer.prototype.bufUpdate = function (id) {
+    var rec = this.bufWrites[id];
+    if (!rec || !rec.count) return { never: true, ago: 0, ms: 0, stale: false, every: false };
+    var ago = this.frameNo - rec.last;
+    if (ago < 0) ago = 0;
+    var ms = nowMs() - rec.at;
+    return {
+      never: false,
+      ago: ago,
+      ms: ms,
+      stale: ms > 1000,
+      every: rec.last === this.frameNo && rec.prev > 0 && rec.prev === rec.last - 1 && ms <= 1000
+    };
+  };
+
   // ---- сколько занимает видеопамять -----------------------------------------
   // байт на пиксель по формату: у текстур кадров их немного (цвет и r32float),
   // но таблица держит и форматы, которые понадобятся будущим проходам
@@ -1742,7 +1794,7 @@
     function size(b) { return (b && b.size) ? b.size : 0; }
     var service = (this.timing ? size(this.timing.resolve) + size(this.timing.read) : 0) +
       (this.pvBuf ? size(this.pvBuf) : 0);
-    return [
+    var list = [
       { id: 'prim', buffer: 'primBuffer', bytes: size(this.primBuffer),
         label: 'game-engine.bufPrim', fb: 'primitives · storage',
         role: 'game-engine.bufPrimRole', roleFb: 'binding 1 · read by scene.wgsl and wire.wgsl',
@@ -1815,6 +1867,8 @@
           { key: 'game-engine.bufService2', fb: 'preview readback (only while this panel is open)' }
         ] }
     ];
+    for (var i = 0; i < list.length; i++) list[i].update = this.bufUpdate(list[i].id);
+    return list;
   };
 
   // Занятая видеопамять: все буферы (storage, uniform, служебные) и все текстуры
@@ -1900,6 +1954,8 @@
       }
     }
     device.queue.submit([enc.finish()]);
+    // буфер чтения миниатюр обновлён (кадр уже отрисован — номер текущий)
+    this.markBuffer('service', this.frameNo);
 
     try {
       await buf.mapAsync(GPUMapMode.READ);

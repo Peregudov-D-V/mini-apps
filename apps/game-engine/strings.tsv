@@ -256,3 +256,11 @@ game-engine.bufParams4	frame size, time, brightness	размер кадра, в�
 game-engine.bufView1	log scale of the distance view: lmin, lspan	логарифмическая шкала показа расстояний: lmin, lspan
 game-engine.bufService1	timestamps: resolve + read (16 B each)	метки времени: resolve + read (по 16 Б)
 game-engine.bufService2	preview readback (only while this panel is open)	буфер чтения миниатюр (только пока раздел открыт)
+game-engine.bufWhenFrame	updated every frame	обновляется каждый кадр
+game-engine.bufWhenNow	updated this frame	обновлялся в этом кадре
+game-engine.bufWhenAgo1	updated 1 frame ago	обновлялся 1 кадр назад
+game-engine.bufWhenAgo2	updated {0} frames ago	обновлялся {0} кадра назад
+game-engine.bufWhenAgo5	updated {0} frames ago	обновлялся {0} кадров назад
+game-engine.bufWhenStale	> 1 s without updates	> 1 с без обновления
+game-engine.bufWhenIdle	no updates for over 1 second	больше 1 секунды без обновления
+game-engine.bufWhenNever	never updated	не обновлялся
