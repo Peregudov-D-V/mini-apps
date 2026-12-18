@@ -92,13 +92,13 @@
     { id: 'service', kind: 'buf', col: 0, row: 8 },
     // поток данных идёт слева направо: проход → его текстуры → следующий проход
     // столбец 1: sky.wgsl
-    { id: 'skyP', kind: 'pass', col: 1, row: 0, label: 'sky.wgsl', bake: 'sky',
+    { id: 'skyP', kind: 'pass', col: 1, row: 0, label: 'sky.wgsl', bake: 'sky', stage: 'sky',
       role: 'game-engine.tfSkyPass', roleFb: 'sky: gradient, sun, stars',
       toggles: [{ key: 'sky', label: 'game-engine.skyBox', fb: 'sky', main: true }] },
     // столбец 2: небо (по требованию)
     { id: 'sky', kind: 'tex', col: 2, row: 0 },
     // столбец 3: scene.wgsl
-    { id: 'sceneP', kind: 'pass', col: 3, row: 0, label: 'scene.wgsl', bake: 'scene',
+    { id: 'sceneP', kind: 'pass', col: 3, row: 0, label: 'scene.wgsl', bake: 'scene', stage: 'scene',
       role: 'game-engine.tfScenePass', roleFb: 'faces: colour + sky mask, z-buffer',
       toggles: [{ key: 'faces', label: 'game-engine.facesOn', fb: 'faces', main: true }] },
     // столбец 4: текстуры граней (ниже буферов — чтобы плечи стрелок к wire.wgsl
@@ -108,7 +108,7 @@
     { id: 'facesFull', kind: 'tex', col: 4, row: 11 },
     { id: 'facesZFull', kind: 'tex', col: 4, row: 12 },
     // столбец 5: wire.wgsl
-    { id: 'wireP', kind: 'pass', col: 5, row: 0, label: 'wire.wgsl', bake: 'wire',
+    { id: 'wireP', kind: 'pass', col: 5, row: 0, label: 'wire.wgsl', bake: 'wire', stage: 'wire',
       role: 'game-engine.tfWirePass', roleFb: 'edges: colour + sky mask, own z-buffer',
       toggles: [
         { key: 'edges', label: 'game-engine.edgesOn', fb: 'edges', main: true },
@@ -123,7 +123,7 @@
     { id: 'wireFull', kind: 'tex', col: 6, row: 7 },
     { id: 'wireZFull', kind: 'tex', col: 6, row: 8 },
     // столбец 7: blit.wgsl (сборка), ниже него — буфер шкалы расстояний view
-    { id: 'presentP', kind: 'pass', col: 7, row: 2, label: 'blit.wgsl', bake: null,
+    { id: 'presentP', kind: 'pass', col: 7, row: 2, label: 'blit.wgsl', bake: null, stage: 'present',
       role: 'game-engine.tfPresentPass', roleFb: 'assembly: faces + edges + sky by z and masks' },
     { id: 'view', kind: 'buf', col: 7, row: 3 },
     // столбец 8: экран
@@ -221,6 +221,7 @@
     this.mem = null;           // последний отчёт gpuMemory: буферы, текстуры, суммы
     this.bufSizes = {};        // id буфера -> элемент с размером в шапке узла
     this.bufWhens = {};        // id буфера -> строка «когда обновлялся»
+    this.shares = {};          // стадия ('sky'|'scene'|'wire'|'present') -> доля кадра на узле прохода
     this.memTimer = null;      // обновление надписей памяти, пока раздел открыт
     this.sig = '';             // из чего собрана схема
     this.frames = 0;           // сколько кадров показано (счётчик в заголовке)
@@ -639,6 +640,15 @@
       el.appendChild(role);
     }
 
+    if (n.stage) {
+      var share = document.createElement('div');
+      share.className = 'dg-share';
+      share.dataset.state = 'off';
+      share.textContent = GE.t('game-engine.tfShareOff', 'GPU time: —');
+      el.appendChild(share);
+      this.shares[n.stage] = share;
+    }
+
     if (n.toggles && n.toggles.length) {
       var rows = document.createElement('div');
       rows.className = 'dg-rows';
@@ -952,6 +962,7 @@
     this.icons = {};
     this.bufSizes = {};
     this.bufWhens = {};
+    this.shares = {};
     this.map.textContent = '';
 
     var W = PAD * 2 + COLS * CELL_W + (COLS - 1) * COL_GAP;
@@ -1147,6 +1158,8 @@
       tex[t.id] = t;
     }
     this.texMem = tex;
+    var rr = this.renderer();
+    this.paintStages(rr && rr.gpuStages ? rr.gpuStages() : null);
     for (var id in this.cells) {
       var tm = tex[id];
       if (!tm) continue;
@@ -1160,6 +1173,24 @@
     this.showStatus();
   };
 
+  // доля времени кадра GPU на узлах проходов: renderer.gpuStages() →
+  // { sky:{ms,share}, scene:…, wire:…, present:… } или null (меток времени нет)
+  TexPanel.prototype.paintStages = function (st) {
+    if (!this.shares) return;
+    for (var id in this.shares) {
+      var el = this.shares[id];
+      var d = st && st[id];
+      if (d) {
+        el.textContent = GE.t('game-engine.tfShare', '{0}% of frame · {1} ms',
+          [d.share.toFixed(d.share < 10 ? 1 : 0), d.ms.toFixed(2)]);
+        el.dataset.state = 'on';
+      } else {
+        el.textContent = GE.t('game-engine.tfShareOff', 'GPU time: —');
+        el.dataset.state = 'off';
+      }
+    }
+  };
+
   // Пока раздел открыт, раз в полсекунды обновляем только надписи памяти и
   // «когда обновлялся»: кадры могут не рисоваться (статика), а время идёт.
   TexPanel.prototype.startMemTimer = function () {
@@ -1170,6 +1201,7 @@
       var r = self.renderer();
       if (!r || !r.gpuMemory) return;
       self.paintMemory(r.gpuMemory());
+      if (r.gpuStages) self.paintStages(r.gpuStages());
     }, 500);
   };
 

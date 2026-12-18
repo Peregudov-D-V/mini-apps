@@ -241,6 +241,17 @@ input[type="range"]::-moz-range-thumb{
 .perf-stats b{color:var(--cyan);font-weight:500}
 .perf-stats span:nth-child(7) b{color:var(--amber)}
 
+/* доля времени кадра GPU по стадиям (метки времени вокруг проходов) */
+.perf-stages{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 14px;font-size:12px;color:var(--dim);margin-top:6px}
+.perf-stages em{font-style:normal;color:var(--dim)}
+.perf-stages span{display:flex;align-items:baseline;gap:5px}
+.perf-stages i{font-style:normal;color:var(--dim)}
+.perf-stages b{color:var(--cyan);font-weight:500}
+.perf-stages u{text-decoration:none;color:var(--dim);font-variant-numeric:tabular-nums}
+.perf-stages .sky b{color:var(--amber)}
+.perf-stages .wire b{color:var(--ok)}
+.perf-stages .present b{color:var(--tx)}
+
 .perf-opts{display:flex;flex-direction:column;gap:8px;margin-top:4px}
 .ctrl-row{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12px;color:var(--tx)}
 
@@ -403,6 +414,8 @@ body.tex-open{overflow:hidden}
 .dg-when[data-state="recent"]{color:var(--tx)}
 .dg-when[data-state="stale"]{color:var(--amber)}
 .dg-when[data-state="never"]{opacity:.7}
+.dg-share{font-size:12px;line-height:1.3;padding:0 8px;color:var(--ok)}
+.dg-share[data-state="off"]{color:var(--dim);opacity:.8}
 
 .dg-extra{position:absolute;left:12px;bottom:12px;margin:0;padding:8px 10px;z-index:2;
   border:1px dashed var(--bad);border-radius:9px;background:var(--panel)}

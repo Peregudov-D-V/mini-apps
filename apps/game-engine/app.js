@@ -55,7 +55,7 @@
   // Версия ЭТОГО файла. Поднимается вместе с app.json: страница сравнивает её
   // с версией на сервере и, если они разные, значит в браузере остался старый
   // код из кеша — тогда кеш чистится и страница перезагружается сама (syncBuild).
-  var BUILD = '1.44.0';
+  var BUILD = '1.45.0';
 
   // какие старые ползунки переехали в сцену-стенд при миграции
   var LEGACY_SCENE_KEYS = ['sunHeight', 'speed', 'exposure'];
@@ -165,6 +165,18 @@
       viewLine = 'view: ' + fb + '\n';
     }
     var gpuMs = (s.gpu === null || s.gpu === undefined) ? '—' : s.gpu.toFixed(2);
+    // доли времени кадра GPU по стадиям (метки времени вокруг проходов)
+    var gs = renderer.gpuStages ? renderer.gpuStages() : null;
+    var gsText = '';
+    if (gs) {
+      var gparts = [];
+      var gnames = [['sky', 'sky'], ['scene', 'scene'], ['wire', 'wire'], ['present', 'blit']];
+      for (var gi = 0; gi < gnames.length; gi++) {
+        var gd = gs[gnames[gi][0]];
+        if (gd) gparts.push(gnames[gi][1] + ' ' + Math.round(gd.share) + '%');
+      }
+      if (gparts.length) gsText = ' · gpu stages ' + gparts.join(' · ');
+    }
     var occ = s.occ > 0 ? Math.round(s.occ) + '%' : '—';
     var state = mode === 'static' ? ' · idle'
       : (mode === 'fill' ? ' · fill ' + fillK + '/' + fillPasses : '');
@@ -216,7 +228,7 @@
         (counts.view.csgGroups ? ' · csg ' + counts.view.csgGroups + '/' + counts.view.csgParts : '') +
         (counts.view.hidden ? ' · hid ' + counts.view.hidden : '') +
         ' · ' + counts.view.ms.toFixed(2) + ' ms\n' : '') +
-      'cpu ' + s.cpu.toFixed(2) + ' · gpu ' + gpuMs + ' · core ' + occ + state +
+      'cpu ' + s.cpu.toFixed(2) + ' · gpu ' + gpuMs + ' · core ' + occ + state + gsText +
       '\nwork ' + lastWork.toFixed(1) + ' ms · auto ' + autoInfo +
       (mode !== 'dynamic' ? ' · move back to ' + dynScale.toFixed(2) + '×' : '');
   }
@@ -911,6 +923,7 @@
         hud.setInfo(renderer.renderW, renderer.renderH, frames,
           counts.total, renderer.primBytes(), counts.cost);
         hud.setPerf(perf.stats, mode === 'dynamic' ? renderer.pixelScale : 1);
+        if (hud.setStages) hud.setStages(renderer.gpuStages ? renderer.gpuStages() : null);
         if (active.inst.status) panels.setStatus(active.inst.status(active.settings));
         hud.setDebug(gfx.debug > 0.5 ? debugText(counts) : '');
       }

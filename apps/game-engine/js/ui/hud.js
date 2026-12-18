@@ -65,6 +65,7 @@
       pPrims: $('p-prims'),
       pOcc: $('p-occ'),
       pMpx: $('p-mpx'),
+      pStages: $('p-stages'),
       btnPause: $('btn-pause'),
       btnReset: $('btn-reset')
     };
@@ -173,6 +174,42 @@
           ? GE.t('game-engine.pfGpuOn', 'time of the render pass, measured on the GPU')
           : GE.t('game-engine.pfGpuOff', 'this browser does not let the page measure GPU time');
       }
+    }
+  };
+
+  // доля времени кадра GPU по стадиям: { sky:{ms,share}, scene:…, wire:…, present:… }
+  HUD.prototype.setStages = function (st) {
+    var box = this.el.pStages;
+    if (!box) return;
+    var defs = [['sky', 'sky.wgsl'], ['scene', 'scene.wgsl'], ['wire', 'wire.wgsl'], ['present', 'blit.wgsl']];
+    box.textContent = '';
+    var head = document.createElement('em');
+    head.textContent = GE.t('game-engine.pfStages', 'GPU stages') + ':';
+    box.appendChild(head);
+    if (!st) {
+      var none = document.createElement('span');
+      none.textContent = GE.t('game-engine.pfStagesOff', '—');
+      box.appendChild(none);
+      return;
+    }
+    for (var i = 0; i < defs.length; i++) {
+      var id = defs[i][0], d = st[id];
+      var span = document.createElement('span');
+      span.className = 'stage ' + id;
+      var name = document.createElement('i');
+      name.textContent = defs[i][1];
+      span.appendChild(name);
+      var pct = document.createElement('b');
+      var ms = document.createElement('u');
+      if (d) {
+        pct.textContent = d.share.toFixed(d.share < 10 ? 1 : 0) + '%';
+        ms.textContent = d.ms.toFixed(2) + ' ms';
+      } else {
+        pct.textContent = '—';
+      }
+      span.appendChild(pct);
+      span.appendChild(ms);
+      box.appendChild(span);
     }
   };
 

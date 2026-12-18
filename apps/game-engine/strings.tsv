@@ -254,7 +254,7 @@ game-engine.bufParams2	sun, sky and ambient	солнце, небо и окруж
 game-engine.bufParams3	counters and pass switches	счётчики и рубильники проходов
 game-engine.bufParams4	frame size, time, brightness	размер кадра, время, яркость
 game-engine.bufView1	log scale of the distance view: lmin, lspan	логарифмическая шкала показа расстояний: lmin, lspan
-game-engine.bufService1	timestamps: resolve + read (16 B each)	метки времени: resolve + read (по 16 Б)
+game-engine.bufService1	timestamps: 10 marks, resolve + read (80 B each)	метки времени: 10 меток, resolve + read (по 80 Б)
 game-engine.bufService2	preview readback (only while this panel is open)	буфер чтения миниатюр (только пока раздел открыт)
 game-engine.bufWhenFrame	updated every frame	обновляется каждый кадр
 game-engine.bufWhenNow	updated this frame	обновлялся в этом кадре
@@ -264,3 +264,7 @@ game-engine.bufWhenAgo5	updated {0} frames ago	обновлялся {0} кадр
 game-engine.bufWhenStale	> 1 s without updates	> 1 с без обновления
 game-engine.bufWhenIdle	no updates for over 1 second	больше 1 секунды без обновления
 game-engine.bufWhenNever	never updated	не обновлялся
+game-engine.pfStages	GPU stages	стадии GPU
+game-engine.pfStagesOff	—	—
+game-engine.tfShare	{0}% of frame · {1} ms	{0}% кадра · {1} мс
+game-engine.tfShareOff	GPU time: —	время GPU: —

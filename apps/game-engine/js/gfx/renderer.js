@@ -20,6 +20,9 @@
   'use strict';
 
   var PARAMS_FLOATS = 64;   // 64 × f32 = 256 Б, см. shaders/params.wgsl
+  // стадии кадра для меток времени GPU: у каждой свой проход (и узел схемы):
+  // sky.wgsl, scene.wgsl, wire.wgsl, blit.wgsl (сборка на экран)
+  var TIMING_STAGES = ['sky', 'scene', 'wire', 'present'];
   var PARAMS_TIME = 3;      // индекс игрового времени в значениях кадра (см. pack.js)
   var PARAMS_MASK = 48;     // .x шаг решётки (1 — весь кадр), .y и .z — смещение
   var PRIM_FLOATS = 32;     // примитив = 8 vec4f = 128 Б, см. shaders/primitives.wgsl
@@ -582,6 +585,7 @@
   // ровным серым: по ней и дымка тел, и подложка кадра, так что серый виден везде.
   Renderer.prototype.drawSky = function (encoder) {
     var gray = !this.skyOn || !this.skyPipeline;
+    this.stampStage('sky', 0, encoder, null);
     var pass = encoder.beginRenderPass({
       label: gray ? 'sky (off)' : 'sky',
       colorAttachments: [{
@@ -591,12 +595,15 @@
         storeOp: 'store'
       }]
     });
+    this.stampStage('sky', 0, encoder, pass);
     if (!gray) {
       pass.setPipeline(this.skyPipeline);
       pass.setBindGroup(0, this.bgSky);
       pass.draw(3);
     }
+    this.stampStage('sky', 1, encoder, pass);
     pass.end();
+    this.stampStage('sky', 1, encoder, null);
 
     this.skyKey = this.skyKeyNow();
   };
@@ -608,10 +615,9 @@
     this.ensureSky(this.fullW, this.fullH);
     this.setParams(this.fullW, this.fullH);
     var encoder = this.device.createCommandEncoder({ label: 'sky frame' });
+    this.timingBegin(encoder);
     if (this.skyKey !== this.skyKeyNow()) this.drawSky(encoder);
     this.presentSky(encoder);
-    // в этом проходе нет меток времени (нет и прохода тел) — старое число не выдаём
-    if (this.timing) this.timing.ms = null;
     this.submit(encoder);
   };
 
@@ -862,10 +868,14 @@
     return 'compile';
   };
 
-  // Время прохода на GPU: две метки времени вокруг render pass.
-  // Где их можно ставить — зависит от браузера: новые умеют на кодировщике,
-  // часть старых — только внутри прохода (и только с экспериментальной фичей).
-  // Нет ни того, ни другого — инструмент просто показывает «—».
+  // Время стадий на GPU: метки времени вокруг каждого прохода (sky, scene, wire,
+  // present) плюс начало и конец всей команды. Где можно ставить метки — зависит
+  // от браузера: новые умеют на кодировщике, часть старых — только внутри прохода
+  // (и только с экспериментальной фичей). Нет ни того, ни другого — инструмент
+  // показывает «—».
+  //
+  // Раскладка запросов: 0 — начало команды, 1 — конец команды, дальше по два
+  // на стадию (2 + i*2, 2 + i*2 + 1) в порядке TIMING_STAGES.
   Renderer.prototype.initTiming = function () {
     var device = this.device;
     if (!device.features || !device.features.has('timestamp-query')) return;
@@ -879,44 +889,105 @@
     }
     if (!mode) return;
 
+    var slots = 2 + TIMING_STAGES.length * 2;
+    var bytes = slots * 8;      // один timestamp = u64, наносекунды
     this.timing = {
       mode: mode,
-      set: device.createQuerySet({ type: 'timestamp', count: 2 }),
+      set: device.createQuerySet({ type: 'timestamp', count: slots }),
+      slots: slots,
+      bytes: bytes,
       resolve: device.createBuffer({
         label: 'timestamps (resolve)',
-        size: 16,
+        size: bytes,
         usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC
       }),
       read: device.createBuffer({
         label: 'timestamps (read)',
-        size: 16,
+        size: bytes,
         usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ
       }),
       busy: false,
-      ms: null
+      ms: null,
+      stages: null,      // { sky:{ms,share}, scene:…, wire:…, present:… } последнего чтения
+      used: {},          // какие стадии писали метки в текущей команде
+      lastUsed: {},      // то же на момент submit (для чтения после mapAsync)
+      tick: 0
     };
   };
 
-  // последнее измеренное время прохода, мс (null — измерения нет)
+  // начало команды: сброс флагов стадий и метка начала (в режиме 'encoder')
+  Renderer.prototype.timingBegin = function (encoder) {
+    var t = this.timing;
+    if (!t) return;
+    t.used = {};
+    if (t.mode === 'encoder' && encoder && encoder.writeTimestamp) {
+      encoder.writeTimestamp(t.set, 0);
+    }
+  };
+
+  // метка стадии (which — имя из TIMING_STAGES): вызывается дважды на границу.
+  // В режиме 'encoder' пишем на кодировщике ДО beginRenderPass / ПОСЛЕ end,
+  // в режиме 'pass' — внутри прохода после begin / перед end; лишний вызов в
+  // чужом режиме ничего не делает.
+  Renderer.prototype.stampStage = function (which, end, encoder, pass) {
+    var t = this.timing;
+    if (!t) return;
+    var i = TIMING_STAGES.indexOf(which);
+    if (i < 0) return;
+    var idx = 2 + i * 2 + (end ? 1 : 0);
+    if (t.mode === 'encoder') {
+      if (!pass && encoder && encoder.writeTimestamp) encoder.writeTimestamp(t.set, idx);
+    } else if (pass && pass.writeTimestamp) {
+      pass.writeTimestamp(t.set, idx);
+    }
+    if (!end) t.used[which] = true;
+  };
+
+  // последнее измеренное время кадра на GPU, мс (null — измерения нет)
   Renderer.prototype.gpuMs = function () {
     return this.timing ? this.timing.ms : null;
+  };
+
+  // время по стадиям последнего измерения: { sky:{ms,share}, scene:… } или null
+  Renderer.prototype.gpuStages = function () {
+    return this.timing && this.timing.stages ? this.timing.stages : null;
   };
 
   Renderer.prototype.readTiming = function () {
     var t = this.timing;
     if (!t || t.busy) return;
-    // Метки читаются не каждый кадр: mapAsync — это запрос к драйверу (снимок
-    // буфера), и в кадре он может стоить заметного стопора. Каждого второго кадра
-    // хватает: число видно в панели, а рывки, если они есть, — по-другому
-    t.tick = ((t.tick | 0) + 1) % 2;
-    if (t.tick !== 0) return;
+    // Читаем не каждый кадр: mapAsync — запрос к драйверу, в кадре может стоить
+    // заметного стопора. Каждого второго кадра хватает, проценты все равно сглаживаются.
     t.busy = true;
 
     t.read.mapAsync(GPUMapMode.READ).then(function () {
       var view = new BigUint64Array(t.read.getMappedRange().slice(0));
       t.read.unmap();
-      var ns = Number(view[1] - view[0]);
-      if (isFinite(ns) && ns > 0) t.ms = ns / 1e6;   // наносекунды → миллисекунды
+      var used = t.lastUsed || {};
+      var stages = {};
+      var sum = 0;
+      for (var i = 0; i < TIMING_STAGES.length; i++) {
+        var id = TIMING_STAGES[i];
+        if (!used[id]) continue;
+        var a = view[2 + i * 2], b = view[2 + i * 2 + 1];
+        var ms = b > a ? Number(b - a) / 1e6 : 0;
+        if (!isFinite(ms) || ms < 0) ms = 0;
+        stages[id] = ms;
+        sum += ms;
+      }
+      // знаменатель — вся команда от начала до конца (включая копии-подложки),
+      // а если крайние метки не писались (режим 'pass') — сумма стадий
+      var frameMs = sum;
+      if (view[1] > view[0]) {
+        var fns = Number(view[1] - view[0]);
+        if (isFinite(fns) && fns > 0) frameMs = fns / 1e6;
+      }
+      t.ms = frameMs > 0 ? frameMs : null;
+      var out = {};
+      for (var k in stages) {
+        out[k] = { ms: stages[k], share: frameMs > 0 ? stages[k] / frameMs * 100 : 0 };
+      }
+      t.stages = out;
       t.busy = false;
     }).catch(function () {
       t.busy = false;
@@ -1381,6 +1452,7 @@
     if (!this.facesOn) return;
     var pipe = this.pipelineFor();    // просит собрать шейдер, если его ещё нет
 
+    this.stampStage('scene', 0, encoder, null);
     var pass = encoder.beginRenderPass({
       label: clear ? 'scene' : 'scene (tile)',
       colorAttachments: [
@@ -1398,13 +1470,16 @@
         }
       ]
     });
+    this.stampStage('scene', 0, encoder, pass);
     if (scissor) pass.setScissorRect(scissor[0], scissor[1], scissor[2], scissor[3]);
     if (pipe && this.bindGroup) {
       pass.setPipeline(pipe);
       pass.setBindGroup(0, this.bindGroup);
       pass.draw(3);
     }
+    this.stampStage('scene', 1, encoder, pass);
     pass.end();
+    this.stampStage('scene', 1, encoder, null);
   };
 
   // Проход рёбер (shaders/wire.wgsl): свой кадр и свой z-буфер, в СВОИ текстуры,
@@ -1421,6 +1496,7 @@
     var group = full ? this.wireGroupFull : this.wireGroupDyn;
     if (!group) { this.refreshWireGroups(); group = full ? this.wireGroupFull : this.wireGroupDyn; }
     if (!group) return;
+    this.stampStage('wire', 0, encoder, null);
     var pass = encoder.beginRenderPass({
       label: scissor ? 'wire (tile)' : 'wire',
       colorAttachments: [
@@ -1430,11 +1506,14 @@
           loadOp: scissor ? 'load' : 'clear', storeOp: 'store' }
       ]
     });
+    this.stampStage('wire', 0, encoder, pass);
     if (scissor) pass.setScissorRect(scissor[0], scissor[1], scissor[2], scissor[3]);
     pass.setPipeline(this.wirePipe);
     pass.setBindGroup(0, group);
     pass.draw(3);
+    this.stampStage('wire', 1, encoder, pass);
     pass.end();
+    this.stampStage('wire', 1, encoder, null);
   };
 
   // пустые цели рёбер: пока шейдер собирается (или после отказа), слой пуст
@@ -1497,6 +1576,7 @@
   // Экран: сборка кадра (или только небо) на полотно страницы.
   Renderer.prototype.drawScreen = function (encoder, pipeline, group) {
     if (!pipeline || !group) return;
+    this.stampStage('present', 0, encoder, null);
     var pass = encoder.beginRenderPass({
       label: 'present',
       colorAttachments: [{
@@ -1506,10 +1586,13 @@
         storeOp: 'store'
       }]
     });
+    this.stampStage('present', 0, encoder, pass);
     pass.setPipeline(pipeline);
     pass.setBindGroup(0, group);
     pass.draw(3);
+    this.stampStage('present', 1, encoder, pass);
     pass.end();
+    this.stampStage('present', 1, encoder, null);
   };
 
   // Показ выбранной промежуточной текстуры ВМЕСТО финального кадра (тот же
@@ -1578,13 +1661,21 @@
   Renderer.prototype.submit = function (encoder) {
     var t = this.timing;
     if (t) {
-      encoder.resolveQuerySet(t.set, 0, 2, t.resolve, 0);
-      encoder.copyBufferToBuffer(t.resolve, 0, t.read, 0, 16);
+      if (t.mode === 'encoder' && encoder.writeTimestamp) encoder.writeTimestamp(t.set, 1);
+      encoder.resolveQuerySet(t.set, 0, t.slots, t.resolve, 0);
+      // копию в буфер чтения делаем, только когда не идёт предыдущее чтение:
+      // mapAsync не любит, когда буфер под ним перезаписывают
+      var doRead = !t.busy && ((t.tick = ((t.tick | 0) + 1)) % 2 === 0);
+      if (doRead) encoder.copyBufferToBuffer(t.resolve, 0, t.read, 0, t.bytes);
+      t.lastUsed = t.used;
       this.markBuffer('service');
+      this.device.queue.submit([encoder.finish()]);
+      this.frameNo += 1;
+      if (doRead) this.readTiming();
+      return;
     }
     this.device.queue.submit([encoder.finish()]);
     this.frameNo += 1;
-    if (t) this.readTiming();
   };
 
   // кадр движения: грани — в малый набор текстур (свой цвет и свой z-буфер),
@@ -1595,6 +1686,7 @@
     this.ensureSky(this.dynW, this.dynH);   // группы сборки пересоберутся сами, если размер сменился
     this.setParams(this.dynW, this.dynH);   // один раз на команду: все проходы читают одни числа
     var encoder = this.device.createCommandEncoder({ label: 'frame' });
+    this.timingBegin(encoder);
     if (this.skyKey !== this.skyKeyNow()) this.drawSky(encoder);
     this.drawScene(encoder, this.viewDyn, this.viewTDyn, this.dynW, this.dynH, true, null);
     this.drawWire(encoder, this.viewWireDyn, this.viewTWireDyn, null);
@@ -1613,6 +1705,7 @@
     this.setParams(this.fullW, this.fullH);
     var n = Math.max(1, Math.round(step || 1));
     var encoder = this.device.createCommandEncoder({ label: 'fill' });
+    this.timingBegin(encoder);
     if (this.skyKey !== this.skyKeyNow()) this.drawSky(encoder);
 
     if (n === 1) {
@@ -1863,7 +1956,7 @@
         label: 'game-engine.bufService', fb: 'service · staging',
         role: 'game-engine.bufServiceRole', roleFb: 'no bindings: timestamps and preview readback',
         items: [
-          { key: 'game-engine.bufService1', fb: 'timestamps: resolve + read (16 B each)' },
+          { key: 'game-engine.bufService1', fb: 'timestamps: 10 marks, resolve + read (80 B each)' },
           { key: 'game-engine.bufService2', fb: 'preview readback (only while this panel is open)' }
         ] }
     ];
