@@ -586,7 +586,7 @@
   Renderer.prototype.drawSky = function (encoder) {
     var gray = !this.skyOn || !this.skyPipeline;
     this.stampStage('sky', 0, encoder, null);
-    var pass = encoder.beginRenderPass({
+    var skyDesc = {
       label: gray ? 'sky (off)' : 'sky',
       colorAttachments: [{
         view: this.skyView,
@@ -594,7 +594,10 @@
         loadOp: 'clear',
         storeOp: 'store'
       }]
-    });
+    };
+    var twSky = this.timingWrites('sky');
+    if (twSky) skyDesc.timestampWrites = twSky;
+    var pass = encoder.beginRenderPass(skyDesc);
     this.stampStage('sky', 0, encoder, pass);
     if (!gray) {
       pass.setPipeline(this.skyPipeline);
@@ -869,10 +872,11 @@
   };
 
   // Время стадий на GPU: метки времени вокруг каждого прохода (sky, scene, wire,
-  // present) плюс начало и конец всей команды. Где можно ставить метки — зависит
-  // от браузера: новые умеют на кодировщике, часть старых — только внутри прохода
-  // (и только с экспериментальной фичей). Нет ни того, ни другого — инструмент
-  // показывает «—».
+  // present) плюс, где доступно, начало и конец всей команды. Способ зависит от
+  // браузера: новые умеют writeTimestamp на кодировщике, часть старых — только
+  // внутри прохода (и только с экспериментальной фичей), а обычный браузер даёт
+  // стандартное поле timestampWrites в описании прохода. Нет ни одного —
+  // инструмент показывает «—».
   //
   // Раскладка запросов: 0 — начало команды, 1 — конец команды, дальше по два
   // на стадию (2 + i*2, 2 + i*2 + 1) в порядке TIMING_STAGES.
@@ -886,8 +890,9 @@
     } else if (typeof GPURenderPassEncoder.prototype.writeTimestamp === 'function' &&
                device.features.has('chromium-experimental-timestamp-query-inside-passes')) {
       mode = 'pass';
+    } else {
+      mode = 'descriptor';   // стандартное timestampWrites у render pass
     }
-    if (!mode) return;
 
     var slots = 2 + TIMING_STAGES.length * 2;
     var bytes = slots * 8;      // один timestamp = u64, наносекунды
@@ -910,7 +915,7 @@
       ms: null,
       stages: null,      // { sky:{ms,share}, scene:…, wire:…, present:… } последнего чтения
       used: {},          // какие стадии писали метки в текущей команде
-      lastUsed: {},      // то же на момент submit (для чтения после mapAsync)
+      readUsed: {},      // флаги стадий именно той команды, что сейчас читается
       tick: 0
     };
   };
@@ -928,7 +933,8 @@
   // метка стадии (which — имя из TIMING_STAGES): вызывается дважды на границу.
   // В режиме 'encoder' пишем на кодировщике ДО beginRenderPass / ПОСЛЕ end,
   // в режиме 'pass' — внутри прохода после begin / перед end; лишний вызов в
-  // чужом режиме ничего не делает.
+  // чужом режиме ничего не делает. В режиме 'descriptor' метки ставит сам проход
+  // через timestampWrites (см. timingWrites), а сюда мы приходим только за used.
   Renderer.prototype.stampStage = function (which, end, encoder, pass) {
     var t = this.timing;
     if (!t) return;
@@ -937,10 +943,23 @@
     var idx = 2 + i * 2 + (end ? 1 : 0);
     if (t.mode === 'encoder') {
       if (!pass && encoder && encoder.writeTimestamp) encoder.writeTimestamp(t.set, idx);
-    } else if (pass && pass.writeTimestamp) {
-      pass.writeTimestamp(t.set, idx);
+    } else if (t.mode === 'pass') {
+      if (pass && pass.writeTimestamp) pass.writeTimestamp(t.set, idx);
     }
     if (!end) t.used[which] = true;
+  };
+
+  // timestampWrites для описания прохода (режим 'descriptor') или null
+  Renderer.prototype.timingWrites = function (which) {
+    var t = this.timing;
+    if (!t || t.mode !== 'descriptor') return null;
+    var i = TIMING_STAGES.indexOf(which);
+    if (i < 0) return null;
+    return {
+      querySet: t.set,
+      beginningOfPassWriteIndex: 2 + i * 2,
+      endOfPassWriteIndex: 2 + i * 2 + 1
+    };
   };
 
   // последнее измеренное время кадра на GPU, мс (null — измерения нет)
@@ -963,7 +982,7 @@
     t.read.mapAsync(GPUMapMode.READ).then(function () {
       var view = new BigUint64Array(t.read.getMappedRange().slice(0));
       t.read.unmap();
-      var used = t.lastUsed || {};
+      var used = t.readUsed || {};
       var stages = {};
       var sum = 0;
       for (var i = 0; i < TIMING_STAGES.length; i++) {
@@ -1453,7 +1472,7 @@
     var pipe = this.pipelineFor();    // просит собрать шейдер, если его ещё нет
 
     this.stampStage('scene', 0, encoder, null);
-    var pass = encoder.beginRenderPass({
+    var sceneDesc = {
       label: clear ? 'scene' : 'scene (tile)',
       colorAttachments: [
         {
@@ -1469,7 +1488,10 @@
           storeOp: 'store'
         }
       ]
-    });
+    };
+    var twScene = this.timingWrites('scene');
+    if (twScene) sceneDesc.timestampWrites = twScene;
+    var pass = encoder.beginRenderPass(sceneDesc);
     this.stampStage('scene', 0, encoder, pass);
     if (scissor) pass.setScissorRect(scissor[0], scissor[1], scissor[2], scissor[3]);
     if (pipe && this.bindGroup) {
@@ -1497,7 +1519,7 @@
     if (!group) { this.refreshWireGroups(); group = full ? this.wireGroupFull : this.wireGroupDyn; }
     if (!group) return;
     this.stampStage('wire', 0, encoder, null);
-    var pass = encoder.beginRenderPass({
+    var wireDesc = {
       label: scissor ? 'wire (tile)' : 'wire',
       colorAttachments: [
         { view: colorView, clearValue: WIRE_CLEAR,
@@ -1505,7 +1527,10 @@
         { view: distView, clearValue: { r: -1, g: 0, b: 0, a: 0 },
           loadOp: scissor ? 'load' : 'clear', storeOp: 'store' }
       ]
-    });
+    };
+    var twWire = this.timingWrites('wire');
+    if (twWire) wireDesc.timestampWrites = twWire;
+    var pass = encoder.beginRenderPass(wireDesc);
     this.stampStage('wire', 0, encoder, pass);
     if (scissor) pass.setScissorRect(scissor[0], scissor[1], scissor[2], scissor[3]);
     pass.setPipeline(this.wirePipe);
@@ -1577,7 +1602,7 @@
   Renderer.prototype.drawScreen = function (encoder, pipeline, group) {
     if (!pipeline || !group) return;
     this.stampStage('present', 0, encoder, null);
-    var pass = encoder.beginRenderPass({
+    var presentDesc = {
       label: 'present',
       colorAttachments: [{
         view: this.context.getCurrentTexture().createView(),
@@ -1585,7 +1610,10 @@
         loadOp: 'clear',
         storeOp: 'store'
       }]
-    });
+    };
+    var twPresent = this.timingWrites('present');
+    if (twPresent) presentDesc.timestampWrites = twPresent;
+    var pass = encoder.beginRenderPass(presentDesc);
     this.stampStage('present', 0, encoder, pass);
     pass.setPipeline(pipeline);
     pass.setBindGroup(0, group);
@@ -1666,8 +1694,12 @@
       // копию в буфер чтения делаем, только когда не идёт предыдущее чтение:
       // mapAsync не любит, когда буфер под ним перезаписывают
       var doRead = !t.busy && ((t.tick = ((t.tick | 0) + 1)) % 2 === 0);
-      if (doRead) encoder.copyBufferToBuffer(t.resolve, 0, t.read, 0, t.bytes);
-      t.lastUsed = t.used;
+      if (doRead) {
+        encoder.copyBufferToBuffer(t.resolve, 0, t.read, 0, t.bytes);
+        // флаги стадий запоминаем для этой же команды: пока mapAsync читает буфер,
+        // следующие кадры уже обновят t.used, а нам нужны именно его стадии
+        t.readUsed = t.used;
+      }
       this.markBuffer('service');
       this.device.queue.submit([encoder.finish()]);
       this.frameNo += 1;

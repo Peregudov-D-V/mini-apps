@@ -266,5 +266,7 @@ game-engine.bufWhenIdle	no updates for over 1 second	больше 1 секунд
 game-engine.bufWhenNever	never updated	не обновлялся
 game-engine.pfStages	GPU stages	стадии GPU
 game-engine.pfStagesOff	—	—
-game-engine.tfShare	{0}% of frame · {1} ms	{0}% кадра · {1} мс
-game-engine.tfShareOff	GPU time: —	время GPU: —
+game-engine.tfShare	{0}% · {1} ms	{0}% · {1} мс
+game-engine.tfShareTitle	share of the frame time on the GPU, measured with timestamp queries	доля времени кадра на GPU по меткам времени
+game-engine.tfShareOff	—	—
+game-engine.tfShareOffTitle	the pass did not run in this frame, or the browser does not give GPU timestamps	проход в этом кадре не шёл или браузер не даёт метки времени GPU

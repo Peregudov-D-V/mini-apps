@@ -622,6 +622,14 @@
     name.className = 'dg-label';
     name.textContent = n.label;
     head.appendChild(name);
+    if (n.stage) {
+      var share = document.createElement('span');
+      share.className = 'dg-share';
+      share.dataset.state = 'off';
+      share.textContent = GE.t('game-engine.tfShareOff', '—');
+      head.appendChild(share);
+      this.shares[n.stage] = share;
+    }
     if (n.bake) {
       var ic = document.createElement('i');
       ic.className = 'dg-status';
@@ -638,15 +646,6 @@
       role.setAttribute('data-i18n', n.role);
       role.textContent = GE.t(n.role, n.roleFb || '');
       el.appendChild(role);
-    }
-
-    if (n.stage) {
-      var share = document.createElement('div');
-      share.className = 'dg-share';
-      share.dataset.state = 'off';
-      share.textContent = GE.t('game-engine.tfShareOff', 'GPU time: —');
-      el.appendChild(share);
-      this.shares[n.stage] = share;
     }
 
     if (n.toggles && n.toggles.length) {
@@ -1181,12 +1180,14 @@
       var el = this.shares[id];
       var d = st && st[id];
       if (d) {
-        el.textContent = GE.t('game-engine.tfShare', '{0}% of frame · {1} ms',
+        el.textContent = GE.t('game-engine.tfShare', '{0}% · {1} ms',
           [d.share.toFixed(d.share < 10 ? 1 : 0), d.ms.toFixed(2)]);
         el.dataset.state = 'on';
+        el.title = GE.t('game-engine.tfShareTitle', 'share of the frame time on the GPU, measured with timestamp queries', []);
       } else {
-        el.textContent = GE.t('game-engine.tfShareOff', 'GPU time: —');
+        el.textContent = GE.t('game-engine.tfShareOff', '—');
         el.dataset.state = 'off';
+        el.title = GE.t('game-engine.tfShareOffTitle', 'the pass did not run in this frame, or the browser does not give GPU timestamps', []);
       }
     }
   };
