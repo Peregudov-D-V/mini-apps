@@ -54,7 +54,7 @@
   // Версия ЭТОГО файла. Поднимается вместе с app.json: страница сравнивает её
   // с версией на сервере и, если они разные, значит в браузере остался старый
   // код из кеша — тогда кеш чистится и страница перезагружается сама (syncBuild).
-  var BUILD = '1.47.0';
+  var BUILD = '1.48.0';
 
   // какие старые ползунки переехали в сцену-стенд при миграции
   var LEGACY_SCENE_KEYS = ['sunHeight', 'speed', 'exposure'];
@@ -74,7 +74,7 @@
     var rawGfx = GE.Store.raw('gfx');
     var saved = null;
     try { saved = rawGfx ? JSON.parse(rawGfx) : null; } catch (e) { saved = null; }
-    if (!saved || saved.v !== 4) {
+    if (!saved || saved.v !== 5) {
       var cur = panels.readGfx();
       // авто-масштаб стал включённым по умолчанию: у очень старых настроек поля v
       // нет — включаем его один раз, дальше уважаем выбор человека
@@ -84,7 +84,10 @@
         cur.faces = 0;
         cur.edges = 0;
       }
-      cur.v = 4;
+      // v5: отладочная строка стала главной галочкой списка отладки — один раз
+      // снимаем её, чтобы список был свернут и раскрывался включением
+      cur.debug = 0;
+      cur.v = 5;
       panels.saveGfx(cur);
     }
 
@@ -152,84 +155,116 @@
     renderer.forceDraw();
   }
 
-  // отладочная строка поверх кадра: коротко и латиницей, чтобы не мешать переводу
+  // отладочная строка поверх кадра: коротко и латиницей, чтобы не мешать переводу.
+  // Какие части показывать, решает список отладки (панель → «Отладка», ключи gfx
+  // dbgFrame … dbgWork); сняты все — строка пустая и не показывается.
   function debugText(counts) {
     var s = perf.stats;
+    var on = function (k) { return gfx[k] === undefined || gfx[k] > 0.5; };
+    var short = GE.fmtShort || function (v) { return String(Math.round(v)); };
+    var out = [];
+
     // подпись показа: на экране сейчас промежуточная текстура вместо финального кадра
-    var viewLine = '';
     if (renderer.viewId) {
       var list = renderer.previewSources();
       var fb = renderer.viewId;
       for (var vi = 0; vi < list.length; vi++) if (list[vi].id === renderer.viewId) fb = list[vi].fb || fb;
-      viewLine = 'view: ' + fb + '\n';
+      out.push('view: ' + fb);
     }
-    var gpuMs = (s.gpu === null || s.gpu === undefined) ? '—' : s.gpu.toFixed(2);
-    // доли времени кадра GPU по стадиям (метки времени вокруг проходов)
-    var gs = renderer.gpuStages ? renderer.gpuStages() : null;
-    var gsText = '';
-    if (gs) {
-      var gparts = [];
-      var gnames = [['sky', 'sky'], ['scene', 'scene'], ['wire', 'wire'], ['present', 'blit']];
-      for (var gi = 0; gi < gnames.length; gi++) {
-        var gd = gs[gnames[gi][0]];
-        if (gd) gparts.push(gnames[gi][1] + ' ' + Math.round(gd.share) + '%');
-      }
-      if (gparts.length) gsText = ' · gpu stages ' + gparts.join(' · ');
-    }
-    var occ = s.occ > 0 ? Math.round(s.occ) + '%' : '—';
-    var state = mode === 'static' ? ' · idle'
-      : (mode === 'fill' ? ' · fill ' + fillK + '/' + fillPasses : '');
-    var shown = mode === 'dynamic' ? renderer.pixelScale : 1;
-    // Заполнение дерева: на экран — только доля от теоретического предела
-    // (8^8 = 16 777 216 листьев). По уровням — GE.treeFill() в консоли.
-    var fill = renderer.treeStats ? renderer.treeStats.fill * 100 : 0;
-    var fillText = (fill >= 0.01 ? fill.toFixed(2) : fill.toPrecision(2)) + '%';
-    // авто-масштаб: включён — какая полоса, что решил регулятор и какие
-    // масштабы сейчас в игре (кадр движения / потолок из ползунка); выключен — просто масштаб
-    var autoInfo = gfx.auto > 0.5
-      ? 'on · ' + GE.AUTO_FPS_MIN + '–' + GE.AUTO_FPS_MAX + ' fps · ' +
-        (auto ? auto.report() + ' · ' : '') +
-        renderer.pixelScale.toFixed(2) + '× / ' + clampScale(gfx.scale).toFixed(2) + '×'
-      : 'off · ' + clampScale(gfx.scale).toFixed(2) + '×';
-    return viewLine + 'fps ' + s.fps.toFixed(0) + ' · ' + s.avg.toFixed(1) + ' ms\n' +
-      'p95 ' + s.p95.toFixed(1) + ' · max ' + s.worst.toFixed(1) +
+
+    if (on('dbgFrame')) {
+      out.push('fps ' + s.fps.toFixed(0) + ' · ' + s.avg.toFixed(1) + ' ms');
       // разбивка кадра: cpu — работа страницы, wait — сколько шейдер держал ядро.
       // Рывок видно по тому, что выросло: cpu (страница) или wait (геймкарта)
-      ' · cpu ' + s.cpu.toFixed(1) + ' · wait ' + lastWait.toFixed(1) + '\n' +
-      // угол обзора ведёт dolly zoom: по нему видно, где сейчас камера между телевиком и широким углом
-      'fov ' + Math.round(camera.fov * 180 / Math.PI) + '° · ' +
-      renderer.renderW + '×' + renderer.renderH + ' · ' +
-      // цена кадра — в условных единицах стоимости (js/scene/cost.js), а не в телах:
-      // 12 сфер и одна модель на 20 тыс. треугольников — не «13 тел»
-      shown.toFixed(2) + '× · ' + Math.round(counts.cost || counts.total) + ' cost' +
-      ' · ' + counts.total + ' prim · ' + counts.nodes + ' node\n' +
-      'tree ' + fillText + ' of ' + (renderer.treeStats ? renderer.treeStats.leaves : 16777216) +
-      ' · builds ' + renderer.treeBuilds +
-      // каркасы: сколько записей линий читает шейдер и сколько не влезло в буфер
-      // (второе число — цена за размер буфера, а не за сцену)
-      ' · wire ' + renderer.wireCount +
-      (renderer.wireOverflow ? '+' + renderer.wireOverflow : '') +
-      (renderer.treeStats && renderer.treeStats.ms ? ' · ' + renderer.treeStats.ms.toFixed(1) + ' ms' : '') +
-      // сколько тел в сцене динамичные: остальные лежат в буфере с первого кадра
-      // (js/scene/pack.js → dynamic: 0)
-      (renderer.treeStats && renderer.treeStats.dynamic < counts.total - 1 ?
-        ' · dyn ' + renderer.treeStats.dynamic : '') +
-      // сторож систем координат (js/scene/pack.js): тело вне своей коробки —
-      // ошибка, из-за которой отсев режет геометрию; в норме этой части строки нет
-      (renderer.packOutside ? GE.t('game-engine.outOfBox', ' · OUT OF BOXES ') + renderer.packOutside +
-        ' (' + renderer.packGap.toFixed(2) + ')' : '') + '\n' +
-      // экранные данные (js/scene/screen.js): сколько объектов в кадре, какую долю
-      // экрана занимают их коробки и описанные сферы, ближайшая грань и цена теста
-      (counts.view && counts.view.entities > 0 ?
-        'vis ' + counts.view.visible + '/' + counts.view.entities +
+      out.push('p95 ' + s.p95.toFixed(1) + ' · max ' + s.worst.toFixed(1) +
+        ' · cpu ' + s.cpu.toFixed(1) + ' · wait ' + lastWait.toFixed(1));
+    }
+
+    if (on('dbgCam') || on('dbgScene')) {
+      var shown = mode === 'dynamic' ? renderer.pixelScale : 1;
+      var p3 = [];
+      if (on('dbgCam')) {
+        // угол обзора ведёт dolly zoom: по нему видно, где сейчас камера между телевиком и широким углом
+        p3.push('fov ' + Math.round(camera.fov * 180 / Math.PI) + '°');
+        p3.push(renderer.renderW + '×' + renderer.renderH);
+        p3.push(shown.toFixed(2) + '×');
+      }
+      if (on('dbgScene')) {
+        // цена кадра — в условных единицах стоимости (js/scene/cost.js), а не в телах:
+        // 12 сфер и одна модель на 20 тыс. треугольников — не «13 тел»
+        p3.push(short(Math.round(counts.cost || counts.total)) + ' cost');
+        p3.push(short(counts.total) + ' prim');
+        p3.push(short(counts.nodes) + ' node');
+      }
+      out.push(p3.join(' · '));
+    }
+
+    if (on('dbgTree')) {
+      // Заполнение дерева: на экран — только доля от теоретического предела
+      // (8^8 = 16 777 216 листьев). По уровням — GE.treeFill() в консоли.
+      var fill = renderer.treeStats ? renderer.treeStats.fill * 100 : 0;
+      var fillText = (fill >= 0.01 ? fill.toFixed(2) : fill.toPrecision(2)) + '%';
+      out.push('tree ' + fillText + ' of ' + short(renderer.treeStats ? renderer.treeStats.leaves : 16777216) +
+        ' · builds ' + renderer.treeBuilds +
+        // каркасы: сколько записей линий читает шейдер и сколько не влезло в буфер
+        // (второе число — цена за размер буфера, а не за сцену)
+        ' · wire ' + short(renderer.wireCount) +
+        (renderer.wireOverflow ? '+' + short(renderer.wireOverflow) : '') +
+        (renderer.treeStats && renderer.treeStats.ms ? ' · ' + renderer.treeStats.ms.toFixed(1) + ' ms' : '') +
+        // сколько тел в сцене динамичные: остальные лежат в буфере с первого кадра
+        // (js/scene/pack.js → dynamic: 0)
+        (renderer.treeStats && renderer.treeStats.dynamic < counts.total - 1 ?
+          ' · dyn ' + short(renderer.treeStats.dynamic) : '') +
+        // сторож систем координат (js/scene/pack.js): тело вне своей коробки —
+        // ошибка, из-за которой отсев режет геометрию; в норме этой части строки нет
+        (renderer.packOutside ? GE.t('game-engine.outOfBox', ' · OUT OF BOXES ') + renderer.packOutside +
+          ' (' + renderer.packGap.toFixed(2) + ')' : ''));
+    }
+
+    // экранные данные (js/scene/screen.js): сколько объектов в кадре, какую долю
+    // экрана занимают их коробки и описанные сферы, ближайшая грань и цена теста
+    if (on('dbgScreen') && counts.view && counts.view.entities > 0) {
+      out.push('vis ' + short(counts.view.visible) + '/' + short(counts.view.entities) +
         ' · box ' + counts.view.boxPct.toFixed(1) + '% · sph ' + counts.view.spherePct.toFixed(1) + '%' +
         ' · near ' + counts.view.near.toFixed(1) + ' m' +
-        (counts.view.csgGroups ? ' · csg ' + counts.view.csgGroups + '/' + counts.view.csgParts : '') +
-        (counts.view.hidden ? ' · hid ' + counts.view.hidden : '') +
-        ' · ' + counts.view.ms.toFixed(2) + ' ms\n' : '') +
-      'cpu ' + s.cpu.toFixed(2) + ' · gpu ' + gpuMs + ' · core ' + occ + state + gsText +
-      '\nwork ' + lastWork.toFixed(1) + ' ms · auto ' + autoInfo +
-      (mode !== 'dynamic' ? ' · move back to ' + dynScale.toFixed(2) + '×' : '');
+        (counts.view.csgGroups ? ' · csg ' + short(counts.view.csgGroups) + '/' + short(counts.view.csgParts) : '') +
+        (counts.view.hidden ? ' · hid ' + short(counts.view.hidden) : '') +
+        ' · ' + counts.view.ms.toFixed(2) + ' ms');
+    }
+
+    if (on('dbgGpu')) {
+      var gpuMs = (s.gpu === null || s.gpu === undefined) ? '—' : s.gpu.toFixed(2);
+      // доли времени кадра GPU по стадиям (метки времени вокруг проходов)
+      var gs = renderer.gpuStages ? renderer.gpuStages() : null;
+      var gsText = '';
+      if (gs) {
+        var gparts = [];
+        var gnames = [['sky', 'sky'], ['scene', 'scene'], ['wire', 'wire'], ['present', 'blit']];
+        for (var gi = 0; gi < gnames.length; gi++) {
+          var gd = gs[gnames[gi][0]];
+          if (gd) gparts.push(gnames[gi][1] + ' ' + Math.round(gd.share) + '%');
+        }
+        if (gparts.length) gsText = ' · gpu stages ' + gparts.join(' · ');
+      }
+      var occ = s.occ > 0 ? Math.round(s.occ) + '%' : '—';
+      var state = mode === 'static' ? ' · idle'
+        : (mode === 'fill' ? ' · fill ' + fillK + '/' + fillPasses : '');
+      out.push('cpu ' + s.cpu.toFixed(2) + ' · gpu ' + gpuMs + ' · core ' + occ + state + gsText);
+    }
+
+    if (on('dbgWork')) {
+      // авто-масштаб: включён — какая полоса, что решил регулятор и какие
+      // масштабы сейчас в игре (кадр движения / потолок из ползунка); выключен — просто масштаб
+      var autoInfo = gfx.auto > 0.5
+        ? 'on · ' + GE.AUTO_FPS_MIN + '–' + GE.AUTO_FPS_MAX + ' fps · ' +
+          (auto ? auto.report() + ' · ' : '') +
+          renderer.pixelScale.toFixed(2) + '× / ' + clampScale(gfx.scale).toFixed(2) + '×'
+        : 'off · ' + clampScale(gfx.scale).toFixed(2) + '×';
+      out.push('work ' + lastWork.toFixed(1) + ' ms · auto ' + autoInfo +
+        (mode !== 'dynamic' ? ' · move back to ' + dynScale.toFixed(2) + '×' : ''));
+    }
+
+    return out.join('\n');
   }
 
   // ---- открыть сцену: свой набор объектов, своё окружение, своё положение камеры ----
@@ -569,8 +604,9 @@
     });
 
     panels.buildGfx(gfx, applyGfx);
-    // раздел для замеров: ожидание экрана, пределы линий, пресет «только каркас»
-    panels.buildPerf(gfx, applyGfx);
+    // раздел отладки: отладочная строка поверх кадра и список к ней (сначала
+    // только главная галочка; включена — список раскрывается)
+    panels.buildDebug(gfx, applyGfx);
     // промежуточные текстуры: рендерер меняется после перезапуска, поэтому — функцией;
     // галочки на узлах схемы меняют те же настройки рендера (gfx), что и панель;
     // кнопка паузы на схеме — та же общая пауза движка, что и в панели

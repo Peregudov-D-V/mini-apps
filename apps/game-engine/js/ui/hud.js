@@ -61,7 +61,6 @@
       pCpu: $('p-cpu'),
       pGpu: $('p-gpu'),
       pScale: $('p-scale'),
-      pPrims: $('p-prims'),
       pOcc: $('p-occ'),
       pMpx: $('p-mpx'),
       pStages: $('p-stages'),
@@ -133,8 +132,9 @@
   HUD.prototype.setInfo = function (w, h, primCount, primBytes, cost) {
     if (this.el.frameSize) this.el.frameSize.textContent = w + '×' + h;
     if (primCount === undefined) return;
-    if (this.el.sPrims) this.el.sPrims.textContent = String(primCount);
-    if (this.el.sCost) this.el.sCost.textContent = String(Math.round(cost || primCount));
+    if (this.el.sPrims) this.el.sPrims.textContent = GE.fmtShort ? GE.fmtShort(primCount) : String(primCount);
+    if (this.el.sCost) this.el.sCost.textContent = GE.fmtShort
+      ? GE.fmtShort(Math.round(cost || primCount)) : String(Math.round(cost || primCount));
     if (this.el.sBytes) this.el.sBytes.textContent = fmtBytes(primBytes);
   };
 
@@ -149,9 +149,7 @@
     e.pCpu.textContent = s.cpu.toFixed(2);
     e.pScale.textContent = (scale || 1).toFixed(2) + '×';
     if (e.pFps) e.pFps.textContent = s.fps.toFixed(0);
-    // сколько тел в сцене и во что обходится мегапиксель кадра — одной меркой на любое устройство;
     // при упоре в частоту экрана (60 Гц) время кадра ничего не говорит о цене — показываем «—»
-    if (e.pPrims) e.pPrims.textContent = String(s.prims || 0);
     if (e.pOcc) {
       // в простое кадры не рисуются — занятость честный ноль, а не «нет данных»
       if (s.idle >= 50) e.pOcc.textContent = '0';

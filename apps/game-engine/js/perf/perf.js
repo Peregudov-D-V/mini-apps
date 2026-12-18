@@ -229,9 +229,10 @@
     g.fillText('60', 3 * dpr, yOf(16.7) - 2 * dpr);
     g.fillText('30', 3 * dpr, yOf(33.3) - 2 * dpr);
     g.fillText(Math.round(top) + ' ms', W - 44 * dpr, 11 * dpr);
-    // справа внизу — верх второй шкалы (число тел)
+    // справа внизу — верх второй шкалы (цена кадра)
     if (this.stats.maxPrims > 0) {
-      g.fillText(this.stats.maxPrims + ' prim', W - 56 * dpr, H - 3 * dpr);
+      var costTxt = GE.fmtShort ? GE.fmtShort(this.stats.maxPrims) : String(Math.round(this.stats.maxPrims));
+      g.fillText(costTxt + ' cost', W - 56 * dpr, H - 3 * dpr);
     }
   };
 

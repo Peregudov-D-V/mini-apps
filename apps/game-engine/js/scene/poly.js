@@ -137,10 +137,11 @@
       nodes += this.models[i].nodes;
       bytes += this.models[i].bytes;
     }
+    var sh = GE.fmtShort || function (v) { return String(v); };
     return GE.t('game-engine.polyStatus',
       '{0} models · {1} triangles · {2} vertices · {3} BVH nodes · {4} KB',
-      [String(this.models.length), String(tris), String(verts), String(nodes),
-        String(Math.round(bytes / 1024))]);
+      [String(this.models.length), sh(tris), sh(verts), sh(nodes),
+        sh(Math.round(bytes / 1024))]);
   };
 
   GE.Scenes.define({

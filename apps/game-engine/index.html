@@ -75,7 +75,7 @@
 
   <details class="panel tex-panel" id="tex-panel">
     <summary>
-      <span class="tex-title" data-i18n="game-engine.texPanel">Intermediate textures</span>
+      <span class="tex-title" data-i18n="game-engine.texPanel">Render diagram</span>
       <span class="tex-count" id="tex-status"></span>
     </summary>
     <div class="tex-body">
@@ -114,9 +114,9 @@
     <p class="sub" data-i18n="game-engine.gfxNote">shared by all scenes: the pixel budget of the canvas and the price of light</p>
     <div id="gfx-opts" class="perf-opts"></div>
 
-    <h2 data-i18n="game-engine.perfDebug">Performance debug</h2>
-    <p class="sub" data-i18n="game-engine.perfDebugNote">for measurements, not for play: the screen-wait switch and edge limits</p>
-    <div id="perf-opts" class="perf-opts"></div>
+    <h2 data-i18n="game-engine.perfDebug">Debug</h2>
+    <p class="sub" data-i18n="game-engine.perfDebugNote">debug line over the frame and the switches for measurements</p>
+    <div id="debug-opts" class="perf-opts"></div>
 
     <h2 data-i18n="game-engine.perf">Performance</h2>
     <p class="sub" data-i18n="game-engine.perfNote">frame time graph · GPU time from timestamp queries · load switches</p>
@@ -130,7 +130,6 @@
       <span><b id="p-cpu">—</b><i data-i18n="game-engine.pfCpu">cpu</i></span>
       <span><b id="p-gpu">—</b><i data-i18n="game-engine.pfGpu">gpu</i></span>
       <span><b id="p-scale">—</b><i data-i18n="game-engine.pfScale">scale</i></span>
-      <span><b id="p-prims">—</b><i data-i18n="game-engine.pfPrims">prims</i></span>
       <span><b id="p-occ">—</b><i data-i18n="game-engine.pfOcc">core busy, %</i></span>
       <span><b id="p-mpx">—</b><i data-i18n="game-engine.pfMpx">ms per Mpx</i></span>
     </div>
@@ -161,10 +160,12 @@
     <p class="note" data-i18n="game-engine.note">Sun height sweeps day into night: shadows, sky and stars follow it.</p>
   </section>
 
+  <div data-ui="foot"></div>
 </div>
 
 <script src="js/core/i18n.js"></script>
 <script src="js/core/store.js"></script>
+<script src="js/core/num.js"></script>
 <script src="js/gfx/shaders.js"></script>
 <script src="js/gfx/gpu.js"></script>
 <script src="js/gfx/renderer.js"></script>

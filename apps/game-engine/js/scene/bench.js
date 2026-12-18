@@ -193,14 +193,15 @@
   };
 
   BenchScene.prototype.status = function (p) {
+    var sh = GE.fmtShort || function (v) { return String(v); };
     if (this.spawned >= this.total()) {
-      return GE.t('game-engine.benchFull', 'the cube is full: {0} spheres', [String(this.spawned)]) +
+      return GE.t('game-engine.benchFull', 'the cube is full: {0} spheres', [sh(this.spawned)]) +
         (this.edge >= edgeMax() ? ' · ' + GE.t('game-engine.benchLimit',
-          'device ceiling: {0}³ of 256³ ({1} of 16 777 216 leaves)',
-          [String(this.edge), String(this.total())]) : '');
+          'device ceiling: {0}³ of 256³ ({1} leaves)',
+          [String(this.edge), sh(this.total())]) : '');
     }
     return GE.t('game-engine.benchStatus', '{0} / {1} spheres · {2}/s',
-      [String(this.spawned), String(this.total()), p.rate.toFixed(0)]);
+      [sh(this.spawned), sh(this.total()), p.rate.toFixed(0)]);
   };
 
   GE.Scenes.define({
@@ -216,7 +217,10 @@
         // верхняя граница — от пределов устройства: ползунок не предлагает того,
         // что не влезет в буфер примитивов
         get max() { return edgeMax(); },
-        fmt: function (v) { var e = Math.round(v); return e + ' · ' + (e * e * e); } },
+        fmt: function (v) {
+          var e = Math.round(v);
+          return e + ' · ' + (GE.fmtShort ? GE.fmtShort(e * e * e) : String(e * e * e));
+        } },
       GE.SceneParts.rate(0),
       GE.SceneParts.sun(42),
       GE.SceneParts.exposure(1)

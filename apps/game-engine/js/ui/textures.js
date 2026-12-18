@@ -174,29 +174,20 @@
     return numFixed(n / (1024 * 1024 * 1024), 2) + ' ' + GE.t('game-engine.byteGB', 'GB');
   }
 
-  // «N кадров назад» с русским склонением: три ключа, выбор по числу
-  function agoText(n) {
-    var m10 = n % 10, m100 = n % 100;
-    if (m10 === 1 && m100 !== 11) {
-      return GE.t('game-engine.bufWhenAgo1', 'updated 1 frame ago', [String(n)]);
-    }
-    if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) {
-      return GE.t('game-engine.bufWhenAgo2', 'updated {0} frames ago', [String(n)]);
-    }
-    return GE.t('game-engine.bufWhenAgo5', 'updated {0} frames ago', [String(n)]);
-  }
-
-  // текст «когда обновлялся буфер» по update из renderer.bufferSources:
-  // каждый кадр / N кадров назад / N кадров назад и больше секунды без обновления
+  // текст «когда обновлялся буфер» по update из renderer.bufferSources.
+  // Время — в секундах, а не в кадрах: число кадров тикает каждый кадр и строка
+  // мерцает; секунды меняются раз в секунду, а состояния (кадр / недавно / давно /
+  // никогда) — только когда правда что-то поменялось
   function whenInfo(u) {
     if (!u || u.never) return { state: 'never', text: GE.t('game-engine.bufWhenNever', 'never updated') };
     if (u.every) return { state: 'frame', text: GE.t('game-engine.bufWhenFrame', 'updated every frame') };
-    if (u.stale) {
-      if (u.ago === 0) return { state: 'stale', text: GE.t('game-engine.bufWhenIdle', 'no updates for over 1 second') };
-      return { state: 'stale', text: agoText(u.ago) + ' · ' + GE.t('game-engine.bufWhenStale', '> 1 s without updates') };
-    }
     if (u.ago === 0) return { state: 'recent', text: GE.t('game-engine.bufWhenNow', 'updated this frame') };
-    return { state: 'recent', text: agoText(u.ago) };
+    var ms = u.ms || 0;
+    if (ms >= 60000) {
+      return { state: 'stale', text: GE.t('game-engine.bufWhenMin', '{0} min ago', [String(Math.floor(ms / 60000))]) };
+    }
+    if (ms < 1000) return { state: 'recent', text: GE.t('game-engine.bufWhenJust', '< 1 s ago') };
+    return { state: 'stale', text: GE.t('game-engine.bufWhenSec', '{0} s ago', [String(Math.floor(ms / 1000))]) };
   }
 
   // ---- панель ---------------------------------------------------------------

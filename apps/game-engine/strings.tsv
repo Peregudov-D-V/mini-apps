@@ -12,7 +12,7 @@ game-engine.benchRate	spheres per second	сфер в секунду
 game-engine.benchFill	fill now	заполнить сразу
 game-engine.benchStatus	{0} / {1} spheres · {2}/s	{0} / {1} сфер · {2}/с
 game-engine.benchFull	the cube is full: {0} spheres	куб заполнен: {0} сфер
-game-engine.benchLimit	device ceiling: {0}³ of 256³ ({1} of 16 777 216 leaves)	предел устройства: {0}³ из 256³ ({1} из 16 777 216 листьев)
+game-engine.benchLimit	device ceiling: {0}³ of 256³ ({1} leaves)	предел устройства: {0}³ из 256³ ({1} листьев)
 game-engine.scenePrims	primitives & surfaces	примитивы и поверхности
 game-engine.scenePrimsNote	every primitive and surface, plus boolean ops: a drilled sphere and a dumbbell	все примитивы и поверхности, плюс булевы операции: просверленная сфера и гантель
 game-engine.primsTurn	box rotation	поворот куба
@@ -42,6 +42,15 @@ game-engine.boxesOn	AABB boxes	tree boxes
 game-engine.lodCam	details: camera, px	подробность: камера, px
 game-engine.lodShadow	details: shadows, px	подробность: тени, px
 game-engine.debug	debug overlay	отладка поверх кадра
+game-engine.dbgShow	show in the overlay	показывать в строке
+game-engine.dbgMeasure	measurement switches	переключатели замеров
+game-engine.dbgFrame	frame time	время кадра
+game-engine.dbgCam	camera	камера
+game-engine.dbgScene	scene	сцена
+game-engine.dbgTree	tree	дерево
+game-engine.dbgScreen	on-screen data	экранные данные
+game-engine.dbgGpu	gpu	видеокарта
+game-engine.dbgWork	work & auto	работа и авто
 game-engine.coreLimit	core limit	нагрузка на ядро
 game-engine.coreLimitHint	share of frame time the shader may use the GPU core; the rest stays idle for the page and the system	доля времени кадра, которую шейдеру можно занимать видеоядро; остальное — простой для страницы и системы
 game-engine.perf	Performance	Производительность
@@ -56,7 +65,6 @@ game-engine.pfGpu	gpu	gpu
 game-engine.pfGpuOn	time of the render pass, measured on the GPU	время прохода, измеренное на GPU
 game-engine.pfGpuOff	this browser does not let the page measure GPU time	этот браузер не даёт странице измерить время GPU
 game-engine.pfScale	scale	масштаб
-game-engine.pfPrims	prims	примитивов
 game-engine.pfMpx	ms per Mpx	мс на Мпикс
 game-engine.pfMpxHint	frame time per megapixel: grows with the number of bodies and the render scale	время кадра на мегапиксель: растёт от числа тел и от масштаба рендера
 game-engine.pfOcc	core busy, %	занятость ядра, %
@@ -122,8 +130,8 @@ game-engine.wirePrims	primitive wireframe	каркас примитивов
 game-engine.wireMesh	mesh wireframe	рёбра полигональной модели
 game-engine.wireBoxes	tree boxes	коробки дерева
 game-engine.wireModelBvh	model BVH boxes	сетка BVH модели
-game-engine.perfDebug	Performance debug	Отладка производительности
-game-engine.texPanel	Intermediate textures	Промежуточные текстуры
+game-engine.perfDebug	Debug	Отладка
+game-engine.texPanel	Render diagram	Схема рендера
 game-engine.texNote	the block diagram of the render, left to right: sky.wgsl → sky → scene.wgsl → faces (moving frame and full) → wire.wgsl → edges (moving frame and full) → blit.wgsl → screen. Each pass draws its own textures with its own z-buffer; the full frame on pause is tiled between frames. Click a texture to show it full screen, toggles on shader nodes enable or disable the pass, the badge shows the shader bake state	блок-схема рендера слева направо: sky.wgsl → небо → scene.wgsl → грани (кадр движения и полный) → wire.wgsl → рёбра (кадр движения и полный) → blit.wgsl → экран. Каждый проход рисует свои текстуры со своим z-буфером; полный кадр на паузе копится плитками между кадрами. Клик по текстуре показывает её на весь экран, тумблеры на шейдерах включают и выключают проход, значок показывает состояние сборки шейдера
 game-engine.texHint	when open the section fills the screen. Drag the field with the left mouse button on empty space: the boundary is when the outermost node reaches the middle of the field; the mouse wheel zooms the field around the cursor (0.4×–2×). The main view window sits in the top-right corner and is resized by its bottom-left corner. Images refresh on every drawn frame: one readback per frame, only while this section is open (folded — no copies at all). Click a texture to show it full screen instead of the final frame; click it again or the screen node to go back	в раскрытом виде раздел занимает весь экран. Поле двигается левой кнопкой мыши по пустому месту: граница — когда самый крайний узел доведён до середины поля; колесо мыши меняет масштаб поля к курсору (0.4×–2×). Окно основного вида стоит в правом верхнем углу, размер меняется за левый нижний угол. Картинки обновляются каждый отрисованный кадр: одно чтение на кадр и только пока раздел раскрыт (свёрнут — ни одной копии). Клик по текстуре показывает её на весь экран вместо финального кадра; повторный клик или узел «экран» возвращает финальный кадр
 game-engine.texRefresh	Read all again	Прочитать заново
@@ -163,7 +171,7 @@ game-engine.tfScreen	screen: the final render	экран: финальный р�
 game-engine.tfOnScreen	final render	финальный рендер
 game-engine.tfOffline	not on the diagram: add a node for this texture	не на схеме: добавьте узел для этой текстуры
 game-engine.tfRule	the diagram comes from the NODES and LINKS lists in js/ui/textures.js: a new pass or texture is added there, not drawn by hand	схема строится из списков NODES и LINKS в js/ui/textures.js: новый проход или текстура добавляются туда, а не рисуются руками
-game-engine.perfDebugNote	for measurements, not for play: the screen-wait switch and edge limits	для замеров, а не для игры: ожидание экрана и пределы линий
+game-engine.perfDebugNote	debug line over the frame and the switches for measurements	отладочная строка поверх кадра и переключатели для замеров
 game-engine.vsync	wait for the screen	ждать экран (vsync)
 game-engine.vsyncHint	frames wait for the display: fps cannot go above its refresh rate. Off — frames run back to back and show the real frame cost	кадры ждут обновления экрана: выше частоты экрана fps не поднимется. Снято — кадры идут подряд, и fps показывает цену кадра
 game-engine.wireCull	cull short edges	отсев коротких рёбер
@@ -255,11 +263,6 @@ game-engine.bufService1	timestamps: 10 marks, resolve + read (80 B each)	мет�
 game-engine.bufService2	preview readback (only while this panel is open)	буфер чтения миниатюр (только пока раздел открыт)
 game-engine.bufWhenFrame	updated every frame	обновляется каждый кадр
 game-engine.bufWhenNow	updated this frame	обновлялся в этом кадре
-game-engine.bufWhenAgo1	updated 1 frame ago	обновлялся 1 кадр назад
-game-engine.bufWhenAgo2	updated {0} frames ago	обновлялся {0} кадра назад
-game-engine.bufWhenAgo5	updated {0} frames ago	обновлялся {0} кадров назад
-game-engine.bufWhenStale	> 1 s without updates	> 1 с без обновления
-game-engine.bufWhenIdle	no updates for over 1 second	больше 1 секунды без обновления
 game-engine.bufWhenNever	never updated	не обновлялся
 game-engine.pfStages	GPU stages	стадии GPU
 game-engine.pfStagesOff	—	—
@@ -267,3 +270,7 @@ game-engine.tfShare	{0}% · {1} ms	{0}% · {1} мс
 game-engine.tfShareTitle	share of the frame time on the GPU, measured with timestamp queries	доля времени кадра на GPU по меткам времени
 game-engine.tfShareOff	—	—
 game-engine.tfShareOffTitle	the pass did not run in this frame, or the browser does not give GPU timestamps	проход в этом кадре не шёл или браузер не даёт метки времени GPU
+
+game-engine.bufWhenJust	< 1 s ago	< 1 с назад
+game-engine.bufWhenSec	{0} s ago	{0} с назад
+game-engine.bufWhenMin	{0} min ago	{0} мин назад

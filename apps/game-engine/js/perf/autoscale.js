@@ -208,8 +208,8 @@
     var mark = this.state === 'up' ? '↑'
       : this.state === 'down' ? '↓'
       : this.state === 'cool' ? '⏸'
-      : this.state === 'floor' ? '⌊' : '·';
-    return (this.fps > 0 ? Math.round(this.fps) + ' fps ' : '') + mark;
+      : this.state === 'floor' ? '⌊' : '';
+    return ((this.fps > 0 ? Math.round(this.fps) + ' fps ' : '') + mark).trim();
   };
 
   GE.AutoScale = AutoScale;

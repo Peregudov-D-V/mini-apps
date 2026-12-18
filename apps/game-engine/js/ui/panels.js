@@ -18,11 +18,12 @@
   // Раздел «отладка производительности»: vsync (ждать ли экран), edgePx (отсев
   // линий по экранному размеру), boxMax и wireMax (пределы), wireCull и
   // wireNoDepth — отладочные выключатели отсева и теста глубины.
-  var GFX_DEFAULTS = { scale: 1, auto: 1, shadows: 1, debug: 1, duty: 1,
+  var GFX_DEFAULTS = { scale: 1, auto: 1, shadows: 1, debug: 0, duty: 1,
+    dbgFrame: 1, dbgCam: 1, dbgScene: 1, dbgTree: 1, dbgScreen: 1, dbgGpu: 1, dbgWork: 1,
     faces: 1, edges: 1, wirePrims: 1, wireMesh: 1, wireBoxes: 0, wireModelBvh: 0,
     sky: 1, lodCam: 1, lodShadow: 1,
     vsync: 1, edgePx: 2, boxMax: 128, wireMax: 512, wireCull: 1, wireNoDepth: 0,
-    v: 4 };
+    v: 5 };
 
   // масштаб кадра: 0.01 — предел, на котором видно только счётчик работы;
   // 3× и 4× — не для красоты: так проверяют движок за старое слабое устройство
@@ -48,8 +49,19 @@
   var LOD_MAX = 16;
 
   var GFX_TOGGLES = [
-    { key: 'auto', label: 'game-engine.autoScale', fb: 'auto scale' },
-    { key: 'debug', label: 'game-engine.debug', fb: 'debug overlay' }
+    { key: 'auto', label: 'game-engine.autoScale', fb: 'auto scale' }
+  ];
+
+  // Части отладочной строки поверх кадра (ключи gfx → строки в app.js → debugText).
+  // Список раскрывается галочкой «отладка поверх кадра».
+  var DBG_PARTS = [
+    { key: 'dbgFrame', label: 'game-engine.dbgFrame', fb: 'frame time' },
+    { key: 'dbgCam', label: 'game-engine.dbgCam', fb: 'camera' },
+    { key: 'dbgScene', label: 'game-engine.dbgScene', fb: 'scene' },
+    { key: 'dbgTree', label: 'game-engine.dbgTree', fb: 'tree' },
+    { key: 'dbgScreen', label: 'game-engine.dbgScreen', fb: 'on-screen data' },
+    { key: 'dbgGpu', label: 'game-engine.dbgGpu', fb: 'gpu' },
+    { key: 'dbgWork', label: 'game-engine.dbgWork', fb: 'work & auto' }
   ];
 
   // Переключатели граней, теней и рёбер переехали на узлы схемы рендера
@@ -258,26 +270,94 @@
       s.input.value = String(v);
       s.val.textContent = v + ' px';
     });
-    this.syncPerf(gfx);
+    this.syncDebug(gfx);
   };
 
-  // ---- отладка производительности ------------------------------------------
-  // Раздел для замеров: рубильники и регуляторы, которые нужны тестам, но
-  // в обычной жизни только мешают. Всё это — те же настройки рендера (ключ gfx).
+  // ---- отладка ----------------------------------------------------------------
+  // Сначала один пункт — «отладка поверх кадра»; включённый, он разворачивает
+  // список: какие части отладочной строки показывать и переключатели для замеров
+  // (всё — те же настройки рендера, ключ gfx).
   //
   //   ждать экран (vsync) — движок ждёт обновления экрана между кадрами (как
   //     rAF). Снято — кадры идут подряд, и fps показывает цену кадра, а не 60 Гц.
   //     Ядро при этом занято полностью — это режим замера, а не игры.
   //   отсев коротких рёбер — линия короче edgePx пикселей не считается вовсе.
   //   edgePx / boxMax / wireMax — регуляторы пределов для замеров.
-  //   «линии сквозь тела» (wireNoDepth) переехали на узел wire.wgsl как тумблер.
-  Panels.prototype.buildPerf = function (gfx, onChange) {
+  //   «линии сквозь тела» (wireNoDepth) — тумблер на узле wire.wgsl.
+  Panels.prototype.buildDebug = function (gfx, onChange) {
     var self = this;
-    var host = document.getElementById('perf-opts');
+    var host = document.getElementById('debug-opts');
     if (!host) return;
     host.textContent = '';
     this.perfBoxes = [];
     this.perfSliders = [];
+
+    function toggleItem(def, boxTitle) {
+      var lab = document.createElement('label');
+      lab.className = 'toggle';
+      if (boxTitle) lab.title = boxTitle;
+      var box = document.createElement('input');
+      box.type = 'checkbox';
+      box.checked = gfx[def.key] > 0.5;
+      box.addEventListener('change', function () {
+        gfx[def.key] = box.checked ? 1 : 0;
+        self.saveGfx(gfx);
+        if (onChange) onChange(gfx);
+      });
+      var text = document.createElement('span');
+      text.setAttribute('data-i18n', def.label);
+      text.textContent = GE.t(def.label, def.fb);
+      lab.appendChild(box);
+      lab.appendChild(text);
+      self.perfBoxes.push({ key: def.key, box: box });
+      return lab;
+    }
+
+    // главный пункт: отладочная строка поверх кадра
+    var master = document.createElement('label');
+    master.className = 'toggle debug-master';
+    var mbox = document.createElement('input');
+    mbox.type = 'checkbox';
+    mbox.checked = gfx.debug > 0.5;
+    var mtext = document.createElement('span');
+    mtext.setAttribute('data-i18n', 'game-engine.debug');
+    mtext.textContent = GE.t('game-engine.debug', 'debug overlay');
+    master.appendChild(mbox);
+    master.appendChild(mtext);
+    host.appendChild(master);
+
+    // список, который разворачивается, пока строка включена
+    var list = document.createElement('div');
+    list.className = 'dbg-list';
+    list.id = 'dbg-list';
+    list.hidden = gfx.debug <= 0.5;
+    host.appendChild(list);
+
+    mbox.addEventListener('change', function () {
+      gfx.debug = mbox.checked ? 1 : 0;
+      list.hidden = !mbox.checked;
+      self.saveGfx(gfx);
+      if (onChange) onChange(gfx);
+    });
+    this.debugMaster = mbox;
+    this.debugList = list;
+
+    var showHead = document.createElement('div');
+    showHead.className = 'dbg-head';
+    showHead.setAttribute('data-i18n', 'game-engine.dbgShow');
+    showHead.textContent = GE.t('game-engine.dbgShow', 'show in the overlay');
+    list.appendChild(showHead);
+
+    var parts = document.createElement('div');
+    parts.className = 'toggles';
+    DBG_PARTS.forEach(function (d) { parts.appendChild(toggleItem(d)); });
+    list.appendChild(parts);
+
+    var measHead = document.createElement('div');
+    measHead.className = 'dbg-head';
+    measHead.setAttribute('data-i18n', 'game-engine.dbgMeasure');
+    measHead.textContent = GE.t('game-engine.dbgMeasure', 'measurement switches');
+    list.appendChild(measHead);
 
     var toggles = [
       { key: 'vsync', label: 'game-engine.vsync', fb: 'wait for the screen',
@@ -288,29 +368,9 @@
     var tools = document.createElement('div');
     tools.className = 'toggles';
     toggles.forEach(function (d) {
-      var lab = document.createElement('label');
-      lab.className = 'toggle';
-      lab.title = GE.t(d.label + 'Hint', d.hint);
-
-      var box = document.createElement('input');
-      box.type = 'checkbox';
-      box.checked = gfx[d.key] > 0.5;
-      box.addEventListener('change', function () {
-        gfx[d.key] = box.checked ? 1 : 0;
-        self.saveGfx(gfx);
-        if (onChange) onChange(gfx);
-      });
-
-      var text = document.createElement('span');
-      text.setAttribute('data-i18n', d.label);
-      text.textContent = GE.t(d.label, d.fb);
-
-      lab.appendChild(box);
-      lab.appendChild(text);
-      tools.appendChild(lab);
-      self.perfBoxes.push({ key: d.key, box: box });
+      tools.appendChild(toggleItem(d, GE.t(d.label + 'Hint', d.hint)));
     });
-    host.appendChild(tools);
+    list.appendChild(tools);
 
     var rows = [
       { key: 'edgePx', label: 'game-engine.edgePx', fb: 'shortest edge, px', min: 1, max: 8, step: 1 },
@@ -350,7 +410,7 @@
 
       row.appendChild(top);
       row.appendChild(input);
-      host.appendChild(row);
+      list.appendChild(row);
       self.perfSliders.push({ key: d.key, input: input, val: val });
     });
 
@@ -374,10 +434,12 @@
       self.syncGfx(gfx);
       if (onChange) onChange(gfx);
     });
-    host.appendChild(btn);
+    list.appendChild(btn);
   };
 
-  Panels.prototype.syncPerf = function (gfx) {
+  Panels.prototype.syncDebug = function (gfx) {
+    if (this.debugMaster) this.debugMaster.checked = gfx.debug > 0.5;
+    if (this.debugList) this.debugList.hidden = !(gfx.debug > 0.5);
     (this.perfBoxes || []).forEach(function (t) { t.box.checked = gfx[t.key] > 0.5; });
     (this.perfSliders || []).forEach(function (s) {
       var v = Math.round(gfx[s.key]);
