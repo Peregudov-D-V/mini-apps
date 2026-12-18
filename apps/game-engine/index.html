@@ -63,17 +63,14 @@
 
       <div class="overlay" id="overlay" hidden></div>
     </div>
-
-    <div class="frame-bottom" data-i18n="game-engine.frameNote">analytic ray tracing on GPU · camera and scene on CPU</div>
   </div>
 
-  <p class="sub" id="gpu-info">GPU: —</p>
+  <p class="sub gpu-line" id="gpu-info">GPU: —</p>
 
-  <div class="metrics">
-    <div class="metric"><span class="k" data-i18n="game-engine.fps">fps</span><span class="v" id="m-fps">—</span></div>
-    <div class="metric"><span class="k" data-i18n="game-engine.frame">frame</span><span class="v" id="m-frame">—</span></div>
-    <div class="metric"><span class="k" data-i18n="game-engine.res">resolution</span><span class="v" id="m-res">—</span></div>
-    <div class="metric"><span class="k" data-i18n="game-engine.upload">cpu → gpu</span><span class="v" id="m-up">—</span></div>
+  <div class="scene-line" id="scene-line">
+    <span class="sl-item"><i data-i18n="game-engine.stObjects">objects</i><b id="s-prims">—</b></span>
+    <span class="sl-item"><i data-i18n="game-engine.stCost">frame cost</i><b id="s-cost">—</b></span>
+    <span class="sl-item"><i data-i18n="game-engine.stData">uploaded</i><b id="s-bytes">—</b></span>
   </div>
 
   <details class="panel tex-panel" id="tex-panel">
@@ -96,6 +93,10 @@
         </div>
         <button id="tex-focus" class="tex-tool" type="button" data-i18n-title="game-engine.texFocus" data-i18n-aria="game-engine.texFocus" aria-label="Focus the screen node">⌖</button>
         <button id="tex-help-btn" class="tex-tool" type="button" data-i18n-title="game-engine.texHelp" data-i18n-aria="game-engine.texHelp" aria-label="About the diagram">?</button>
+        <button id="tex-pause" class="tex-tool tex-pause" type="button" data-i18n-title="game-engine.pause" data-i18n-aria="game-engine.pause" aria-label="Pause">
+          <svg class="ic-pause" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="5" width="3.6" height="14" rx="1.2"/><rect x="13.4" y="5" width="3.6" height="14" rx="1.2"/></svg>
+          <svg class="ic-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 5.2l10 6.8-10 6.8z"/></svg>
+        </button>
       </div>
     </div>
   </details>
@@ -114,7 +115,7 @@
     <div id="gfx-opts" class="perf-opts"></div>
 
     <h2 data-i18n="game-engine.perfDebug">Performance debug</h2>
-    <p class="sub" data-i18n="game-engine.perfDebugNote">for measurements, not for play: the screen-wait switch, edge limits and the depth test</p>
+    <p class="sub" data-i18n="game-engine.perfDebugNote">for measurements, not for play: the screen-wait switch and edge limits</p>
     <div id="perf-opts" class="perf-opts"></div>
 
     <h2 data-i18n="game-engine.perf">Performance</h2>

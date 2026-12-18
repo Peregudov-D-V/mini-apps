@@ -27,8 +27,8 @@
    условно бесконечное, граница — когда самый крайний узел доведён до середины
    поля. В правом верхнем углу — окно основного вида (живая картинка холста
    движка), его размер меняется за левый нижний угол. В левом нижнем углу —
-   кнопка фокуса на узле «экран» (зум 1×) и «?» со справкой (три абзаца,
-   открывается по нажатию).
+   кнопка фокуса на узле «экран» (зум 1×), «?» со справкой (три абзаца,
+   открывается по нажатию) и рядом с ним кнопка паузы движка.
 
    Значок у имени текстуры говорит, когда она обновляется:
      ↻ кадр    — каждый отрисованный кадр;
@@ -100,7 +100,10 @@
     // столбец 3: scene.wgsl
     { id: 'sceneP', kind: 'pass', col: 3, row: 0, label: 'scene.wgsl', bake: 'scene', stage: 'scene',
       role: 'game-engine.tfScenePass', roleFb: 'faces: colour + sky mask, z-buffer',
-      toggles: [{ key: 'faces', label: 'game-engine.facesOn', fb: 'faces', main: true }] },
+      toggles: [
+        { key: 'faces', label: 'game-engine.facesOn', fb: 'faces', main: true },
+        { key: 'shadows', label: 'game-engine.shadows', fb: 'shadows' }
+      ] },
     // столбец 4: текстуры граней (ниже буферов — чтобы плечи стрелок к wire.wgsl
     // и blit.wgsl шли свободными рядами) — кадр движения и полные (пауза, плитки)
     { id: 'faces', kind: 'tex', col: 4, row: 9 },
@@ -115,7 +118,8 @@
         { key: 'wirePrims', label: 'game-engine.wirePrims', fb: 'primitive wireframe' },
         { key: 'wireMesh', label: 'game-engine.wireMesh', fb: 'model wireframe' },
         { key: 'wireBoxes', label: 'game-engine.wireBoxes', fb: 'tree boxes' },
-        { key: 'wireModelBvh', label: 'game-engine.wireModelBvh', fb: 'model BVH boxes' }
+        { key: 'wireModelBvh', label: 'game-engine.wireModelBvh', fb: 'model BVH boxes' },
+        { key: 'wireNoDepth', label: 'game-engine.wireNoDepth', fb: 'edges through bodies' }
       ] },
     // столбец 6: текстуры рёбер — кадр движения и полные (пауза, плитки)
     { id: 'wire', kind: 'tex', col: 6, row: 5 },
@@ -208,10 +212,13 @@
     this.helpBtn = document.getElementById('tex-help-btn');
     this.helpPop = document.getElementById('tex-help-pop');
     this.focusBtn = document.getElementById('tex-focus');
+    this.pauseBtn = document.getElementById('tex-pause');
 
     this.getRenderer = null;   // app.js: () => текущий renderer (после перезапуска он новый)
     this.getGfx = null;        // app.js: () => настройки рендера (gfx)
     this.onChange = null;      // app.js: сохранить gfx и применить (applyGfx)
+    this.onPause = null;       // app.js: переключить общую паузу движка
+    this.getPaused = null;     // app.js: узнать, на паузе ли движок
     this.cells = null;         // id -> [{ canvas, ctx, info }]
     this.nodes = {};           // id узла -> элемент (для стрелок и выбора)
     this.toggles = [];         // [{ key, box }] — тумблеры на узлах шейдеров
@@ -271,11 +278,15 @@
   }
 
   // кто отдаёт текстуры и настройки: app.js передаёт функции, потому что движок
-  // перезапускается и renderer после сбоя уже другой объект
-  TexPanel.prototype.attach = function (getRenderer, getGfx, onChange) {
+  // перезапускается и renderer после сбоя уже другой объект; hooks — пауза
+  // ({ onPause, getPaused }): кнопка на схеме — та же пауза, что и в панели
+  TexPanel.prototype.attach = function (getRenderer, getGfx, onChange, hooks) {
     this.getRenderer = getRenderer;
     this.getGfx = getGfx || null;
     this.onChange = onChange || null;
+    this.onPause = (hooks && hooks.onPause) || null;
+    this.getPaused = (hooks && hooks.getPaused) || null;
+    if (this.pauseBtn) this.setPaused(this.getPaused ? !!this.getPaused() : false);
     return this;
   };
 
@@ -404,7 +415,7 @@
     this.pip.style.height = Math.round(Math.max(90, h)) + 'px';
   };
 
-  // кнопки в левом нижнем углу: фокус на узле «экран» и справка по нажатию
+  // кнопки в левом нижнем углу: фокус на узле «экран», справка и пауза движка
   TexPanel.prototype.bindTools = function () {
     var self = this;
     if (this.focusBtn) {
@@ -427,6 +438,28 @@
         self.helpPop.hidden = true;
       });
     }
+    if (this.pauseBtn) {
+      this.pauseBtn.addEventListener('click', function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (self.onPause) self.onPause();
+      });
+    }
+  };
+
+  // вид кнопки паузы на схеме: работаем — значок паузы («поставить на паузу»),
+  // стоим — значок пуска; подпись и подсказка меняются вместе с состоянием
+  TexPanel.prototype.setPaused = function (value) {
+    var b = this.pauseBtn;
+    if (!b) return;
+    var v = !!value;
+    b.classList.toggle('on', v);
+    var key = v ? 'game-engine.resume' : 'game-engine.pause';
+    var fb = v ? 'Resume' : 'Pause';
+    b.setAttribute('data-i18n-title', key);
+    b.setAttribute('data-i18n-aria', key);
+    b.title = GE.t(key, fb);
+    b.setAttribute('aria-label', GE.t(key, fb));
   };
 
   // фокус на узле «экран» с изначальным зумом (1×)
@@ -986,7 +1019,7 @@
     this.map.appendChild(stage);
 
     // 2) высота ряда — по самому высокому узлу ряда (узлы разной высоты:
-    //    у wire.wgsl четыре строки тумблеров)
+    //    у wire.wgsl шесть строк тумблеров)
     var rowH = [];
     for (var r0 = 0; r0 < ROWS; r0++) rowH.push(0);
     made.forEach(function (m) {

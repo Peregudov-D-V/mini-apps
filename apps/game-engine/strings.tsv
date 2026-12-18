@@ -1,12 +1,6 @@
 key	en	ru
 game-engine.title	Game engine — Mini Apps	Игровой движок — Мини-приложения
 game-engine.name	Game engine	Игровой движок
-game-engine.frameNote	analytic ray tracing on GPU · camera and scene on CPU	аналитическая трассировка лучей на GPU · камера и сцена на CPU
-game-engine.fps	fps	fps
-game-engine.frame	frame	кадр
-game-engine.res	resolution	разрешение
-game-engine.upload	cpu → gpu	загрузка CPU → GPU
-game-engine.prims	{0} cost · {1} prim · {2} B	{0} стоим. · {1} прим. · {2} Б
 game-engine.scene	Scene	Сцена
 game-engine.sceneNote	a scene brings its own objects, environment and camera	сцена приносит свои объекты, окружение и камеру
 game-engine.sceneDemo	test bench	стенд
@@ -169,7 +163,7 @@ game-engine.tfScreen	screen: the final render	экран: финальный р�
 game-engine.tfOnScreen	final render	финальный рендер
 game-engine.tfOffline	not on the diagram: add a node for this texture	не на схеме: добавьте узел для этой текстуры
 game-engine.tfRule	the diagram comes from the NODES and LINKS lists in js/ui/textures.js: a new pass or texture is added there, not drawn by hand	схема строится из списков NODES и LINKS в js/ui/textures.js: новый проход или текстура добавляются туда, а не рисуются руками
-game-engine.perfDebugNote	for measurements, not for play: the screen-wait switch, edge limits and the depth test	для замеров, а не для игры: ожидание экрана, пределы линий и тест глубины
+game-engine.perfDebugNote	for measurements, not for play: the screen-wait switch and edge limits	для замеров, а не для игры: ожидание экрана и пределы линий
 game-engine.vsync	wait for the screen	ждать экран (vsync)
 game-engine.vsyncHint	frames wait for the display: fps cannot go above its refresh rate. Off — frames run back to back and show the real frame cost	кадры ждут обновления экрана: выше частоты экрана fps не поднимется. Снято — кадры идут подряд, и fps показывает цену кадра
 game-engine.wireCull	cull short edges	отсев коротких рёбер
@@ -212,6 +206,9 @@ game-engine.byteB	B	Б
 game-engine.byteKB	KB	КБ
 game-engine.byteMB	MB	МБ
 game-engine.byteGB	GB	ГБ
+game-engine.stObjects	objects	объектов
+game-engine.stCost	frame cost	цена кадра
+game-engine.stData	uploaded	загружено
 game-engine.bufPrim	primitives · storage	примитивы · storage
 game-engine.bufCsg	csg · storage	CSG · storage
 game-engine.bufModels	models · storage	модели · storage

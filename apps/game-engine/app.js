@@ -18,7 +18,6 @@
   var touch = null;          // экранное управление (js/ui/touch.js)
   var active = null;         // { def, settings, inst } — открытая сцена
   var paused = false;
-  var frames = 0;
   var uiAt = 0;              // когда последний раз обновляли строку состояния и отладку
 
   // Ход кадра. dynamic — содержимое меняется: авто-масштаб держит частоту в полосе
@@ -55,7 +54,7 @@
   // Версия ЭТОГО файла. Поднимается вместе с app.json: страница сравнивает её
   // с версией на сервере и, если они разные, значит в браузере остался старый
   // код из кеша — тогда кеш чистится и страница перезагружается сама (syncBuild).
-  var BUILD = '1.46.0';
+  var BUILD = '1.47.0';
 
   // какие старые ползунки переехали в сцену-стенд при миграции
   var LEGACY_SCENE_KEYS = ['sunHeight', 'speed', 'exposure'];
@@ -250,7 +249,6 @@
     camera.reset(def.camera);
     if (touch) touch.reset();   // джойстик и кнопки высоты начинают с нуля
     perf.reset();
-    frames = 0;
     uiAt = 0;
 
     // новая сцена — снова динамика с выбранного масштаба
@@ -284,7 +282,6 @@
     if (touch) touch.reset();
 
     perf.reset();
-    frames = 0;
     uiAt = 0;
     mode = 'dynamic';
     dynScale = clampScale(gfx ? gfx.scale : 1);
@@ -575,16 +572,21 @@
     // раздел для замеров: ожидание экрана, пределы линий, пресет «только каркас»
     panels.buildPerf(gfx, applyGfx);
     // промежуточные текстуры: рендерер меняется после перезапуска, поэтому — функцией;
-    // галочки на узлах схемы меняют те же настройки рендера (gfx), что и панель
+    // галочки на узлах схемы меняют те же настройки рендера (gfx), что и панель;
+    // кнопка паузы на схеме — та же общая пауза движка, что и в панели
     texPanel.attach(function () { return renderer; }, function () { return gfx; }, function () {
       panels.saveGfx(gfx);
       applyGfx();
+    }, {
+      onPause: function () { hud.togglePause(); },
+      getPaused: function () { return hud.paused(); }
     });
     panels.buildSceneList(defs, startSceneId, switchScene);
 
     hud.onPause(function (value) {
       paused = value;
       if (touch) touch.setPaused(value);   // значок на кадре идёт за общим состоянием
+      if (texPanel.setPaused) texPanel.setPaused(value);   // и на схеме рендера
     });
     hud.onReset(resetScene);
     hud.onRestart(restartEngine);
@@ -769,8 +771,6 @@
       var dt = rawSec;
       var t0 = performance.now();
 
-      hud.tick(rawSec);
-
       // размер полотна мог измениться (окно, поворот экрана): подгоняем буфер кадра,
       // и если он действительно поменялся — старую картинку надо перерисовать
       if (renderer.resize()) renderer.forceDraw();
@@ -898,7 +898,6 @@
         renderer.render();
       }
 
-      if (draw) frames += 1;
       // схема промежуточных текстур: каждый отрисованный кадр — свежие картинки
       // (пока раздел раскрыт; свёрнут — вызов сразу выходит)
       if (draw) texPanel.frame();
@@ -920,7 +919,7 @@
       var nowT = performance.now();
       if (nowT - uiAt >= 200) {
         uiAt = nowT;
-        hud.setInfo(renderer.renderW, renderer.renderH, frames,
+        hud.setInfo(renderer.renderW, renderer.renderH,
           counts.total, renderer.primBytes(), counts.cost);
         hud.setPerf(perf.stats, mode === 'dynamic' ? renderer.pixelScale : 1);
         if (hud.setStages) hud.setStages(renderer.gpuStages ? renderer.gpuStages() : null);

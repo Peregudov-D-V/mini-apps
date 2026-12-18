@@ -49,12 +49,12 @@
 
   var GFX_TOGGLES = [
     { key: 'auto', label: 'game-engine.autoScale', fb: 'auto scale' },
-    { key: 'shadows', label: 'game-engine.shadows', fb: 'shadows' },
     { key: 'debug', label: 'game-engine.debug', fb: 'debug overlay' }
   ];
 
-  // Переключатели граней и рёбер переехали на узлы схемы рендера (js/ui/textures.js):
-  // небо — узел sky.wgsl, грани — scene.wgsl, рёбра и три их группы — wire.wgsl.
+  // Переключатели граней, теней и рёбер переехали на узлы схемы рендера
+  // (js/ui/textures.js): небо — узел sky.wgsl, грани и тени — scene.wgsl,
+  // рёбра, их группы и «линии сквозь тела» — wire.wgsl.
 
   // нагрузка на ядро: внутри кадра шейдер всё равно занимает ядро целиком
   // (прервать его нельзя) — ограничиваем долю времени, а не саму работу
@@ -269,8 +269,8 @@
   //     rAF). Снято — кадры идут подряд, и fps показывает цену кадра, а не 60 Гц.
   //     Ядро при этом занято полностью — это режим замера, а не игры.
   //   отсев коротких рёбер — линия короче edgePx пикселей не считается вовсе.
-  //   линии сквозь тела — снять тест глубины по буферу расстояний.
   //   edgePx / boxMax / wireMax — регуляторы пределов для замеров.
+  //   «линии сквозь тела» (wireNoDepth) переехали на узел wire.wgsl как тумблер.
   Panels.prototype.buildPerf = function (gfx, onChange) {
     var self = this;
     var host = document.getElementById('perf-opts');
@@ -283,9 +283,7 @@
       { key: 'vsync', label: 'game-engine.vsync', fb: 'wait for the screen',
         hint: 'frames wait for the display: fps cannot go above its refresh rate. Off — frames run back to back and show the real frame cost (the GPU core stays busy)' },
       { key: 'wireCull', label: 'game-engine.wireCull', fb: 'cull short edges',
-        hint: 'a body or box smaller than the threshold on screen draws no edges at all' },
-      { key: 'wireNoDepth', label: 'game-engine.wireNoDepth', fb: 'edges through bodies',
-        hint: 'stop testing edges against the distance buffer: hidden edges come back into view (debug)' }
+        hint: 'a body or box smaller than the threshold on screen draws no edges at all' }
     ];
     var tools = document.createElement('div');
     tools.className = 'toggles';
@@ -390,14 +388,11 @@
 
   // ---- сцены --------------------------------------------------------------
 
-  // список сцен: подпись и выбор; надпись выбранной сцены — под ним
+  // список сцен: только выбор; надпись выбранной сцены — под ним (заголовок
+  // раздела уже говорит «Сцена», второй такой же подписи не нужно)
   Panels.prototype.buildSceneList = function (defs, activeId, onChange) {
     var row = this.el.bar;
     row.textContent = '';
-
-    var name = document.createElement('span');
-    name.setAttribute('data-i18n', 'game-engine.scene');
-    name.textContent = GE.t('game-engine.scene', 'scene');
 
     var sel = document.createElement('select');
     defs.forEach(function (d) {
@@ -410,7 +405,6 @@
     sel.value = activeId;
     sel.addEventListener('change', function () { onChange(sel.value); });
 
-    row.appendChild(name);
     row.appendChild(sel);
     this.sceneSelect = sel;
   };

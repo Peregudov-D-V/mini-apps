@@ -50,10 +50,9 @@
       frameScene: $('frame-scene'),
       dbg: $('dbg-overlay'),
       overlay: $('overlay'),
-      fps: $('m-fps'),
-      frame: $('m-frame'),
-      res: $('m-res'),
-      up: $('m-up'),
+      sPrims: $('s-prims'),
+      sCost: $('s-cost'),
+      sBytes: $('s-bytes'),
       pFps: $('p-fps'),
       pAvg: $('p-avg'),
       pBest: $('p-best'),
@@ -70,8 +69,6 @@
       btnReset: $('btn-reset')
     };
 
-    this._acc = 0;
-    this._frames = 0;
     this._paused = false;
     this._onPause = null;
     this._onReset = null;
@@ -117,16 +114,28 @@
 
   // ---- метрики ------------------------------------------------------------
 
-  HUD.prototype.setInfo = function (w, h, frame, primCount, primBytes, cost) {
-    this.el.res.textContent = w + '×' + h;
-    this.el.frameSize.textContent = w + '×' + h;
-    this.el.frame.textContent = String(frame);
-    if (primCount !== undefined) {
-      // цена кадра (js/scene/cost.js) стоит первой: она и есть мера нагрузки,
-      // а число тел — справочно: 512 сфер и 8 моделей — это не «520 тел»
-      this.el.up.textContent = GE.t('game-engine.prims', '{0} cost · {1} prim · {2} B',
-        [String(Math.round(cost || primCount)), String(primCount), String(primBytes)]);
-    }
+  // байты в удобных единицах (Б / КБ / МБ / ГБ): размер загрузки сцены на GPU
+  function numFixed(v, d) {
+    var s = v.toFixed(d);
+    if (s.indexOf('.') >= 0) s = s.replace(/\.?0+$/, '');
+    return s;
+  }
+  function fmtBytes(n) {
+    if (!(n > 0)) return '0 ' + GE.t('game-engine.byteB', 'B');
+    if (n < 1024) return String(Math.round(n)) + ' ' + GE.t('game-engine.byteB', 'B');
+    if (n < 1024 * 1024) return numFixed(n / 1024, 1) + ' ' + GE.t('game-engine.byteKB', 'KB');
+    if (n < 1024 * 1024 * 1024) return numFixed(n / (1024 * 1024), 1) + ' ' + GE.t('game-engine.byteMB', 'MB');
+    return numFixed(n / (1024 * 1024 * 1024), 2) + ' ' + GE.t('game-engine.byteGB', 'GB');
+  }
+
+  // строка состояния сцены под кадром: объекты, цена кадра и загрузка на GPU.
+  // Размер кадра — в шапке самой рамки (#frame-size).
+  HUD.prototype.setInfo = function (w, h, primCount, primBytes, cost) {
+    if (this.el.frameSize) this.el.frameSize.textContent = w + '×' + h;
+    if (primCount === undefined) return;
+    if (this.el.sPrims) this.el.sPrims.textContent = String(primCount);
+    if (this.el.sCost) this.el.sCost.textContent = String(Math.round(cost || primCount));
+    if (this.el.sBytes) this.el.sBytes.textContent = fmtBytes(primBytes);
   };
 
   // цифры инструментов производительности
@@ -210,16 +219,6 @@
       span.appendChild(pct);
       span.appendChild(ms);
       box.appendChild(span);
-    }
-  };
-
-  HUD.prototype.tick = function (dt) {
-    this._acc += dt;
-    this._frames += 1;
-    if (this._acc >= 0.35) {
-      this.el.fps.textContent = String(Math.round(this._frames / this._acc));
-      this._acc = 0;
-      this._frames = 0;
     }
   };
 
