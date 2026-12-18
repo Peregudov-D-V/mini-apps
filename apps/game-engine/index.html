@@ -90,6 +90,7 @@
       <div class="tex-tools" id="tex-tools">
         <div class="tex-help-pop" id="tex-help-pop" hidden>
           <p class="tex-help-p" data-i18n="game-engine.texNote">the block diagram of the render: sky, faces and edges draw their own textures, the frame is assembled from them (paused — through fill passes into a high-resolution full frame), the last node is the final render. Images refresh on every drawn frame and are never rendered again: they are the finished textures read back as they are</p>
+          <p class="tex-help-p" data-i18n="game-engine.texMemNote">buffers sit in the left column: no picture, a list of what they hold; every buffer and texture shows its size, and the sum is the video memory in use</p>
           <p class="tex-help-p" data-i18n="game-engine.tfRule">the diagram comes from the NODES and LINKS lists in js/ui/textures.js: a new pass or texture is added there, not drawn by hand</p>
           <p class="tex-help-p" id="tex-hint" data-i18n="game-engine.texHint">images refresh on every drawn frame: one readback per frame, only while this section is open (folded — no copies at all)</p>
         </div>

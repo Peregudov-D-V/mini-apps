@@ -206,3 +206,53 @@ game-engine.tfOff	off	выключен
 game-engine.tfIdle	pending	ожидает
 game-engine.tfViewing	viewing: {0}	показ: {0}
 game-engine.tfViewOn	viewing a texture	показ текстуры
+game-engine.texMemNote	buffers sit in the left column: no picture, a list of what they hold; every buffer and texture shows its size, and the sum is the video memory in use	буферы стоят отдельным столбцом слева: картинки у них нет, вместо неё список данных; у каждого буфера и текстуры в шапке — сколько он занимает, а сумма размеров — занятая видеопамять
+game-engine.memTotal	video memory {0} ({1} buffers + {2} textures)	видеопамять {0} ({1} буферы + {2} текстуры)
+game-engine.byteB	B	Б
+game-engine.byteKB	KB	КБ
+game-engine.byteMB	MB	МБ
+game-engine.byteGB	GB	ГБ
+game-engine.bufPrim	primitives · storage	примитивы · storage
+game-engine.bufCsg	csg · storage	CSG · storage
+game-engine.bufModels	models · storage	модели · storage
+game-engine.bufWires	wires · storage	каркасы · storage
+game-engine.bufNodes	tree nodes · storage	дерево: узлы · storage
+game-engine.bufNodeAux	tree aux · storage	дерево: aux · storage
+game-engine.bufParams	params · uniform	params · uniform
+game-engine.bufView	view · uniform	view · uniform
+game-engine.bufService	service · staging	служебные · staging
+game-engine.bufPrimRole	binding 1 · read by scene.wgsl and wire.wgsl	binding 1 · читают scene.wgsl и wire.wgsl
+game-engine.bufCsgRole	binding 2 · read by scene.wgsl and wire.wgsl	binding 2 · читают scene.wgsl и wire.wgsl
+game-engine.bufModelsRole	binding 3 · read by scene.wgsl and wire.wgsl	binding 3 · читают scene.wgsl и wire.wgsl
+game-engine.bufWiresRole	binding 4 · read by scene.wgsl and wire.wgsl	binding 4 · читают scene.wgsl и wire.wgsl
+game-engine.bufNodesRole	binding 5 · read by scene.wgsl and wire.wgsl	binding 5 · читают scene.wgsl и wire.wgsl
+game-engine.bufNodeAuxRole	binding 6 · read by scene.wgsl and wire.wgsl	binding 6 · читают scene.wgsl и wire.wgsl
+game-engine.bufParamsRole	binding 0 · read by every pass	binding 0 · читают все проходы
+game-engine.bufViewRole	binding 7 · read by blit.wgsl	binding 7 · читает blit.wgsl
+game-engine.bufServiceRole	no bindings: timestamps and preview readback	вне привязок: метки времени и чтение миниатюр
+game-engine.bufPrim1	one primitive = 8 vec4 (128 B)	примитив = 8 vec4 (128 Б)
+game-engine.bufPrim2	kind: sphere, box, cone, cylinder, plane, rect, model	вид: сфера, куб, конус, цилиндр, плоскость, прямоугольник, модель
+game-engine.bufPrim3	shape geometry: centre, radius, axes, half-sizes	геометрия вида: центр, радиус, оси, полуразмеры
+game-engine.bufPrim4	colour, face flag, matId · modelId · type	цвет, флаг граней, matId · modelId · type
+game-engine.bufCsg1	flat postfix boolean program	плоская постфиксная запись булевых операций
+game-engine.bufCsg2	instruction = 2 u32 (8 B): op and argument	инструкция = 2 u32 (8 Б): операция и аргумент
+game-engine.bufCsg3	cap 131072 instructions	потолок 131 072 инструкции
+game-engine.bufModels1	headers of 255 models: 2 vec4 each	заголовки 255 моделей: по 2 vec4
+game-engine.bufModels2	vertices (pos, normal), triangle indices, BVH nodes	вершины (позиция, нормаль), индексы треугольников, узлы BVH
+game-engine.bufModels3	grows with loaded models, cap 32 MB	растёт по мере загрузки моделей, потолок 32 МБ
+game-engine.bufWires1	debug wireframe overlays: 1024 records × 96 B	доп. каркасы тел: 1024 записи × 96 Б
+game-engine.bufWires2	kind and width in px, centre and radius	вид и толщина в пикселях, центр и радиус
+game-engine.bufWires3	three axes with half-sizes, colour, top radius	три оси с полуразмерами, цвет, верхний радиус
+game-engine.bufNodes1	box tree: 2 vec4 per node	дерево коробок: 2 vec4 на узел
+game-engine.bufNodes2	node origin (relative to scene start) + depth	начало узла (от начала сцены) + глубина
+game-engine.bufNodes3	box size + node kind	размер коробки + вид узла
+game-engine.bufNodeAux1	children: base and count	дети: начало и число
+game-engine.bufNodeAux2	CSG program: base and length	CSG-программа: начало и длина
+game-engine.bufNodeAux3	objects: base and count, colour u32	объекты: начало и число, цвет u32
+game-engine.bufParams1	camera: position, axes, focus	камера: позиция, оси, фокус
+game-engine.bufParams2	sun, sky and ambient	солнце, небо и окружение
+game-engine.bufParams3	counters and pass switches	счётчики и рубильники проходов
+game-engine.bufParams4	frame size, time, brightness	размер кадра, время, яркость
+game-engine.bufView1	log scale of the distance view: lmin, lspan	логарифмическая шкала показа расстояний: lmin, lspan
+game-engine.bufService1	timestamps: resolve + read (16 B each)	метки времени: resolve + read (по 16 Б)
+game-engine.bufService2	preview readback (only while this panel is open)	буфер чтения миниатюр (только пока раздел открыт)

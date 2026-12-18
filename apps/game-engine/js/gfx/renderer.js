@@ -1714,6 +1714,133 @@
     ];
   };
 
+  // ---- сколько занимает видеопамять -----------------------------------------
+  // байт на пиксель по формату: у текстур кадров их немного (цвет и r32float),
+  // но таблица держит и форматы, которые понадобятся будущим проходам
+  var TEX_BPP = {
+    r8unorm: 1, r8snorm: 1, r8uint: 1, r8sint: 1,
+    r16float: 2, r16uint: 2, r16sint: 2,
+    rg8unorm: 2, rg8snorm: 2, rg8uint: 2, rg8sint: 2,
+    r32float: 4, r32uint: 4, r32sint: 4,
+    rg16float: 4, rg16uint: 4, rg16sint: 4, rg16unorm: 4, rg16snorm: 4,
+    rgba8unorm: 4, 'rgba8unorm-srgb': 4, rgba8snorm: 4, rgba8uint: 4, rgba8sint: 4,
+    bgra8unorm: 4, 'bgra8unorm-srgb': 4,
+    rgb10a2unorm: 4, rg11b10ufloat: 4,
+    rgba16float: 8, rgba16uint: 8, rgba16sint: 8, rgba16unorm: 8, rgba16snorm: 8,
+    rg32float: 8, rg32uint: 8, rg32sint: 8,
+    rgba32float: 16, rgba32uint: 16, rgba32sint: 16
+  };
+  function texBytes(format, w, h) {
+    return (w | 0) * (h | 0) * (TEX_BPP[format] || 4);
+  }
+
+  // что лежит в буферах GPU: узлы-«буферы» схемы (js/ui/textures.js → NODES).
+  // Картинки у них нет — вместо неё список данных (items: ключ перевода и
+  // английский запасной текст), а bytes — настоящий размер GPUBuffer. Буфер
+  // моделей растёт по мере загрузки, служебный — с чтением миниатюр.
+  Renderer.prototype.bufferSources = function () {
+    function size(b) { return (b && b.size) ? b.size : 0; }
+    var service = (this.timing ? size(this.timing.resolve) + size(this.timing.read) : 0) +
+      (this.pvBuf ? size(this.pvBuf) : 0);
+    return [
+      { id: 'prim', buffer: 'primBuffer', bytes: size(this.primBuffer),
+        label: 'game-engine.bufPrim', fb: 'primitives · storage',
+        role: 'game-engine.bufPrimRole', roleFb: 'binding 1 · read by scene.wgsl and wire.wgsl',
+        items: [
+          { key: 'game-engine.bufPrim1', fb: 'one primitive = 8 vec4 (128 B)' },
+          { key: 'game-engine.bufPrim2', fb: 'kind: sphere, box, cone, cylinder, plane, rect, model' },
+          { key: 'game-engine.bufPrim3', fb: 'shape geometry: centre, radius, axes, half-sizes' },
+          { key: 'game-engine.bufPrim4', fb: 'colour, face flag, matId · modelId · type' }
+        ] },
+      { id: 'csg', buffer: 'csgBuffer', bytes: size(this.csgBuffer),
+        label: 'game-engine.bufCsg', fb: 'csg · storage',
+        role: 'game-engine.bufCsgRole', roleFb: 'binding 2 · read by scene.wgsl and wire.wgsl',
+        items: [
+          { key: 'game-engine.bufCsg1', fb: 'flat postfix boolean program' },
+          { key: 'game-engine.bufCsg2', fb: 'instruction = 2 u32 (8 B): op and argument' },
+          { key: 'game-engine.bufCsg3', fb: 'cap 131072 instructions' }
+        ] },
+      { id: 'models', buffer: 'modelsBuffer', bytes: size(this.modelsBuffer),
+        label: 'game-engine.bufModels', fb: 'models · storage',
+        role: 'game-engine.bufModelsRole', roleFb: 'binding 3 · read by scene.wgsl and wire.wgsl',
+        items: [
+          { key: 'game-engine.bufModels1', fb: 'headers of 255 models: 2 vec4 each' },
+          { key: 'game-engine.bufModels2', fb: 'vertices (pos, normal), triangle indices, BVH nodes' },
+          { key: 'game-engine.bufModels3', fb: 'grows with loaded models, cap 32 MB' }
+        ] },
+      { id: 'wires', buffer: 'wireBuffer', bytes: size(this.wireBuffer),
+        label: 'game-engine.bufWires', fb: 'wires · storage',
+        role: 'game-engine.bufWiresRole', roleFb: 'binding 4 · read by scene.wgsl and wire.wgsl',
+        items: [
+          { key: 'game-engine.bufWires1', fb: 'debug wireframe overlays: 1024 records × 96 B' },
+          { key: 'game-engine.bufWires2', fb: 'kind and width in px, centre and radius' },
+          { key: 'game-engine.bufWires3', fb: 'three axes with half-sizes, colour, top radius' }
+        ] },
+      { id: 'nodes', buffer: 'nodeBuffer', bytes: size(this.nodeBuffer),
+        label: 'game-engine.bufNodes', fb: 'tree nodes · storage',
+        role: 'game-engine.bufNodesRole', roleFb: 'binding 5 · read by scene.wgsl and wire.wgsl',
+        items: [
+          { key: 'game-engine.bufNodes1', fb: 'box tree: 2 vec4 per node' },
+          { key: 'game-engine.bufNodes2', fb: 'node origin (relative to scene start) + depth' },
+          { key: 'game-engine.bufNodes3', fb: 'box size + node kind' }
+        ] },
+      { id: 'nodeAux', buffer: 'nodeAuxBuffer', bytes: size(this.nodeAuxBuffer),
+        label: 'game-engine.bufNodeAux', fb: 'tree aux · storage',
+        role: 'game-engine.bufNodeAuxRole', roleFb: 'binding 6 · read by scene.wgsl and wire.wgsl',
+        items: [
+          { key: 'game-engine.bufNodeAux1', fb: 'children: base and count' },
+          { key: 'game-engine.bufNodeAux2', fb: 'CSG program: base and length' },
+          { key: 'game-engine.bufNodeAux3', fb: 'objects: base and count, colour u32' }
+        ] },
+      { id: 'params', buffer: 'uniformBuffer', bytes: size(this.uniformBuffer),
+        label: 'game-engine.bufParams', fb: 'params · uniform',
+        role: 'game-engine.bufParamsRole', roleFb: 'binding 0 · read by every pass',
+        items: [
+          { key: 'game-engine.bufParams1', fb: 'camera: position, axes, focus' },
+          { key: 'game-engine.bufParams2', fb: 'sun, sky and ambient' },
+          { key: 'game-engine.bufParams3', fb: 'counters and pass switches' },
+          { key: 'game-engine.bufParams4', fb: 'frame size, time, brightness' }
+        ] },
+      { id: 'view', buffer: 'viewBuffer', bytes: size(this.viewBuffer),
+        label: 'game-engine.bufView', fb: 'view · uniform',
+        role: 'game-engine.bufViewRole', roleFb: 'binding 7 · read by blit.wgsl',
+        items: [
+          { key: 'game-engine.bufView1', fb: 'log scale of the distance view: lmin, lspan' }
+        ] },
+      { id: 'service', bytes: service,
+        label: 'game-engine.bufService', fb: 'service · staging',
+        role: 'game-engine.bufServiceRole', roleFb: 'no bindings: timestamps and preview readback',
+        items: [
+          { key: 'game-engine.bufService1', fb: 'timestamps: resolve + read (16 B each)' },
+          { key: 'game-engine.bufService2', fb: 'preview readback (only while this panel is open)' }
+        ] }
+    ];
+  };
+
+  // Занятая видеопамять: все буферы (storage, uniform, служебные) и все текстуры
+  // кадров. Сумма размеров — то, что движок держит на GPU (холст окна не считаем:
+  // его памятью распоряжается браузер). Возвращает { buffers, textures, bytes }.
+  Renderer.prototype.gpuMemory = function () {
+    var buffers = this.bufferSources();
+    var tb = 0;
+    for (var i = 0; i < buffers.length; i++) {
+      if (!(buffers[i].bytes >= 0)) buffers[i].bytes = 0;
+      tb += buffers[i].bytes;
+    }
+    var textures = [];
+    var tt = 0;
+    var list = this.previewSources();
+    for (var j = 0; j < list.length; j++) {
+      var t = this[list[j].tex];
+      if (!t) continue;
+      var bytes = texBytes(t.format, t.width, t.height);
+      textures.push({ id: list[j].id, bytes: bytes, w: t.width, h: t.height, format: t.format });
+      tt += bytes;
+    }
+    return { buffers: buffers, textures: textures,
+      bytes: { buffers: tb, textures: tt, total: tb + tt } };
+  };
+
   // Прочитать все текстуры разом — один забор на кадр.
   // Возвращает { got: { id → образец }, shown, gain } или null (устройство занято).
   // Образец: { id, w, h, pix, src:[w,h], fmt, by, note, empty, allSky } — pix это
