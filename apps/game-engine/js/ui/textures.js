@@ -538,9 +538,10 @@
   // вид кнопки паузы на схеме: работаем — значок паузы («поставить на паузу»),
   // стоим — значок пуска; подпись и подсказка меняются вместе с состоянием
   TexPanel.prototype.setPaused = function (value) {
+    var v = !!value;
+    if (this.panel) this.panel.classList.toggle('paused', v);   // анимация связей тоже на паузе
     var b = this.pauseBtn;
     if (!b) return;
-    var v = !!value;
     b.classList.toggle('on', v);
     var key = v ? 'game-engine.resume' : 'game-engine.pause';
     var fb = v ? 'Resume' : 'Pause';
@@ -1380,6 +1381,7 @@
         if (opt.noArrow) o.noArrow = true;
         if (opt.both) o.both = true;
         if (opt.bus) o.bus = true;
+        if (opt.outArrow) o.outArrow = true;
         if (opt.trunkOf) { o.trunkOf = opt.trunkOf; o.feeds = opt.feeds || []; }
       }
       paths.push(o);
@@ -1390,12 +1392,14 @@
       var P = rectById[pid];
       var list = passOuts[pid].slice();
       list.sort(function (a, b) { return rectById[a.b].y - rectById[b.b].y; });
+      var firstOut = true;   // выходная стрелка на узле — одна на все ветки
       list.forEach(function (e) {
         var T = rectById[e.b];
         var lx = slotX['out:' + e.a + '>' + e.b];
         add([[P.x + P.w, P.y + P.h / 2], [lx, P.y + P.h / 2],
           [lx, T.y + T.h / 2], [T.x, T.y + T.h / 2]],
-          e.a, e.b, kindOf(e.a), { both: e.both });
+          e.a, e.b, kindOf(e.a), { both: e.both, outArrow: firstOut });
+        firstOut = false;
       });
     });
 
@@ -1417,7 +1421,7 @@
           feeds.push(inf.bus[bi].b);
         }
         add([[sx, sy], [trunkX, sy], [trunkX, trackY], [maxDrop, trackY]],
-          id, '', cls, { noArrow: true, bus: true, trunkOf: id, feeds: feeds });
+          id, '', cls, { noArrow: true, bus: true, outArrow: true, trunkOf: id, feeds: feeds });
       }
       // ветка в соседний проход (развилка сразу у узла)
       if (inf.direct) {
@@ -1425,12 +1429,14 @@
         var dirX = slotX[inf.dirKey];
         var py = leftPortY[e.a + '>' + e.b];
         var pts;
+        var outA = false;
         if (inf.bus.length) {
           pts = [[trunkX, sy], [dirX, sy], [dirX, py], [T.x, py]];
         } else {
           pts = [[sx, sy], [dirX, sy], [dirX, py], [T.x, py]];
+          outA = true;   // ветка выходит прямо из узла — своя выходная стрелка
         }
-        add(pts, e.a, e.b, cls, { both: e.both });
+        add(pts, e.a, e.b, cls, { both: e.both, outArrow: outA });
       }
       // ответвления от шины — вертикально в верхний/нижний край прохода
       for (var q = 0; q < inf.bus.length; q++) {
@@ -1574,26 +1580,36 @@
     svg.setAttribute('height', H);
     svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
     var defs = document.createElementNS(NS, 'defs');
-    var marker = document.createElementNS(NS, 'marker');
-    marker.setAttribute('id', 'dg-arrow');
-    marker.setAttribute('viewBox', '0 0 8 8');
-    marker.setAttribute('refX', '7');
-    marker.setAttribute('refY', '4');
-    marker.setAttribute('markerWidth', '7');
-    marker.setAttribute('markerHeight', '7');
-    marker.setAttribute('orient', 'auto-start-reverse');
-    var mp = document.createElementNS(NS, 'path');
-    mp.setAttribute('d', 'M0,0 L8,4 L0,8 z');
-    mp.setAttribute('fill', 'context-stroke');
-    marker.appendChild(mp);
-    defs.appendChild(marker);
+    // две стрелки: in — наконечник в конце пути (вход в ноду, остриё у края),
+    // out — у начала пути (выход из ноды, остриё наружу — видно из-под ноды)
+    function mkMarker(id, refX) {
+      var marker = document.createElementNS(NS, 'marker');
+      marker.setAttribute('id', id);
+      marker.setAttribute('viewBox', '0 0 8 8');
+      marker.setAttribute('refX', String(refX));
+      marker.setAttribute('refY', '4');
+      // размер в координатах схемы, а не в толщинах линии: иначе на
+      // выделенных путях (толщина 2.8) стрелка раздувается втрое
+      marker.setAttribute('markerUnits', 'userSpaceOnUse');
+      marker.setAttribute('markerWidth', '8');
+      marker.setAttribute('markerHeight', '8');
+      marker.setAttribute('orient', 'auto');
+      var mp = document.createElementNS(NS, 'path');
+      mp.setAttribute('d', 'M0,0 L8,4 L0,8 z');
+      mp.setAttribute('fill', 'context-stroke');
+      marker.appendChild(mp);
+      defs.appendChild(marker);
+    }
+    mkMarker('dg-arrow', 7);
+    mkMarker('dg-arrow-out', 0);
     svg.appendChild(defs);
 
     wirePaths.forEach(function (w) {
       var p = document.createElementNS(NS, 'path');
       p.setAttribute('d', pathFrom(w.pts));
       p.setAttribute('class', w.cls + (w.bus ? ' bus' : ''));
-      if (w.both) p.setAttribute('marker-start', 'url(#dg-arrow)');
+      if (w.outArrow) p.setAttribute('marker-start', 'url(#dg-arrow-out)');
+      else if (w.both) p.setAttribute('marker-start', 'url(#dg-arrow)');
       if (!w.noArrow) p.setAttribute('marker-end', 'url(#dg-arrow)');
       svg.appendChild(p);
       self.edges.push({ el: p, a: w.a, b: w.b || null,

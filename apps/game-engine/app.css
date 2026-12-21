@@ -356,14 +356,23 @@ body.tex-open{overflow:hidden}
 .tex-help-p{margin:0 0 8px;font-size:12px;line-height:1.45;color:var(--dim)}
 .tex-help-p:last-child{margin-bottom:0}
 .dg-edges{position:absolute;left:0;top:0;pointer-events:none}
-.dg-edges path{fill:none;stroke-width:1.4;opacity:.75}
-.dg-edges path.e-pass{stroke:var(--cyan);opacity:.65}
-.dg-edges path.e-tex{stroke:var(--dim);opacity:.6}
-.dg-edges path.e-buf{stroke:var(--amber);opacity:.55}
-.dg-edges path.e-screen{stroke:var(--ok);opacity:.7}
+/* только прямые пути рёбер: внутренний <path> маркера-стрелки не трогаем,
+   иначе правило заполняет его fill:none и наконечники пропадают */
+.dg-edges>path{fill:none;stroke-width:1.4;opacity:.75}
+.dg-edges>path.e-pass{stroke:var(--cyan);opacity:.65}
+.dg-edges>path.e-tex{stroke:var(--dim);opacity:.6}
+.dg-edges>path.e-buf{stroke:var(--amber);opacity:.55}
+.dg-edges>path.e-screen{stroke:var(--ok);opacity:.7}
 /* ствол шины чуть толще обычной ветки, выделенная связь — ещё толще */
-.dg-edges path.bus{stroke-width:2}
-.dg-edges path.hl{stroke:var(--tx);stroke-width:2.8;opacity:1}
+.dg-edges>path.bus{stroke-width:2}
+/* выделенные связи: ствол шины — яркий сплошной, ветки «едут» как конвейер
+   (штрих бежит от источника к потребителю); на паузе движок — штрих стоит */
+@keyframes dg-flow{to{stroke-dashoffset:-11}}
+.dg-edges>path.hl{stroke:var(--tx);stroke-width:2.8;opacity:1}
+.dg-edges>path.hl:not(.bus){stroke-dasharray:5 6;
+  animation:dg-flow .45s linear infinite}
+.tex-panel.paused .dg-edges>path.hl:not(.bus){animation-play-state:paused}
+@media (prefers-reduced-motion:reduce){.dg-edges>path.hl:not(.bus){animation:none}}
 
 /* узлы в духе нод Blender: шапка с именем и значком, подпись роли, строки
    тумблеров внизу; у текстур — шапка, картинка и подпись */
