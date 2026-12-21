@@ -361,8 +361,9 @@ body.tex-open{overflow:hidden}
 .dg-edges path.e-tex{stroke:var(--dim);opacity:.6}
 .dg-edges path.e-buf{stroke:var(--amber);opacity:.55}
 .dg-edges path.e-screen{stroke:var(--ok);opacity:.7}
-/* связи выбранного узла: и входящие, и исходящие — ярче и толще */
-.dg-edges path.hl{stroke:var(--tx);stroke-width:2.6;opacity:1}
+/* ствол шины чуть толще обычной ветки, выделенная связь — ещё толще */
+.dg-edges path.bus{stroke-width:2}
+.dg-edges path.hl{stroke:var(--tx);stroke-width:2.8;opacity:1}
 
 /* узлы в духе нод Blender: шапка с именем и значком, подпись роли, строки
    тумблеров внизу; у текстур — шапка, картинка и подпись */

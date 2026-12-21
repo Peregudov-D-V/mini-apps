@@ -44,10 +44,14 @@
    ожиданием. Свёрнут раздел — ни одной копии. Сцена не перерисовывается:
    текстуры копируются (copyTextureToBuffer) и раскладываются по пикселям.
 
-   Стрелки не пересекают таблички: каждый отрезок идёт либо по свободной
-   полосе между столбцами (вертикально), либо по короткому плечу от узла до
-   этой полосы (горизонтально). Полоса выбирается так, чтобы плечо не задело
-   ни один узел.
+   Связи разведены шинами (принцип конвейера в Factorio) и не проходят под
+   узлами: у буфера/текстуры один ствол; если следующий справа проход читает
+   её — короткая ветка сразу в него, остальные потребители уходят в шину —
+   горизонтальную дорожку над станцией (верхняя шина) или под ней (нижняя,
+   только рёберные данные: rastEdges* и wire_*), а из шины к проходу идёт
+   вертикальное ответвление в его верхний/нижний край. Связи «проход → его
+   текстуры» остаются короткими ветками вправо. Цвет ствола — по виду
+   источника (буфер/текстура), выделение подсвечивает и ствол, и ветки.
 
    ПРАВИЛО (то же — в README, «Промежуточные текстуры»): новый проход или
    новая текстура — это новый узел в NODES (id, вид, подпись, тумблеры)
@@ -1014,8 +1018,18 @@
     }
     var es = this.edges || [];
     for (var i = 0; i < es.length; i++) {
-      var on = !!sel && (es[i].a === sel || es[i].b === sel);
-      es[i].el.classList.toggle('hl', on);
+      var e = es[i];
+      var on = !!sel && (e.a === sel || e.b === sel);
+      // ствол шины подсвечивается и когда выбран любой её потребитель
+      if (!on && sel && e.trunkOf) {
+        if (e.trunkOf === sel) on = true;
+        else if (e.feeds) {
+          for (var k = 0; k < e.feeds.length; k++) {
+            if (e.feeds[k] === sel) { on = true; break; }
+          }
+        }
+      }
+      e.el.classList.toggle('hl', on);
     }
   };
 
@@ -1191,61 +1205,243 @@
     return 'tex';
   }
 
-  // задевает ли отрезок какой-нибудь узел, кроме тех, что в списке except
-  function blocked(x1, y1, x2, y2, except, rects) {
-    var lx = Math.min(x1, x2), rx = Math.max(x1, x2);
-    var ty = Math.min(y1, y2), by = Math.max(y1, y2);
-    for (var i = 0; i < rects.length; i++) {
-      var r = rects[i];
-      if (except.indexOf(r.id) >= 0) continue;
-      if (rx < r.x - 1 || lx > r.x + r.w + 1) continue;
-      if (by < r.y - 1 || ty > r.y + r.h + 1) continue;
-      return true;
-    }
-    return false;
-  }
-
-  // вертикальная полоса между столбцами k и k+1 (или справа от столбца k)
+  // вертикальная полоса между столбцами k и k+1
   function laneX(k) {
     return PAD + k * (CELL_W + COL_GAP) + CELL_W + COL_GAP / 2;
   }
 
-  // ломаная от a к b по полосе: узел → плечо → полоса → плечо → узел.
-  // Возвращает { pts, lane } или null, если обе полосы чем-то загорожены.
-  function route(e, A, B, rects) {
-    var la = A.col, lb = B.col;
-    var same = la === lb;
-    var sideA = same ? 1 : (lb > la ? 1 : -1);   // 1 — выходим справа, -1 — слева
-    var sideB = same ? 1 : (lb > la ? -1 : 1);   // куда входим: -1 — слева, 1 — справа
+  // источники «рёберных» данных идут в нижнюю шину; остальные — в верхнюю
+  function isEdgeBus(id, kind) {
+    return kind === 'tex' && (/^wire/.test(id) || /^rastEdges/.test(id));
+  }
 
-    // полосы-кандидаты: рядом с целью (короче плечо у цели) и рядом с началом
-    var near, far;
-    if (same) { near = la; far = la; }
-    else if (lb > la) { near = lb - 1; far = la; }
-    else { near = lb; far = la - 1; }
+  // n портов вокруг центра: шаг не больше step и не вылезает из span
+  function spreadPorts(n, center, step, span) {
+    var out = [];
+    if (n <= 0) return out;
+    var st = n > 1 ? Math.min(step, span / (n - 1)) : 0;
+    for (var i = 0; i < n; i++) out.push(center + (i - (n - 1) / 2) * st);
+    return out;
+  }
 
-    var ax = sideA > 0 ? A.x + A.w : A.x;
-    var bx = sideB < 0 ? B.x : B.x + B.w;
-    var ay = A.y + A.h / 2;
-    var by = B.y + B.h / 2;
-    var except = [A.id, B.id];
+  // Связи «шинами» (принцип конвейера в Factorio). У каждого источника
+  // (буфер или текстура) один ствол:
+  //   • если следующий справа проход читает источник — короткая ветка прямо в
+  //     него (развилка уходит из ствола в полосе между столбцами);
+  //   • остальные потребители уходят в шину — горизонтальную дорожку над
+  //     станцией (верхняя шина) или под станцией (нижняя — только рёберные
+  //     данные: rastEdges* и wire_*), а из шины к каждому проходу идёт
+  //     вертикальное ответвление в его верхний/нижний край;
+  //   • связи «проход → его текстуры» остаются короткими ветками вправо.
+  // Так ни одна линия не проходит под узлами: вертикали идут только по пустым
+  // полосам между столбцами, горизонтали — только по полосам шин.
+  // Возвращает список путей для SVG.
+  function planWires(edges, rects, rectById, stageH) {
+    var nodeKind = {}, nodeOrder = {};
+    NODES.forEach(function (n, i) { nodeKind[n.id] = n.kind; nodeOrder[n.id] = i; });
+    function kind(id) { return nodeKind[id] || kindOf(id); }
 
-    var lanes = near === far ? [near] : [near, far];
-    var pts = null, lane = lanes[0];
-    for (var i = 0; i < lanes.length; i++) {
-      var lx = laneX(lanes[i]);
-      if (blocked(ax, ay, lx, ay, except, rects)) continue;
-      if (blocked(lx, by, bx, by, except, rects)) continue;
-      lane = lanes[i];
-      pts = [[ax, ay], [lx, ay], [lx, by], [bx, by]];
-      break;
+    // 1) внутренние связи (проход → его выходные текстуры) и ресурсные
+    var internal = [], resEdges = {};
+    edges.forEach(function (e) {
+      var A = rectById[e.a], B = rectById[e.b];
+      if (!A || !B) return;
+      var ka = kind(e.a), kb = kind(e.b);
+      if (ka === 'pass' && (kb === 'tex' || kb === 'screen')) {
+        internal.push(e);
+      } else if ((ka === 'buf' || ka === 'tex') && kb === 'pass') {
+        if (!resEdges[e.a]) resEdges[e.a] = [];
+        resEdges[e.a].push(e);
+      }
+    });
+    var srcIds = Object.keys(resEdges);
+    srcIds.forEach(function (id) {
+      resEdges[id].sort(function (a, b) { return rectById[a.b].col - rectById[b.b].col; });
+    });
+
+    // 2) прямая ветка в соседний проход, остальное — в шину
+    var info = {}, topSources = [], botSources = [];
+    srcIds.forEach(function (id) {
+      var S = rectById[id], list = resEdges[id];
+      var direct = null, bus = [];
+      if (list.length && rectById[list[0].b].col === S.col + 1) {
+        direct = list[0];
+        bus = list.slice(1);
+      } else {
+        bus = list.slice();
+      }
+      var side = null;
+      if (bus.length) {
+        side = isEdgeBus(id, kind(id)) ? 'bottom' : 'top';
+        // нижняя шина не должна упираться в узел-примечание под проходом
+        if (side === 'bottom') {
+          for (var bi = 0; bi < bus.length; bi++) {
+            var pid = bus[bi].b;
+            for (var ni = 0; ni < NODES.length; ni++) {
+              if (NODES[ni].near === pid) side = 'top';
+            }
+          }
+        }
+        if (side === 'top') topSources.push(id); else botSources.push(id);
+      }
+      info[id] = { direct: direct, bus: bus, side: side };
+    });
+
+    // 3) вертикальные отрезки в полосах между столбцами (своё место каждому)
+    var laneSlots = {}, slotX = {};
+    function addSlot(lane, key) {
+      if (!laneSlots[lane]) laneSlots[lane] = [];
+      laneSlots[lane].push(key);
     }
-    if (!pts) {
-      lane = lanes[0];
-      var lx0 = laneX(lane);
-      pts = [[ax, ay], [lx0, ay], [lx0, by], [bx, by]];
+    var passOuts = {};
+    internal.forEach(function (e) {
+      var key = 'out:' + e.a + '>' + e.b;
+      addSlot(rectById[e.a].col, key);
+      if (!passOuts[e.a]) passOuts[e.a] = [];
+      passOuts[e.a].push(e);
+    });
+    srcIds.forEach(function (id) {
+      var S = rectById[id], inf = info[id];
+      if (inf.direct) { inf.dirKey = 'dir:' + id; addSlot(S.col, inf.dirKey); }
+      if (inf.bus.length) { inf.trunkKey = 'bus:' + id; addSlot(S.col, inf.trunkKey); }
+    });
+    Object.keys(laneSlots).forEach(function (lane) {
+      var slots = laneSlots[lane], cx = laneX(Number(lane));
+      var n = slots.length;
+      var st = n > 1 ? Math.min(8, (COL_GAP - 24) / (n - 1)) : 0;
+      slots.forEach(function (key, i) {
+        slotX[key] = cx + (i - (n - 1) / 2) * st;
+      });
+    });
+
+    // 4) порты входа: слева — прямые ветки, сверху/снизу — ответвления шин
+    var directBy = {}, topBy = {}, botBy = {};
+    srcIds.forEach(function (id) {
+      var inf = info[id];
+      if (inf.direct) {
+        var dpid = inf.direct.b;
+        if (!directBy[dpid]) directBy[dpid] = [];
+        directBy[dpid].push(inf.direct);
+      }
+      for (var i = 0; i < inf.bus.length; i++) {
+        var e = inf.bus[i];
+        var bmap = inf.side === 'bottom' ? botBy : topBy;
+        if (!bmap[e.b]) bmap[e.b] = [];
+        bmap[e.b].push(e);
+      }
+    });
+    var leftPortY = {}, topPortX = {}, botPortX = {};
+    Object.keys(directBy).forEach(function (pid) {
+      var list = directBy[pid], P = rectById[pid];
+      var ys = spreadPorts(list.length, P.y + P.h / 2, 12, Math.max(16, P.h - 24));
+      list.forEach(function (e, i) { leftPortY[e.a + '>' + e.b] = ys[i]; });
+    });
+    function assignPortX(bucket, out) {
+      Object.keys(bucket).forEach(function (pid) {
+        var list = bucket[pid], P = rectById[pid];
+        list.sort(function (a, b) {
+          return (nodeOrder[a.a] - nodeOrder[b.a]) || (a.a < b.a ? -1 : 1);
+        });
+        var xs = spreadPorts(list.length, P.x + P.w / 2, 16, Math.max(24, P.w - 40));
+        list.forEach(function (e, i) { out[e.a + '>' + e.b] = xs[i]; });
+      });
     }
-    return { pts: pts, lane: lane, sideA: sideA, sideB: sideB };
+    assignPortX(topBy, topPortX);
+    assignPortX(botBy, botPortX);
+
+    // 5) дорожки шин: верхняя над станцией, нижняя под станцией
+    var stTop = Infinity, stBot = -Infinity;
+    rects.forEach(function (r) {
+      if (r.col > 0) {
+        if (r.y < stTop) stTop = r.y;
+        if (r.y + r.h > stBot) stBot = r.y + r.h;
+      }
+    });
+    if (!isFinite(stTop)) { stTop = 0; stBot = stageH; }
+    var BUS_STEP = 6;
+    var topY = {}, botY = {};
+    topSources.sort(function (a, b) { return nodeOrder[a] - nodeOrder[b]; });
+    botSources.sort(function (a, b) { return nodeOrder[a] - nodeOrder[b]; });
+    var topBand = Math.max(0, topSources.length - 1) * BUS_STEP;
+    var topStart = stTop - 56 - topBand;
+    if (topStart < PAD + 12) topStart = PAD + 12;
+    topSources.forEach(function (id, i) { topY[id] = topStart + i * BUS_STEP; });
+    var botBand = Math.max(0, botSources.length - 1) * BUS_STEP;
+    var botMax = stageH - PAD - 12 - botBand;
+    var botStart = Math.min(stBot + 56, botMax);
+    if (botStart < PAD + 12) botStart = PAD + 12;
+    botSources.forEach(function (id, i) { botY[id] = botStart + i * BUS_STEP; });
+
+    // 6) пути
+    var paths = [];
+    function add(pts, a, b, cls, opt) {
+      var o = { pts: pts, a: a, b: b || '', cls: 'e-' + cls, both: false };
+      if (opt) {
+        if (opt.noArrow) o.noArrow = true;
+        if (opt.both) o.both = true;
+        if (opt.bus) o.bus = true;
+        if (opt.trunkOf) { o.trunkOf = opt.trunkOf; o.feeds = opt.feeds || []; }
+      }
+      paths.push(o);
+    }
+
+    // проход → его текстуры/экран: короткая ветка вправо в своей полосе
+    Object.keys(passOuts).forEach(function (pid) {
+      var P = rectById[pid];
+      var list = passOuts[pid].slice();
+      list.sort(function (a, b) { return rectById[a.b].y - rectById[b.b].y; });
+      list.forEach(function (e) {
+        var T = rectById[e.b];
+        var lx = slotX['out:' + e.a + '>' + e.b];
+        add([[P.x + P.w, P.y + P.h / 2], [lx, P.y + P.h / 2],
+          [lx, T.y + T.h / 2], [T.x, T.y + T.h / 2]],
+          e.a, e.b, kindOf(e.a), { both: e.both });
+      });
+    });
+
+    // ресурс (буфер/текстура) → проходы: ствол, прямая ветка и шина
+    srcIds.forEach(function (id) {
+      var S = rectById[id], inf = info[id];
+      var sx = S.x + S.w, sy = S.y + S.h / 2;
+      var cls = kindOf(id);
+      var trunkX = inf.trunkKey ? slotX[inf.trunkKey] : 0;
+      var trackY = 0, portMap = null;
+      if (inf.bus.length) {
+        trackY = inf.side === 'top' ? topY[id] : botY[id];
+        portMap = inf.side === 'top' ? topPortX : botPortX;
+        var maxDrop = -Infinity, feeds = [];
+        for (var bi = 0; bi < inf.bus.length; bi++) {
+          var key = inf.bus[bi].a + '>' + inf.bus[bi].b;
+          var dx = portMap[key];
+          if (dx > maxDrop) maxDrop = dx;
+          feeds.push(inf.bus[bi].b);
+        }
+        add([[sx, sy], [trunkX, sy], [trunkX, trackY], [maxDrop, trackY]],
+          id, '', cls, { noArrow: true, bus: true, trunkOf: id, feeds: feeds });
+      }
+      // ветка в соседний проход (развилка сразу у узла)
+      if (inf.direct) {
+        var e = inf.direct, T = rectById[e.b];
+        var dirX = slotX[inf.dirKey];
+        var py = leftPortY[e.a + '>' + e.b];
+        var pts;
+        if (inf.bus.length) {
+          pts = [[trunkX, sy], [dirX, sy], [dirX, py], [T.x, py]];
+        } else {
+          pts = [[sx, sy], [dirX, sy], [dirX, py], [T.x, py]];
+        }
+        add(pts, e.a, e.b, cls, { both: e.both });
+      }
+      // ответвления от шины — вертикально в верхний/нижний край прохода
+      for (var q = 0; q < inf.bus.length; q++) {
+        var be = inf.bus[q], BP = rectById[be.b];
+        var x = portMap[be.a + '>' + be.b];
+        var portY = inf.side === 'top' ? BP.y : BP.y + BP.h;
+        add([[x, trackY], [x, portY]], be.a, be.b, cls, { both: be.both });
+      }
+    });
+
+    return paths;
   }
 
   // ломаная в SVG-путь со скруглёнными углами
@@ -1368,24 +1564,9 @@
     this.bounds = { minX: minX, minY: minY, maxX: maxX, maxY: maxY };
     this.layoutView();
 
-    // разводка: каждая стрелка идёт по своей полосе; полосы и порты раздвигаются,
-    // чтобы линии не ложились друг на друга
-    var plans = [], laneUse = {}, portUse = {};
-    edges.forEach(function (e) {
-      var A = rectById[e.a], B = rectById[e.b];
-      if (!A || !B) return;
-      var r = route(e, A, B, rects);
-      if (!r) return;
-      r.edge = e;
-      plans.push(r);
-      var lk = 'L' + r.lane;
-      laneUse[lk] = (laneUse[lk] || 0) + 1;
-      var ka = e.a + (r.sideA > 0 ? ':r' : ':l');
-      var kb = e.b + (r.sideB < 0 ? ':l' : ':r');
-      portUse[ka] = (portUse[ka] || 0) + 1;
-      portUse[kb] = (portUse[kb] || 0) + 1;
-    });
-    var laneSeen = {}, portSeen = {};
+    // разводка шинами: ствол от узла, прямая ветка в соседний проход и
+    // верхняя/нижняя шины с вертикальными ответвлениями (planWires)
+    var wirePaths = planWires(edges, rects, rectById, H);
 
     var svg = document.createElementNS(NS, 'svg');
     svg.setAttribute('class', 'dg-edges');
@@ -1408,38 +1589,19 @@
     defs.appendChild(marker);
     svg.appendChild(defs);
 
-    plans.forEach(function (r) {
-      var e = r.edge;
-      var lk = 'L' + r.lane;
-      var li = laneSeen[lk] = (laneSeen[lk] || 0);
-      laneSeen[lk] = li + 1;
-      var ldx = (li - (laneUse[lk] - 1) / 2) * 4;
-
-      var ka = e.a + (r.sideA > 0 ? ':r' : ':l');
-      var kb = e.b + (r.sideB < 0 ? ':l' : ':r');
-      var ai = portSeen[ka] = (portSeen[ka] || 0);
-      portSeen[ka] = ai + 1;
-      var bi = portSeen[kb] = (portSeen[kb] || 0);
-      portSeen[kb] = bi + 1;
-      var ay = (portUse[ka] - 1) / 2, by = (portUse[kb] - 1) / 2;
-
-      var pts = r.pts.map(function (q, idx) {
-        if (idx === 0) return [q[0], q[1] + (ai - ay) * 6];
-        if (idx === 1) return [q[0] + ldx, q[1] + (ai - ay) * 6];
-        if (idx === 2) return [q[0] + ldx, q[1] + (bi - by) * 6];
-        return [q[0], q[1] + (bi - by) * 6];
-      });
-
+    wirePaths.forEach(function (w) {
       var p = document.createElementNS(NS, 'path');
-      p.setAttribute('d', pathFrom(pts));
-      p.setAttribute('class', 'e-' + kindOf(e.a));
-      if (e.both) p.setAttribute('marker-start', 'url(#dg-arrow)');
-      p.setAttribute('marker-end', 'url(#dg-arrow)');
+      p.setAttribute('d', pathFrom(w.pts));
+      p.setAttribute('class', w.cls + (w.bus ? ' bus' : ''));
+      if (w.both) p.setAttribute('marker-start', 'url(#dg-arrow)');
+      if (!w.noArrow) p.setAttribute('marker-end', 'url(#dg-arrow)');
       svg.appendChild(p);
-      self.edges.push({ el: p, a: e.a, b: e.b });
+      self.edges.push({ el: p, a: w.a, b: w.b || null,
+        trunkOf: w.trunkOf || null, feeds: w.feeds || null });
     });
 
     stage.insertBefore(svg, stage.firstChild);
+
 
     // текстуры, которых нет на схеме, не прячутся: отдельный пунктирный ряд
     var known = {};
