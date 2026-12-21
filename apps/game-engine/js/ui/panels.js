@@ -9,10 +9,13 @@
   // чтобы композитор браузера, системные окна и меню успевали рисовать
   // auto — включён по умолчанию: без него слабое устройство сразу встаёт
   // v — версия набора настроек: по ней разовая миграция старых значений (см. app.js)
-  // faces — поверхности, edges — общий рубильник линий, под ним группы:
-  //   wirePrims (кубы, конусы, цилиндры, прямоугольники и сферы),
-  //   wireMesh  (рёбра полигональных моделей), wireBoxes (коробки дерева сцены),
-  //   wireModelBvh (отдельный режим отладки: коробки BVH самой модели).
+  // faces — поверхности, edges — общий рубильник линий, под ним компоненты
+  // прохода рёбер (shaders/wire_round.wgsl, wire_poly.wgsl, wire_box.wgsl):
+  //   wireRound (закруглённые линии: сферы, цилиндры, конусы), wirePoly (полигоны:
+  //   кубы, прямоугольники, сетки моделей), wireBox (коробки дерева и BVH модели);
+  //   внутри — прежние группы: wirePrims (каркас примитивов), wireMesh (рёбра
+  //   полигональных моделей), wireBoxes (коробки дерева сцены), wireModelBvh
+  //   (отдельный режим отладки: коробки BVH самой модели).
   // Рубильники проходов (небо, грани, рёбра + группы) и значки запекания шейдеров
   // живут НА СХЕМЕ РЕНДЕРА (js/ui/textures.js): здесь их нет, чтобы не дублировать.
   // Раздел «отладка производительности»: vsync (ждать ли экран), edgePx (отсев
@@ -20,7 +23,8 @@
   // wireNoDepth — отладочные выключатели отсева и теста глубины.
   var GFX_DEFAULTS = { scale: 1, auto: 1, shadows: 1, debug: 0, duty: 1,
     dbgFrame: 1, dbgCam: 1, dbgScene: 1, dbgTree: 1, dbgScreen: 1, dbgGpu: 1, dbgWork: 1,
-    faces: 1, edges: 1, wirePrims: 1, wireMesh: 1, wireBoxes: 0, wireModelBvh: 0,
+    faces: 1, edges: 1, wireRound: 1, wirePoly: 1, wireBox: 1,
+    wirePrims: 1, wireMesh: 1, wireBoxes: 0, wireModelBvh: 0,
     sky: 1, lodCam: 1, lodShadow: 1,
     vsync: 1, edgePx: 2, boxMax: 128, wireMax: 512, wireCull: 1, wireNoDepth: 0,
     v: 5 };
@@ -64,9 +68,10 @@
     { key: 'dbgWork', label: 'game-engine.dbgWork', fb: 'work & auto' }
   ];
 
-  // Переключатели граней, теней и рёбер переехали на узлы схемы рендера
+  // переключатели граней, теней и рёбер переехали на узлы схемы рендера
   // (js/ui/textures.js): небо — узел sky.wgsl, грани и тени — scene.wgsl,
-  // рёбра, их группы и «линии сквозь тела» — wire.wgsl.
+  // компоненты рёбер и сборка — узлы wire_round.wgsl, wire_poly.wgsl,
+  // wire_box.wgsl, wire_merge.wgsl.
 
   // нагрузка на ядро: внутри кадра шейдер всё равно занимает ядро целиком
   // (прервать его нельзя) — ограничиваем долю времени, а не саму работу
@@ -283,7 +288,7 @@
   //     Ядро при этом занято полностью — это режим замера, а не игры.
   //   отсев коротких рёбер — линия короче edgePx пикселей не считается вовсе.
   //   edgePx / boxMax / wireMax — регуляторы пределов для замеров.
-  //   «линии сквозь тела» (wireNoDepth) — тумблер на узле wire.wgsl.
+  //   «линии сквозь тела» (wireNoDepth) — тумблер на узле wire_merge.wgsl.
   Panels.prototype.buildDebug = function (gfx, onChange) {
     var self = this;
     var host = document.getElementById('debug-opts');
@@ -427,6 +432,9 @@
       gfx.sky = 0;
       gfx.objects = 1;
       gfx.edges = 1;
+      gfx.wireRound = 1;
+      gfx.wirePoly = 1;
+      gfx.wireBox = 1;
       gfx.wirePrims = 1;
       gfx.wireMesh = 1;
       gfx.wireBoxes = 1;

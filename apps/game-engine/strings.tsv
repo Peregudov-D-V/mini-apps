@@ -130,9 +130,12 @@ game-engine.wirePrims	primitive wireframe	каркас примитивов
 game-engine.wireMesh	mesh wireframe	рёбра полигональной модели
 game-engine.wireBoxes	tree boxes	коробки дерева
 game-engine.wireModelBvh	model BVH boxes	сетка BVH модели
+game-engine.wireRoundOn	curved lines pass	проход закруглённых линий
+game-engine.wirePolyOn	polygons pass	проход полигонов
+game-engine.wireBoxOn	boxes pass	проход коробок
 game-engine.perfDebug	Debug	Отладка
 game-engine.texPanel	Render diagram	Схема рендера
-game-engine.texNote	the block diagram of the render, left to right: sky.wgsl → sky → scene.wgsl → faces (moving frame and full) → wire.wgsl → edges (moving frame and full) → blit.wgsl → screen. Each pass draws its own textures with its own z-buffer; the full frame on pause is tiled between frames. Click a texture to show it full screen, toggles on shader nodes enable or disable the pass, the badge shows the shader bake state	блок-схема рендера слева направо: sky.wgsl → небо → scene.wgsl → грани (кадр движения и полный) → wire.wgsl → рёбра (кадр движения и полный) → blit.wgsl → экран. Каждый проход рисует свои текстуры со своим z-буфером; полный кадр на паузе копится плитками между кадрами. Клик по текстуре показывает её на весь экран, тумблеры на шейдерах включают и выключают проход, значок показывает состояние сборки шейдера
+game-engine.texNote	the block diagram of the render, left to right: sky.wgsl → sky → scene.wgsl → faces (moving frame and full) → wire_round.wgsl, wire_poly.wgsl, wire_box.wgsl → component textures → wire_merge.wgsl → edges (moving frame and full) → blit.wgsl → screen. Each pass draws its own textures with its own z-buffer; the full frame on pause is tiled between frames. Click a texture to show it full screen, toggles on shader nodes enable or disable the pass, the badge shows the shader bake state	блок-схема рендера слева направо: sky.wgsl → небо → scene.wgsl → грани (кадр движения и полный) → wire_round.wgsl, wire_poly.wgsl, wire_box.wgsl → текстуры компонентов → wire_merge.wgsl → рёбра (кадр движения и полный) → blit.wgsl → экран. Каждый проход рисует свои текстуры со своим z-буфером; полный кадр на паузе копится плитками между кадрами. Клик по текстуре показывает её на весь экран, тумблеры на шейдерах включают и выключают проход, значок показывает состояние сборки шейдера
 game-engine.texHint	when open the section fills the screen. Drag the field with the left mouse button on empty space: the boundary is when the outermost node reaches the middle of the field; the mouse wheel zooms the field around the cursor (0.4×–2×). The main view window sits in the top-right corner and is resized by its bottom-left corner. Images refresh on every drawn frame: one readback per frame, only while this section is open (folded — no copies at all). Click a texture to show it full screen instead of the final frame; click it again or the screen node to go back	в раскрытом виде раздел занимает весь экран. Поле двигается левой кнопкой мыши по пустому месту: граница — когда самый крайний узел доведён до середины поля; колесо мыши меняет масштаб поля к курсору (0.4×–2×). Окно основного вида стоит в правом верхнем углу, размер меняется за левый нижний угол. Картинки обновляются каждый отрисованный кадр: одно чтение на кадр и только пока раздел раскрыт (свёрнут — ни одной копии). Клик по текстуре показывает её на весь экран вместо финального кадра; повторный клик или узел «экран» возвращает финальный кадр
 game-engine.texRefresh	Read all again	Прочитать заново
 game-engine.texHelp	about the diagram	о схеме
@@ -163,7 +166,10 @@ game-engine.tfPrevFull	previous full frame	прошлый полный кадр
 game-engine.tfFrame	frame	кадр
 game-engine.tfSkyPass	sky: gradient, sun, stars	небо: градиент, солнце, звёзды
 game-engine.tfScenePass	faces: colour + sky mask, z-buffer	грани: цвет + маска неба, z-буфер
-game-engine.tfWirePass	edges: colour + sky mask, own z-buffer	рёбра: цвет + маска неба, свой z-буфер
+game-engine.tfWireRoundPass	curved lines: rings and silhouettes of spheres and bodies of revolution	закруглённые линии: кольца и силуэты сфер и тел вращения
+game-engine.tfWirePolyPass	polygons: cubes, rectangles, mesh edges	полигоны: кубы, прямоугольники, рёбра сеток
+game-engine.tfWireBoxPass	boxes: scene tree boxes and model BVH boxes	коробки: коробки дерева сцены и сетка BVH модели
+game-engine.tfWireMergePass	assembly of edges: best cover of the three components, own z-buffer	сборка рёбер: лучшее покрытие из трёх компонентов, свой z-буфер
 game-engine.tfFillPass	fill: grid points, pass by pass	наполнение: точки решётки, проход за проходом
 game-engine.tfMergePass	merge fill points into the full frame	слияние точек наполнения в полный кадр
 game-engine.tfPresentPass	assembly: faces + edges + sky by z and masks	сборка: грани + рёбра + небо по z и маскам
@@ -194,6 +200,18 @@ game-engine.texFaces	faces: colour + sky mask (moving frame)	грани: цве�
 game-engine.texFacesZ	faces: distance, z-buffer (moving frame)	грани: расстояние, z-буфер (кадр движения)
 game-engine.texWire	edges: colour x cover + sky mask (moving frame)	рёбра: цвет × покрытие + маска неба (кадр движения)
 game-engine.texWireZ	edges: distance, z-buffer (moving frame)	рёбра: расстояние, z-буфер (кадр движения)
+game-engine.texWireRound	curved lines: colour x cover + sky mask (moving frame)	закруглённые линии: цвет × покрытие + маска неба (кадр движения)
+game-engine.texWireRoundZ	curved lines: distance, z-buffer (moving frame)	закруглённые линии: расстояние, z-буфер (кадр движения)
+game-engine.texWirePoly	polygons: colour x cover + sky mask (moving frame)	полигоны: цвет × покрытие + маска неба (кадр движения)
+game-engine.texWirePolyZ	polygons: distance, z-buffer (moving frame)	полигоны: расстояние, z-буфер (кадр движения)
+game-engine.texWireBox	boxes: colour x cover + sky mask (moving frame)	коробки: цвет × покрытие + маска неба (кадр движения)
+game-engine.texWireBoxZ	boxes: distance, z-buffer (moving frame)	коробки: расстояние, z-буфер (кадр движения)
+game-engine.texWireRoundFull	curved lines: colour x cover + sky mask (full frame)	закруглённые линии: цвет × покрытие + маска неба (полный кадр)
+game-engine.texWireRoundZFull	curved lines: distance, z-buffer (full frame)	закруглённые линии: расстояние, z-буфер (полный кадр)
+game-engine.texWirePolyFull	polygons: colour x cover + sky mask (full frame)	полигоны: цвет × покрытие + маска неба (полный кадр)
+game-engine.texWirePolyZFull	polygons: distance, z-buffer (full frame)	полигоны: расстояние, z-буфер (полный кадр)
+game-engine.texWireBoxFull	boxes: colour x cover + sky mask (full frame)	коробки: цвет × покрытие + маска неба (полный кадр)
+game-engine.texWireBoxZFull	boxes: distance, z-buffer (full frame)	коробки: расстояние, z-буфер (полный кадр)
 game-engine.texFacesFull	faces: colour + sky mask (full frame, pause)	грани: цвет + маска неба (полный кадр, пауза)
 game-engine.texFacesZFull	faces: distance, z-buffer (full frame)	грани: расстояние, z-буфер (полный кадр)
 game-engine.texWireFull	edges: colour x cover + sky mask (full frame)	рёбра: цвет × покрытие + маска неба (полный кадр)
@@ -226,12 +244,12 @@ game-engine.bufNodeAux	tree aux · storage	дерево: aux · storage
 game-engine.bufParams	params · uniform	params · uniform
 game-engine.bufView	view · uniform	view · uniform
 game-engine.bufService	service · staging	служебные · staging
-game-engine.bufPrimRole	binding 1 · read by scene.wgsl and wire.wgsl	binding 1 · читают scene.wgsl и wire.wgsl
-game-engine.bufCsgRole	binding 2 · read by scene.wgsl and wire.wgsl	binding 2 · читают scene.wgsl и wire.wgsl
-game-engine.bufModelsRole	binding 3 · read by scene.wgsl and wire.wgsl	binding 3 · читают scene.wgsl и wire.wgsl
-game-engine.bufWiresRole	binding 4 · read by scene.wgsl and wire.wgsl	binding 4 · читают scene.wgsl и wire.wgsl
-game-engine.bufNodesRole	binding 5 · read by scene.wgsl and wire.wgsl	binding 5 · читают scene.wgsl и wire.wgsl
-game-engine.bufNodeAuxRole	binding 6 · read by scene.wgsl and wire.wgsl	binding 6 · читают scene.wgsl и wire.wgsl
+game-engine.bufPrimRole	binding 1 · read by scene.wgsl and wire_*.wgsl	binding 1 · читают scene.wgsl и wire_*.wgsl
+game-engine.bufCsgRole	binding 2 · read by scene.wgsl	binding 2 · читает scene.wgsl
+game-engine.bufModelsRole	binding 3 · read by scene.wgsl and wire_*.wgsl	binding 3 · читают scene.wgsl и wire_*.wgsl
+game-engine.bufWiresRole	binding 4 · read by scene.wgsl and wire_*.wgsl	binding 4 · читают scene.wgsl и wire_*.wgsl
+game-engine.bufNodesRole	binding 5 · read by scene.wgsl and wire_*.wgsl	binding 5 · читают scene.wgsl и wire_*.wgsl
+game-engine.bufNodeAuxRole	binding 6 · read by scene.wgsl and wire_*.wgsl	binding 6 · читают scene.wgsl и wire_*.wgsl
 game-engine.bufParamsRole	binding 0 · read by every pass	binding 0 · читают все проходы
 game-engine.bufViewRole	binding 7 · read by blit.wgsl	binding 7 · читает blit.wgsl
 game-engine.bufServiceRole	no bindings: timestamps and preview readback	вне привязок: метки времени и чтение миниатюр

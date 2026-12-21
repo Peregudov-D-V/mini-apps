@@ -54,7 +54,7 @@
   // Версия ЭТОГО файла. Поднимается вместе с app.json: страница сравнивает её
   // с версией на сервере и, если они разные, значит в браузере остался старый
   // код из кеша — тогда кеш чистится и страница перезагружается сама (syncBuild).
-  var BUILD = '1.48.0';
+  var BUILD = '1.49.0';
 
   // какие старые ползунки переехали в сцену-стенд при миграции
   var LEGACY_SCENE_KEYS = ['sunHeight', 'speed', 'exposure'];
@@ -119,13 +119,20 @@
     GE.Store.drop('settings');
   }
 
-  // Есть ли что рисовать рёбрами (общий рубильник + хоть одна группа).
-  // То же правило, что в js/scene/pack.js → counts.w биты 1–4.
+  // Есть ли что рисовать рёбрами (общий рубильник + хоть один вид тел + хоть один
+  // запущенный компонент). То же правило, что в js/scene/pack.js → counts.w биты 1–4, 7–9.
   function wireWanted() {
     if (!gfx || !(gfx.edges > 0.5)) return false;
-    return (gfx.wirePrims === undefined || gfx.wirePrims > 0.5) ||
-      (gfx.wireMesh === undefined || gfx.wireMesh > 0.5) || (gfx.wireBoxes > 0.5) ||
-      (gfx.wireModelBvh > 0.5);
+    var prims = gfx.wirePrims === undefined || gfx.wirePrims > 0.5;
+    var mesh = gfx.wireMesh === undefined || gfx.wireMesh > 0.5;
+    var boxes = gfx.wireBoxes > 0.5;
+    var bvh = gfx.wireModelBvh > 0.5;
+    var round = gfx.wireRound === undefined || gfx.wireRound > 0.5;
+    var poly = gfx.wirePoly === undefined || gfx.wirePoly > 0.5;
+    var box = gfx.wireBox === undefined || gfx.wireBox > 0.5;
+    var shapes = prims || mesh || boxes || bvh;
+    var comps = (round && prims) || (poly && (prims || mesh)) || (box && (boxes || bvh));
+    return shapes && comps;
   }
 
   // ---- настройки рендера поменялись: масштаб кадра и замеры заново ----
@@ -239,7 +246,8 @@
       var gsText = '';
       if (gs) {
         var gparts = [];
-        var gnames = [['sky', 'sky'], ['scene', 'scene'], ['wire', 'wire'], ['present', 'blit']];
+        var gnames = [['sky', 'sky'], ['scene', 'scene'], ['wireRound', 'round'],
+          ['wirePoly', 'poly'], ['wireBox', 'box'], ['wireMerge', 'merge'], ['present', 'blit']];
         for (var gi = 0; gi < gnames.length; gi++) {
           var gd = gs[gnames[gi][0]];
           if (gd) gparts.push(gnames[gi][1] + ' ' + Math.round(gd.share) + '%');
@@ -581,7 +589,8 @@
 
     // тексты шейдеров — сразу и параллельно, пока страница ещё собирается
     GE.preloadShaders(['./shaders/blit.wgsl', './shaders/sky.wgsl',
-      './shaders/scene.wgsl', './shaders/wire.wgsl', './shaders/primitives.wgsl',
+      './shaders/scene.wgsl', './shaders/wire_round.wgsl', './shaders/wire_poly.wgsl',
+      './shaders/wire_box.wgsl', './shaders/wire_merge.wgsl', './shaders/primitives.wgsl',
       './shaders/data.wgsl', './shaders/wires.wgsl',
       './shaders/common.wgsl', './shaders/params.wgsl']);
 
@@ -719,7 +728,9 @@
     renderer.onBake = function (which, state, ms) {
       texPanel.setBake(which, state, ms);
       if (state !== 'fail') return;
-      var key = which === 'scene' ? 'faces' : (which === 'sky' ? 'sky' : 'edges');
+      var key = which === 'scene' ? 'faces' : (which === 'sky' ? 'sky' :
+        which === 'wireMerge' ? 'edges' : which === 'wireRound' ? 'wireRound' :
+          which === 'wirePoly' ? 'wirePoly' : 'wireBox');
       if (gfx[key] > 0.5) {
         gfx[key] = 0;
         panels.saveGfx(gfx);

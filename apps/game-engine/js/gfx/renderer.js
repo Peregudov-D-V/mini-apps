@@ -5,12 +5,16 @@
    Слои кадра живут в своих текстурах (экран между кадрами ничего не помнит):
      грани  — texDyn/texTDyn — цвет+маска неба и расстояния (r32float), размер
               = полотно × масштаб (кадр движения);
-     рёбра  — texWireDyn/texTWireDyn — свой цвет+маска неба и свой z-буфер;
-     полные — texFull/texTFull/texWireFull/texTWireFull : те же четыре текстуры
-              в полном разрешении. Их наполняют те же проходы на паузе, плитками
-              (setScissorRect): одна плитка за кадр, кадр за кадром — текстура
-              накапливает результат МЕЖДУ КАДРАМИ. Сначала в полные текстуры
-              растягивается кадр движения (подложка);
+     рёбра  — проход разделён на три компонента (shaders/wire_round.wgsl,
+              wire_poly.wgsl, wire_box.wgsl) и сборку (wire_merge.wgsl):
+              у каждого компонента свои текстуры (texRoundDyn/texPolyDyn/texBoxDyn
+              и их z-буферы; полные — *Full/*ZFull), сборка пишет итоговый слой
+              texWireDyn/texTWireDyn (цвет+маска неба и свой z-буфер);
+     полные — texFull/texTFull/texWireFull/texTWireFull и полные текстуры
+              компонентов: те же слои в полном разрешении. Их наполняют те же
+              проходы на паузе, плитками (setScissorRect): одна плитка за кадр,
+              кадр за кадром — текстура накапливает результат МЕЖДУ КАДРАМИ.
+              Сначала в полные текстуры растягивается кадр движения (подложка);
      небо   — skyTex — готовая картинка, обновляется по требованию
               (камера / солнце / размер слоя).
 
@@ -21,8 +25,9 @@
 
   var PARAMS_FLOATS = 64;   // 64 × f32 = 256 Б, см. shaders/params.wgsl
   // стадии кадра для меток времени GPU: у каждой свой проход (и узел схемы):
-  // sky.wgsl, scene.wgsl, wire.wgsl, blit.wgsl (сборка на экран)
-  var TIMING_STAGES = ['sky', 'scene', 'wire', 'present'];
+  // sky.wgsl, scene.wgsl, wire_round.wgsl, wire_poly.wgsl, wire_box.wgsl,
+  // wire_merge.wgsl, blit.wgsl (сборка на экран)
+  var TIMING_STAGES = ['sky', 'scene', 'wireRound', 'wirePoly', 'wireBox', 'wireMerge', 'present'];
   var PARAMS_TIME = 3;      // индекс игрового времени в значениях кадра (см. pack.js)
   var PARAMS_MASK = 48;     // .x шаг решётки (1 — весь кадр), .y и .z — смещение
   var PRIM_FLOATS = 32;     // примитив = 8 vec4f = 128 Б, см. shaders/primitives.wgsl
@@ -41,6 +46,22 @@
   // задаёт ползунок «предел каркасов» в отладочном разделе (по умолчанию 512).
   var WIRE_MAX = 1024;
   var WIRE_FLOATS = 24;
+  // Проход рёбер разделён на три компонента и сборку (shaders/wire_*.wgsl):
+  //   round — закруглённые линии (сферы, кольца и обводки тел вращения);
+  //   poly  — полигоны (кубы, прямоугольники, рёбра сеток моделей);
+  //   box   — коробки (коробки дерева сцены и сетка BVH модели);
+  //   merge — соединение трёх выходов в итоговый слой рёбер (wire / wireZ).
+  // У каждого свой пайплайн, свои текстуры (кадр движения и полный), свой значок
+  // сборки на схеме и свои биты в counts.w (7 — round, 8 — poly, 9 — box).
+  var WIRE_PARTS = ['round', 'poly', 'box'];
+  var WIRE_BAKE = { round: 'wireRound', poly: 'wirePoly', box: 'wireBox', merge: 'wireMerge' };
+  var WIRE_URLS = {
+    round: './shaders/wire_round.wgsl',
+    poly: './shaders/wire_poly.wgsl',
+    box: './shaders/wire_box.wgsl',
+    merge: './shaders/wire_merge.wgsl'
+  };
+  var WIRE_CAP = { round: 'Round', poly: 'Poly', box: 'Box' };
   // дерево коробок: узел = 4 vec4 (см. shaders/primitives.wgsl → traceScene):
   //   [(начало.xyz относительно корня сцены), глубина], [(размер.xyz), вид],
   //   [детейBase, детей, программаBase, программа], [объектовBase, объектов, цвет, 0]
@@ -198,17 +219,22 @@
     // Запекание шейдеров: у неба, тел и рёбер своё состояние — 'idle' | 'baking' | 'ok' | 'fail'.
     // По нему узел схемы рисует значок: печётся / готов / провал.
     this.bake = { sky: { state: 'idle', ms: 0 }, scene: { state: 'idle', ms: 0 },
-                  wire: { state: 'idle', ms: 0 } };
+                  wireRound: { state: 'idle', ms: 0 }, wirePoly: { state: 'idle', ms: 0 },
+                  wireBox: { state: 'idle', ms: 0 }, wireMerge: { state: 'idle', ms: 0 } };
     this.onBake = null;
     this.sceneUrl = './shaders/scene.wgsl';
-    this.wireUrl = './shaders/wire.wgsl';
-    this.wirePipe = null;        // проход линий (собирается по требованию, один раз)
-    this.wireFailed = false;
-    this.wireBaking = false;
-    this.wireGroupDyn = null;
-    this.wireGroupFull = null;
+    // проходы рёбер: три компонента + сборка, у каждого свой пайплайн и своё состояние
+    this.wirePipe = {};          // 'round' | 'poly' | 'box' | 'merge' -> пайплайн
+    this.wireFailed = {};        // который не собрался (пробуем ещё раз через retryScene)
+    this.wireBaking = {};        // который собирается прямо сейчас
+    this.wireCompGroupDyn = {};  // группы компонентов: буферы сцены + z-буфер граней
+    this.wireCompGroupFull = {};
+    this.wireMergeGroupDyn = null;   // группы сборки: текстуры трёх компонентов
+    this.wireMergeGroupFull = null;
     this.wireBGL = null;
     this.wireLayout = null;
+    this.wireMergeBGL = null;
+    this.wireMergeLayout = null;
 
     this.viewParams = new Float32Array(4);   // показ буфера расстояний: lmin, lspan (shaders/blit.wgsl → View)
 
@@ -279,9 +305,10 @@
       bindGroupLayouts: [this.sceneBGL]
     });
 
-    // Раскладка прохода ЛИНИЙ (shaders/wire.wgsl): те же буферы сцены, но вместо
-    // неба — буфер расстояний. Сама раскладка статична, поэтому линии — ОДИН пайплайн,
-    // без вариантов: какие рубильники включены, решается в шейдере на кадр.
+    // Раскладка компонентов рёбер (shaders/wire_round.wgsl, wire_poly.wgsl,
+    // wire_box.wgsl): те же буферы сцены, но вместо неба — буфер расстояний.
+    // Раскладка статична, поэтому у каждого компонента один пайплайн без вариантов:
+    // какие рубильники включены, решается в шейдере на кадр.
     this.wireBGL = device.createBindGroupLayout({
       label: 'wire',
       entries: [
@@ -352,6 +379,21 @@
     this.viewDepthBGL = device.createBindGroupLayout({
       label: 'view depth',
       entries: [texEntry(4, 'unfilterable-float'), uniEntry(7)]
+    });
+    // Раскладка СБОРКИ рёбер (shaders/wire_merge.wgsl): только шесть текстур
+    // компонентов — пара «цвет+маска и расстояние» на каждый (round, poly, box).
+    // Параметров у сборки нет: компоненты уже отсеяли линии за первой поверхностью.
+    this.wireMergeBGL = device.createBindGroupLayout({
+      label: 'wire merge',
+      entries: [
+        texEntry(0, 'unfilterable-float'), texEntry(1, 'unfilterable-float'),
+        texEntry(2, 'unfilterable-float'), texEntry(3, 'unfilterable-float'),
+        texEntry(4, 'unfilterable-float'), texEntry(5, 'unfilterable-float')
+      ]
+    });
+    this.wireMergeLayout = device.createPipelineLayout({
+      label: 'wire merge',
+      bindGroupLayouts: [this.wireMergeBGL]
     });
     this.presentLayout = device.createPipelineLayout({ label: 'present', bindGroupLayouts: [this.presentBGL] });
     this.copyLayout = device.createPipelineLayout({ label: 'copy', bindGroupLayouts: [this.copyBGL] });
@@ -684,10 +726,16 @@
       this.setBake('scene', 'idle');
     }
     if (this.scenePipe) this.setBake('scene', 'ok', this.bake.scene.ms);
-    if (this.wireFailed) {
-      this.wireFailed = false;
-      this.wirePipe = null;
-      this.setBake('wire', 'idle');
+    var wparts = WIRE_PARTS.concat(['merge']);
+    for (var wi = 0; wi < wparts.length; wi++) {
+      var which = wparts[wi];
+      var bake = WIRE_BAKE[which];
+      if (this.wireFailed[which]) {
+        this.wireFailed[which] = false;
+        this.wirePipe[which] = null;
+        this.setBake(bake, 'idle');
+      }
+      if (this.wirePipe[which]) this.setBake(bake, 'ok', this.bake[bake].ms);
     }
     this.forceDraw();
   };
@@ -709,26 +757,29 @@
     return null;
   };
 
-  // ---- проход линий (shaders/wire.wgsl) ----------------------------------
+  // ---- проходы рёбер (shaders/wire_*.wgsl) --------------------------------
 
-  // Один пайплайн, без вариантов: какие группы линий включены, решается
-  // в шейдере на кадр (counts.w). Собирается по требованию — если все три
-  // галочки выключены, его никто не попросит.
-  Renderer.prototype.addWirePass = function () {
-    if (this.wirePipe || this.wireFailed || this.wireBaking) return;
+  // Один пайплайн на компонент (round / poly / box) и один на сборку (merge),
+  // без вариантов: какие группы линий включены, решается на кадр (counts.w и биты
+  // прохода в counts.w). Собирается по требованию — выключенный компонент не
+  // компилируется вовсе, а включённый после отказа пробует ещё раз через retryScene.
+  Renderer.prototype.addWirePass = function (which) {
+    if (this.wirePipe[which] || this.wireFailed[which] || this.wireBaking[which]) return;
     var self = this;
     var device = this.device;
-    this.wireBaking = true;
+    var bake = WIRE_BAKE[which];
+    var name = 'wire_' + which + '.wgsl';
+    this.wireBaking[which] = true;
     var t0 = nowMs();
-    self.setBake('wire', 'baking');
-    GE.loadShader(self.wireUrl, {}).then(function (code) {
-      return GE.shaderModule(device, code, 'wire.wgsl');
+    self.setBake(bake, 'baking');
+    GE.loadShader(WIRE_URLS[which], {}).then(function (code) {
+      return GE.shaderModule(device, code, name);
     }).then(function (module) {
-      return GE.assertCompiles(module, 'wire.wgsl', true).then(function () { return module; });
+      return GE.assertCompiles(module, name, true).then(function () { return module; });
     }).then(function (module) {
       return self.createPipeline({
-        label: 'wire',
-        layout: self.wireLayout,
+        label: 'wire ' + which,
+        layout: which === 'merge' ? self.wireMergeLayout : self.wireLayout,
         vertex: { module: module, entryPoint: 'vs_main' },
         fragment: {
           module: module, entryPoint: 'fs_main',
@@ -738,20 +789,20 @@
         primitive: { topology: 'triangle-list' }
       });
     }).then(function (pipe) {
-      self.wirePipe = pipe;
-      self.wireBaking = false;
-      self.setBake('wire', 'ok', nowMs() - t0);
+      self.wirePipe[which] = pipe;
+      self.wireBaking[which] = false;
+      self.setBake(bake, 'ok', nowMs() - t0);
       self.forceDraw();            // пайплайн готов позже кадра — перерисовать
     }).catch(function (err) {
-      self.wireBaking = false;
-      self.wireFailed = true;
-      self.setBake('wire', 'fail', nowMs() - t0);
-      console.error('[wire] шейдер не собрался', err);
+      self.wireBaking[which] = false;
+      self.wireFailed[which] = true;
+      self.setBake(bake, 'fail', nowMs() - t0);
+      console.error('[wire ' + which + '] шейдер не собрался', err);
       GE.gpuFail('shader', err, { soft: true });
     });
   };
 
-  // Группа привязок прохода линий: буферы сцены + буфер расстояний нужного размера.
+  // Группа привязок компонента рёбер: буферы сцены + буфер расстояний нужного размера.
   Renderer.prototype.createWireGroup = function (view) {
     if (!this.wireBGL || !this.uniformBuffer || !view) return null;
     return this.device.createBindGroup({
@@ -770,11 +821,34 @@
     });
   };
 
-  // Две группы — по одному набору расстояний граней: кадр движения и полный кадр.
-  // Проход рёбер читает z-буфер граней того же размера, в который пишет сам.
+  // Группа сборки рёбер: шесть текстур трёх компонентов нужного набора (dyn/full).
+  Renderer.prototype.createWireMergeGroup = function (set) {
+    if (!this.wireMergeBGL || !this.viewRoundDyn) return null;
+    var suf = set === 'full' ? 'Full' : 'Dyn';
+    return this.device.createBindGroup({
+      label: 'wire merge bindings',
+      layout: this.wireMergeBGL,
+      entries: [
+        { binding: 0, resource: this['viewRound' + suf] },
+        { binding: 1, resource: this['viewRoundZ' + suf] },
+        { binding: 2, resource: this['viewPoly' + suf] },
+        { binding: 3, resource: this['viewPolyZ' + suf] },
+        { binding: 4, resource: this['viewBox' + suf] },
+        { binding: 5, resource: this['viewBoxZ' + suf] }
+      ]
+    });
+  };
+
+  // Группы по размеру набора: кадр движения и полный кадр. Компоненты читают
+  // z-буфер граней того же размера, в который пишут; сборка — текстуры компонентов.
   Renderer.prototype.refreshWireGroups = function () {
-    this.wireGroupDyn = this.createWireGroup(this.viewTDyn);
-    this.wireGroupFull = this.createWireGroup(this.viewTFull);
+    for (var i = 0; i < WIRE_PARTS.length; i++) {
+      var which = WIRE_PARTS[i];
+      this.wireCompGroupDyn[which] = this.createWireGroup(this.viewTDyn);
+      this.wireCompGroupFull[which] = this.createWireGroup(this.viewTFull);
+    }
+    this.wireMergeGroupDyn = this.createWireMergeGroup('dyn');
+    this.wireMergeGroupFull = this.createWireMergeGroup('full');
   };
 
   Renderer.prototype.createSceneGroup = function () {
@@ -813,6 +887,24 @@
     this.texTFull = null; this.viewTFull = null;
     this.texWireFull = null; this.viewWireFull = null;
     this.texTWireFull = null; this.viewTWireFull = null;
+    // текстуры рёбер: компоненты (round/poly/box) и итоговый слой одинаково —
+    // цвет+маска и расстояния, кадр движения и полный
+    var extra = [];
+    for (var wc = 0; wc < WIRE_PARTS.length; wc++) {
+      var capd = WIRE_CAP[WIRE_PARTS[wc]];
+      extra.push(this['tex' + capd + 'Dyn'], this['tex' + capd + 'ZDyn'],
+        this['tex' + capd + 'Full'], this['tex' + capd + 'ZFull']);
+    }
+    for (var we = 0; we < extra.length; we++) {
+      try { if (extra[we]) extra[we].destroy(); } catch (e) {}
+    }
+    for (var wv = 0; wv < WIRE_PARTS.length; wv++) {
+      var capv = WIRE_CAP[WIRE_PARTS[wv]];
+      this['tex' + capv + 'Dyn'] = null; this['view' + capv + 'Dyn'] = null;
+      this['tex' + capv + 'ZDyn'] = null; this['view' + capv + 'ZDyn'] = null;
+      this['tex' + capv + 'Full'] = null; this['view' + capv + 'Full'] = null;
+      this['tex' + capv + 'ZFull'] = null; this['view' + capv + 'ZFull'] = null;
+    }
     if (this.pvBuf) { try { this.pvBuf.destroy(); } catch (e) {} }
     this.pvBuf = null; this.pvSize = 0;
     if (this.skyTex) { try { this.skyTex.destroy(); } catch (e) {} }
@@ -823,10 +915,12 @@
     this.presentPipeline = null; this.presentSkyPipeline = null;
     this.viewDepthPipeline = null; this.skyPipeline = null; this.skyBaking = false;
     this.timing = null;
-    this.wirePipe = null; this.wireFailed = false; this.wireBaking = false;
-    this.wireGroupDyn = null; this.wireGroupFull = null;
+    this.wirePipe = {}; this.wireFailed = {}; this.wireBaking = {};
+    this.wireCompGroupDyn = {}; this.wireCompGroupFull = {};
+    this.wireMergeGroupDyn = null; this.wireMergeGroupFull = null;
     this.bake = { sky: { state: 'idle', ms: 0 }, scene: { state: 'idle', ms: 0 },
-                  wire: { state: 'idle', ms: 0 } };
+                  wireRound: { state: 'idle', ms: 0 }, wirePoly: { state: 'idle', ms: 0 },
+                  wireBox: { state: 'idle', ms: 0 }, wireMerge: { state: 'idle', ms: 0 } };
   };
 
   // ---- нарочная поломка: проверка того, что сбой виден, а перезапуск работает ----
@@ -913,7 +1007,7 @@
       }),
       busy: false,
       ms: null,
-      stages: null,      // { sky:{ms,share}, scene:…, wire:…, present:… } последнего чтения
+      stages: null,      // { sky:{ms,share}, scene:…, wireRound:…, wireMerge:…, present:… } последнего чтения
       used: {},          // какие стадии писали метки в текущей команде
       readUsed: {},      // флаги стадий именно той команды, что сейчас читается
       tick: 0
@@ -1113,7 +1207,8 @@
   }
 
   // текстуры кадров: пересоздаются, только когда действительно поменялся размер.
-  // Набор из четырёх текстур на слой (грани и рёбра): цвет+маска неба и расстояния.
+  // На слой — пара текстур (цвет+маска неба и расстояния); у рёбер та же пара есть
+  // у каждого компонента (round/poly/box) и у итогового слоя (merge).
   Renderer.prototype.ensureTextures = function () {
     var d = this.device, f = this.format;
 
@@ -1123,6 +1218,11 @@
     if (dynNew) {
       var oldD = [this.texDyn, this.texTDyn, this.texWireDyn, this.texTWireDyn];
       for (var a = 0; a < oldD.length; a++) { try { if (oldD[a]) oldD[a].destroy(); } catch (e) {} }
+      for (var wa = 0; wa < WIRE_PARTS.length; wa++) {
+        var capa = WIRE_CAP[WIRE_PARTS[wa]];
+        var oldA = [this['tex' + capa + 'Dyn'], this['tex' + capa + 'ZDyn']];
+        for (var ab = 0; ab < oldA.length; ab++) { try { if (oldA[ab]) oldA[ab].destroy(); } catch (e) {} }
+      }
       this.texDyn = tex(d, 'faces (dynamic): colour + mask', this.dynW, this.dynH, f);
       this.viewDyn = this.texDyn.createView();
       this.texTDyn = tex(d, 'faces (dynamic): distances', this.dynW, this.dynH, this.distFormat);
@@ -1131,11 +1231,24 @@
       this.viewWireDyn = this.texWireDyn.createView();
       this.texTWireDyn = tex(d, 'edges (dynamic): distances', this.dynW, this.dynH, this.distFormat);
       this.viewTWireDyn = this.texTWireDyn.createView();
+      for (var wi = 0; wi < WIRE_PARTS.length; wi++) {
+        var parti = WIRE_PARTS[wi];
+        var capi = WIRE_CAP[parti];
+        this['tex' + capi + 'Dyn'] = tex(d, 'wire ' + parti + ' (dynamic): colour + mask', this.dynW, this.dynH, f);
+        this['view' + capi + 'Dyn'] = this['tex' + capi + 'Dyn'].createView();
+        this['tex' + capi + 'ZDyn'] = tex(d, 'wire ' + parti + ' (dynamic): distances', this.dynW, this.dynH, this.distFormat);
+        this['view' + capi + 'ZDyn'] = this['tex' + capi + 'ZDyn'].createView();
+      }
     }
 
     if (fullNew) {
       var oldF = [this.texFull, this.texTFull, this.texWireFull, this.texTWireFull];
       for (var b = 0; b < oldF.length; b++) { try { if (oldF[b]) oldF[b].destroy(); } catch (e) {} }
+      for (var wb = 0; wb < WIRE_PARTS.length; wb++) {
+        var capb = WIRE_CAP[WIRE_PARTS[wb]];
+        var oldB = [this['tex' + capb + 'Full'], this['tex' + capb + 'ZFull']];
+        for (var bb = 0; bb < oldB.length; bb++) { try { if (oldB[bb]) oldB[bb].destroy(); } catch (e) {} }
+      }
       this.texFull = tex(d, 'faces (full): colour + mask', this.fullW, this.fullH, f);
       this.viewFull = this.texFull.createView();
       this.texTFull = tex(d, 'faces (full): distances', this.fullW, this.fullH, this.distFormat);
@@ -1144,6 +1257,14 @@
       this.viewWireFull = this.texWireFull.createView();
       this.texTWireFull = tex(d, 'edges (full): distances', this.fullW, this.fullH, this.distFormat);
       this.viewTWireFull = this.texTWireFull.createView();
+      for (var wf = 0; wf < WIRE_PARTS.length; wf++) {
+        var partf = WIRE_PARTS[wf];
+        var capf = WIRE_CAP[partf];
+        this['tex' + capf + 'Full'] = tex(d, 'wire ' + partf + ' (full): colour + mask', this.fullW, this.fullH, f);
+        this['view' + capf + 'Full'] = this['tex' + capf + 'Full'].createView();
+        this['tex' + capf + 'ZFull'] = tex(d, 'wire ' + partf + ' (full): distances', this.fullW, this.fullH, this.distFormat);
+        this['view' + capf + 'ZFull'] = this['tex' + capf + 'ZFull'].createView();
+      }
     }
 
     // небо живёт в своей текстуре (см. render / renderFill): его размер зависит
@@ -1188,7 +1309,7 @@
     // привязки прохода граней: в них входит картинка неба (дымка)
     var sceneGroup = this.createSceneGroup();
     if (sceneGroup) this.bindGroup = sceneGroup;
-    // привязки прохода рёбер: буфер расстояний граней меняется вместе с размером кадра
+    // привязки проходов рёбер: z-буфер граней у компонентов, текстуры компонентов у сборки
     this.refreshWireGroups();
   };
 
@@ -1504,23 +1625,35 @@
     this.stampStage('scene', 1, encoder, null);
   };
 
-  // Проход рёбер (shaders/wire.wgsl): свой кадр и свой z-буфер, в СВОИ текстуры,
-  // читает z-буфер граней того же размера. scissor — плитка полного кадра (тогда
-  // цели не чистятся: плитка ложится на подложку); без scissor цели очищаются.
-  Renderer.prototype.drawWire = function (encoder, colorView, distView, scissor) {
-    if (!this.wantWires()) return;
-    if (!this.wirePipe) {
-      this.addWirePass();             // собирается — этот кадр без линий
-      if (!scissor) this.clearWire(encoder, colorView, distView);
+  // Проход одного компонента рёбер (shaders/wire_round.wgsl, wire_poly.wgsl,
+  // wire_box.wgsl) в СВОИ текстуры: свой кадр и свой z-буфер, читает z-буфер граней
+  // того же размера. set — 'dyn' | 'full'; scissor — плитка полного кадра (тогда
+  // цели не чистятся: плитка ложится на подложку). Выключенный компонент или ещё
+  // не собранный пайплайн дают пустые цели (кроме плиток: там остаётся подложка).
+  Renderer.prototype.drawWireComp = function (encoder, which, set, scissor) {
+    var cap = WIRE_CAP[which];
+    var suf = set === 'full' ? 'Full' : 'Dyn';
+    var colorView = this['view' + cap + suf];
+    var distView = this['view' + cap + 'Z' + suf];
+    if (!colorView || !distView) return;
+    if (!this.wireCompWanted(which)) {
+      if (!scissor) this.clearPair(encoder, colorView, distView, 'wire ' + which + ' (off)');
       return;
     }
-    var full = colorView === this.viewWireFull;
-    var group = full ? this.wireGroupFull : this.wireGroupDyn;
-    if (!group) { this.refreshWireGroups(); group = full ? this.wireGroupFull : this.wireGroupDyn; }
+    if (!this.wirePipe[which]) {
+      this.addWirePass(which);             // собирается — этот кадр без этой компоненты
+      if (!scissor) this.clearPair(encoder, colorView, distView, 'wire ' + which + ' (waiting)');
+      return;
+    }
+    var full = set === 'full';
+    var groups = full ? this.wireCompGroupFull : this.wireCompGroupDyn;
+    var group = groups[which];
+    if (!group) { this.refreshWireGroups(); group = groups[which]; }
     if (!group) return;
-    this.stampStage('wire', 0, encoder, null);
-    var wireDesc = {
-      label: scissor ? 'wire (tile)' : 'wire',
+    var stage = 'wire' + cap;
+    this.stampStage(stage, 0, encoder, null);
+    var desc = {
+      label: scissor ? 'wire ' + which + ' (tile)' : 'wire ' + which,
       colorAttachments: [
         { view: colorView, clearValue: WIRE_CLEAR,
           loadOp: scissor ? 'load' : 'clear', storeOp: 'store' },
@@ -1528,23 +1661,68 @@
           loadOp: scissor ? 'load' : 'clear', storeOp: 'store' }
       ]
     };
-    var twWire = this.timingWrites('wire');
-    if (twWire) wireDesc.timestampWrites = twWire;
-    var pass = encoder.beginRenderPass(wireDesc);
-    this.stampStage('wire', 0, encoder, pass);
+    var tw = this.timingWrites(stage);
+    if (tw) desc.timestampWrites = tw;
+    var pass = encoder.beginRenderPass(desc);
+    this.stampStage(stage, 0, encoder, pass);
     if (scissor) pass.setScissorRect(scissor[0], scissor[1], scissor[2], scissor[3]);
-    pass.setPipeline(this.wirePipe);
+    pass.setPipeline(this.wirePipe[which]);
     pass.setBindGroup(0, group);
     pass.draw(3);
-    this.stampStage('wire', 1, encoder, pass);
+    this.stampStage(stage, 1, encoder, pass);
     pass.end();
-    this.stampStage('wire', 1, encoder, null);
+    this.stampStage(stage, 1, encoder, null);
   };
 
-  // пустые цели рёбер: пока шейдер собирается (или после отказа), слой пуст
-  Renderer.prototype.clearWire = function (encoder, colorView, distView) {
+  // Проход рёбер: три компонента (каждый в свои текстуры), затем сборка
+  // (shaders/wire_merge.wgsl) — она выбирает компонент с лучшим покрытием и пишет
+  // итоговый слой в СВОИ текстуры (wire/wireZ). set — 'dyn' | 'full';
+  // scissor — плитка полного кадра (цели не чистятся: плитка ложится на подложку).
+  Renderer.prototype.drawWire = function (encoder, set, scissor) {
+    if (!this.wantWires()) return;
+    var full = set === 'full';
+    var colorView = full ? this.viewWireFull : this.viewWireDyn;
+    var distView = full ? this.viewTWireFull : this.viewTWireDyn;
+    var i;
+    for (i = 0; i < WIRE_PARTS.length; i++) {
+      this.drawWireComp(encoder, WIRE_PARTS[i], set, scissor);
+    }
+    if (!this.wirePipe.merge) {
+      this.addWirePass('merge');           // собирается — итоговый слой пуст
+      if (!scissor) this.clearWire(encoder, colorView, distView);
+      return;
+    }
+    var group = full ? this.wireMergeGroupFull : this.wireMergeGroupDyn;
+    if (!group) { this.refreshWireGroups(); group = full ? this.wireMergeGroupFull : this.wireMergeGroupDyn; }
+    if (!group) return;
+    this.stampStage('wireMerge', 0, encoder, null);
+    var desc = {
+      label: scissor ? 'wire merge (tile)' : 'wire merge',
+      colorAttachments: [
+        { view: colorView, clearValue: WIRE_CLEAR,
+          loadOp: scissor ? 'load' : 'clear', storeOp: 'store' },
+        { view: distView, clearValue: { r: -1, g: 0, b: 0, a: 0 },
+          loadOp: scissor ? 'load' : 'clear', storeOp: 'store' }
+      ]
+    };
+    var twMerge = this.timingWrites('wireMerge');
+    if (twMerge) desc.timestampWrites = twMerge;
+    var pass = encoder.beginRenderPass(desc);
+    this.stampStage('wireMerge', 0, encoder, pass);
+    if (scissor) pass.setScissorRect(scissor[0], scissor[1], scissor[2], scissor[3]);
+    pass.setPipeline(this.wirePipe.merge);
+    pass.setBindGroup(0, group);
+    pass.draw(3);
+    this.stampStage('wireMerge', 1, encoder, pass);
+    pass.end();
+    this.stampStage('wireMerge', 1, encoder, null);
+  };
+
+  // пустые цели слоя (пара «цвет+маска, расстояния»): пока шейдер собирается,
+  // после отказа или у выключенного компонента — слой пуст
+  Renderer.prototype.clearPair = function (encoder, colorView, distView, label) {
     var pass = encoder.beginRenderPass({
-      label: 'wire (empty)',
+      label: label || 'edges (empty)',
       colorAttachments: [
         { view: colorView, clearValue: WIRE_CLEAR, loadOp: 'clear', storeOp: 'store' },
         { view: distView, clearValue: { r: -1, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' }
@@ -1553,11 +1731,28 @@
     pass.end();
   };
 
-  // Есть ли что рисовать линиями (их пишет js/scene/pack.js в counts.w):
-  // бит 1 — каркас примитивов, бит 2 — коробки дерева сцены, бит 3 — рёбра моделей,
-  // бит 4 — отладочная сетка BVH модели.
+  Renderer.prototype.clearWire = function (encoder, colorView, distView) {
+    this.clearPair(encoder, colorView, distView, 'edges (empty)');
+  };
+
+  // Нужна ли компонента этого кадра (её запускает js/scene/pack.js своими битами
+  // в counts.w: 7 — round, 8 — poly, 9 — box; вид тел — биты 1–4:
+  // 1 — каркас примитивов, 2 — коробки дерева, 3 — рёбра сетки, 4 — BVH модели).
+  //   round — сферы и тела вращения (бит 1);
+  //   poly  — кубы/прямоугольники (бит 1) и рёбра сеток (бит 3);
+  //   box   — коробки дерева (бит 2) и сетка BVH модели (бит 4).
+  Renderer.prototype.wireCompWanted = function (which) {
+    var flags = this.paramsU32[35] | 0;
+    if (which === 'round') return (flags & 128) !== 0 && (flags & 2) !== 0;
+    if (which === 'poly') return (flags & 256) !== 0 && (flags & 10) !== 0;
+    if (which === 'box') return (flags & 512) !== 0 && (flags & 20) !== 0;
+    return false;
+  };
+
+  // Есть ли что рисовать линиями (ни одна компонента не запущена — проход не идёт)
   Renderer.prototype.wantWires = function () {
-    return ((this.paramsU32[35] | 0) & (2 | 4 | 8 | 16)) !== 0;
+    return this.wireCompWanted('round') || this.wireCompWanted('poly') ||
+      this.wireCompWanted('box');
   };
 
   // копия цветной текстуры в другую (подложка полного кадра на паузе)
@@ -1721,7 +1916,7 @@
     this.timingBegin(encoder);
     if (this.skyKey !== this.skyKeyNow()) this.drawSky(encoder);
     this.drawScene(encoder, this.viewDyn, this.viewTDyn, this.dynW, this.dynH, true, null);
-    this.drawWire(encoder, this.viewWireDyn, this.viewTWireDyn, null);
+    this.drawWire(encoder, 'dyn', null);
     this.present(encoder, this.bgPresentDyn, 'dyn');
     this.submit(encoder);
   };
@@ -1743,7 +1938,7 @@
     if (n === 1) {
       // весь кадр за один проход — плитки не нужны
       this.drawScene(encoder, this.viewFull, this.viewTFull, this.fullW, this.fullH, true, null);
-      this.drawWire(encoder, this.viewWireFull, this.viewTWireFull, null);
+      this.drawWire(encoder, 'full', null);
       this.present(encoder, this.bgPresentFull, 'full');
       this.submit(encoder);
       return;
@@ -1759,6 +1954,11 @@
       if (this.wantWires()) {
         this.copyColor(encoder, this.viewWireDyn, this.viewWireFull);
         this.copyDepth(encoder, this.viewTWireDyn, this.viewTWireFull);
+        for (var wc = 0; wc < WIRE_PARTS.length; wc++) {
+          var cap = WIRE_CAP[WIRE_PARTS[wc]];
+          this.copyColor(encoder, this['view' + cap + 'Dyn'], this['view' + cap + 'Full']);
+          this.copyDepth(encoder, this['view' + cap + 'ZDyn'], this['view' + cap + 'ZFull']);
+        }
       }
     }
 
@@ -1771,7 +1971,7 @@
     var rect = [x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0)];
 
     this.drawScene(encoder, this.viewFull, this.viewTFull, this.fullW, this.fullH, false, rect);
-    this.drawWire(encoder, this.viewWireFull, this.viewTWireFull, rect);
+    this.drawWire(encoder, 'full', rect);
     this.present(encoder, this.bgPresentFull, 'full');
     this.submit(encoder);
   };
@@ -1841,17 +2041,53 @@
         tex: 'texDyn', kind: 'color', upd: 'frame' },
       { id: 'facesZ', label: 'game-engine.texFacesZ', fb: 'faces: distance, z-buffer (moving frame)', by: 'scene.wgsl',
         tex: 'texTDyn', kind: 'depth', upd: 'frame' },
-      { id: 'wire', label: 'game-engine.texWire', fb: 'edges: colour x cover + sky mask (moving frame)', by: 'wire.wgsl',
+      { id: 'wireRound', label: 'game-engine.texWireRound',
+        fb: 'curved lines: colour x cover + sky mask (moving frame)', by: 'wire_round.wgsl',
+        tex: 'texRoundDyn', kind: 'color', upd: 'frame' },
+      { id: 'wireRoundZ', label: 'game-engine.texWireRoundZ',
+        fb: 'curved lines: distance, z-buffer (moving frame)', by: 'wire_round.wgsl',
+        tex: 'texRoundZDyn', kind: 'depth', upd: 'frame' },
+      { id: 'wirePoly', label: 'game-engine.texWirePoly',
+        fb: 'polygons: colour x cover + sky mask (moving frame)', by: 'wire_poly.wgsl',
+        tex: 'texPolyDyn', kind: 'color', upd: 'frame' },
+      { id: 'wirePolyZ', label: 'game-engine.texWirePolyZ',
+        fb: 'polygons: distance, z-buffer (moving frame)', by: 'wire_poly.wgsl',
+        tex: 'texPolyZDyn', kind: 'depth', upd: 'frame' },
+      { id: 'wireBox', label: 'game-engine.texWireBox',
+        fb: 'boxes: colour x cover + sky mask (moving frame)', by: 'wire_box.wgsl',
+        tex: 'texBoxDyn', kind: 'color', upd: 'frame' },
+      { id: 'wireBoxZ', label: 'game-engine.texWireBoxZ',
+        fb: 'boxes: distance, z-buffer (moving frame)', by: 'wire_box.wgsl',
+        tex: 'texBoxZDyn', kind: 'depth', upd: 'frame' },
+      { id: 'wire', label: 'game-engine.texWire', fb: 'edges: colour x cover + sky mask (moving frame)', by: 'wire_merge.wgsl',
         tex: 'texWireDyn', kind: 'color', upd: 'frame' },
-      { id: 'wireZ', label: 'game-engine.texWireZ', fb: 'edges: distance, z-buffer (moving frame)', by: 'wire.wgsl',
+      { id: 'wireZ', label: 'game-engine.texWireZ', fb: 'edges: distance, z-buffer (moving frame)', by: 'wire_merge.wgsl',
         tex: 'texTWireDyn', kind: 'depth', upd: 'frame' },
       { id: 'facesFull', label: 'game-engine.texFacesFull', fb: 'faces: colour + sky mask (full frame, pause)', by: 'scene.wgsl',
         tex: 'texFull', kind: 'color', upd: 'tiles' },
       { id: 'facesZFull', label: 'game-engine.texFacesZFull', fb: 'faces: distance, z-buffer (full frame)', by: 'scene.wgsl',
         tex: 'texTFull', kind: 'depth', upd: 'tiles' },
-      { id: 'wireFull', label: 'game-engine.texWireFull', fb: 'edges: colour x cover + sky mask (full frame)', by: 'wire.wgsl',
+      { id: 'wireRoundFull', label: 'game-engine.texWireRoundFull',
+        fb: 'curved lines: colour x cover + sky mask (full frame)', by: 'wire_round.wgsl',
+        tex: 'texRoundFull', kind: 'color', upd: 'tiles' },
+      { id: 'wireRoundZFull', label: 'game-engine.texWireRoundZFull',
+        fb: 'curved lines: distance, z-buffer (full frame)', by: 'wire_round.wgsl',
+        tex: 'texRoundZFull', kind: 'depth', upd: 'tiles' },
+      { id: 'wirePolyFull', label: 'game-engine.texWirePolyFull',
+        fb: 'polygons: colour x cover + sky mask (full frame)', by: 'wire_poly.wgsl',
+        tex: 'texPolyFull', kind: 'color', upd: 'tiles' },
+      { id: 'wirePolyZFull', label: 'game-engine.texWirePolyZFull',
+        fb: 'polygons: distance, z-buffer (full frame)', by: 'wire_poly.wgsl',
+        tex: 'texPolyZFull', kind: 'depth', upd: 'tiles' },
+      { id: 'wireBoxFull', label: 'game-engine.texWireBoxFull',
+        fb: 'boxes: colour x cover + sky mask (full frame)', by: 'wire_box.wgsl',
+        tex: 'texBoxFull', kind: 'color', upd: 'tiles' },
+      { id: 'wireBoxZFull', label: 'game-engine.texWireBoxZFull',
+        fb: 'boxes: distance, z-buffer (full frame)', by: 'wire_box.wgsl',
+        tex: 'texBoxZFull', kind: 'depth', upd: 'tiles' },
+      { id: 'wireFull', label: 'game-engine.texWireFull', fb: 'edges: colour x cover + sky mask (full frame)', by: 'wire_merge.wgsl',
         tex: 'texWireFull', kind: 'color', upd: 'tiles' },
-      { id: 'wireZFull', label: 'game-engine.texWireZFull', fb: 'edges: distance, z-buffer (full frame)', by: 'wire.wgsl',
+      { id: 'wireZFull', label: 'game-engine.texWireZFull', fb: 'edges: distance, z-buffer (full frame)', by: 'wire_merge.wgsl',
         tex: 'texTWireFull', kind: 'depth', upd: 'tiles' }
     ];
   };
@@ -1922,7 +2158,7 @@
     var list = [
       { id: 'prim', buffer: 'primBuffer', bytes: size(this.primBuffer),
         label: 'game-engine.bufPrim', fb: 'primitives · storage',
-        role: 'game-engine.bufPrimRole', roleFb: 'binding 1 · read by scene.wgsl and wire.wgsl',
+        role: 'game-engine.bufPrimRole', roleFb: 'binding 1 · read by scene.wgsl and wire_*.wgsl',
         items: [
           { key: 'game-engine.bufPrim1', fb: 'one primitive = 8 vec4 (128 B)' },
           { key: 'game-engine.bufPrim2', fb: 'kind: sphere, box, cone, cylinder, plane, rect, model' },
@@ -1931,7 +2167,7 @@
         ] },
       { id: 'csg', buffer: 'csgBuffer', bytes: size(this.csgBuffer),
         label: 'game-engine.bufCsg', fb: 'csg · storage',
-        role: 'game-engine.bufCsgRole', roleFb: 'binding 2 · read by scene.wgsl and wire.wgsl',
+        role: 'game-engine.bufCsgRole', roleFb: 'binding 2 · read by scene.wgsl',
         items: [
           { key: 'game-engine.bufCsg1', fb: 'flat postfix boolean program' },
           { key: 'game-engine.bufCsg2', fb: 'instruction = 2 u32 (8 B): op and argument' },
@@ -1939,7 +2175,7 @@
         ] },
       { id: 'models', buffer: 'modelsBuffer', bytes: size(this.modelsBuffer),
         label: 'game-engine.bufModels', fb: 'models · storage',
-        role: 'game-engine.bufModelsRole', roleFb: 'binding 3 · read by scene.wgsl and wire.wgsl',
+        role: 'game-engine.bufModelsRole', roleFb: 'binding 3 · read by scene.wgsl and wire_*.wgsl',
         items: [
           { key: 'game-engine.bufModels1', fb: 'headers of 255 models: 2 vec4 each' },
           { key: 'game-engine.bufModels2', fb: 'vertices (pos, normal), triangle indices, BVH nodes' },
@@ -1947,7 +2183,7 @@
         ] },
       { id: 'wires', buffer: 'wireBuffer', bytes: size(this.wireBuffer),
         label: 'game-engine.bufWires', fb: 'wires · storage',
-        role: 'game-engine.bufWiresRole', roleFb: 'binding 4 · read by scene.wgsl and wire.wgsl',
+        role: 'game-engine.bufWiresRole', roleFb: 'binding 4 · read by scene.wgsl and wire_*.wgsl',
         items: [
           { key: 'game-engine.bufWires1', fb: 'debug wireframe overlays: 1024 records × 96 B' },
           { key: 'game-engine.bufWires2', fb: 'kind and width in px, centre and radius' },
@@ -1955,7 +2191,7 @@
         ] },
       { id: 'nodes', buffer: 'nodeBuffer', bytes: size(this.nodeBuffer),
         label: 'game-engine.bufNodes', fb: 'tree nodes · storage',
-        role: 'game-engine.bufNodesRole', roleFb: 'binding 5 · read by scene.wgsl and wire.wgsl',
+        role: 'game-engine.bufNodesRole', roleFb: 'binding 5 · read by scene.wgsl and wire_*.wgsl',
         items: [
           { key: 'game-engine.bufNodes1', fb: 'box tree: 2 vec4 per node' },
           { key: 'game-engine.bufNodes2', fb: 'node origin (relative to scene start) + depth' },
@@ -1963,7 +2199,7 @@
         ] },
       { id: 'nodeAux', buffer: 'nodeAuxBuffer', bytes: size(this.nodeAuxBuffer),
         label: 'game-engine.bufNodeAux', fb: 'tree aux · storage',
-        role: 'game-engine.bufNodeAuxRole', roleFb: 'binding 6 · read by scene.wgsl and wire.wgsl',
+        role: 'game-engine.bufNodeAuxRole', roleFb: 'binding 6 · read by scene.wgsl and wire_*.wgsl',
         items: [
           { key: 'game-engine.bufNodeAux1', fb: 'children: base and count' },
           { key: 'game-engine.bufNodeAux2', fb: 'CSG program: base and length' },
@@ -2196,7 +2432,9 @@
     var shown = this.screenSet || 'dyn';
     var skyOnly = shown === 'sky';
     var facesOn = !skyOnly && (flags & 1) !== 0;
-    var wireOn = !skyOnly && (flags & 14) !== 0;
+    var wireOn = !skyOnly && (((flags & 128) !== 0 && (flags & 2) !== 0) ||
+      ((flags & 256) !== 0 && (flags & 10) !== 0) ||
+      ((flags & 512) !== 0 && (flags & 20) !== 0));
     var gain = Math.max(this.params[36] || 1, 0.05);
     var fovTan = this.params[40] || 0.7;
     var full = shown === 'full';

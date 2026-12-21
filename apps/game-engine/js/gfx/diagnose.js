@@ -209,18 +209,25 @@
         f.full = (r.fullW || 0) + 'x' + (r.fullH || 0);
         f.software = !!(r.gpu && r.gpu.software);
         var st = [];
-        ['sky', 'scene', 'wire'].forEach(function (k) {
+        ['sky', 'scene', 'wireRound', 'wirePoly', 'wireBox', 'wireMerge'].forEach(function (k) {
           var b = r.bake && r.bake[k];
           st.push(k + '=' + (b ? b.state + '/' + Math.round(b.ms || 0) + 'ms' : '-'));
         });
         f.bake = st.join(' ');
+        function pipeState(w) {
+          return r.wirePipe && r.wirePipe[w] ? 'ok' :
+            (r.wireFailed && r.wireFailed[w]) ? 'fail' :
+              (r.wireBaking && r.wireBaking[w]) ? 'wait' : 'off';
+        }
         f.pipes = 'scene:' + (r.scenePipe ? 'ok' : r.sceneFailed ? 'fail' :
           r.sceneBaking ? 'wait' : 'off') +
-          ' wire:' + (r.wirePipe ? 'ok' : r.wireFailed ? 'fail' :
-            r.wireBaking ? 'wait' : 'off') +
+          ' wireRound:' + pipeState('round') +
+          ' wirePoly:' + pipeState('poly') +
+          ' wireBox:' + pipeState('box') +
+          ' wireMerge:' + pipeState('merge') +
           ' sky:' + (r.skyPipeline ? 'ok' : r.skyBaking ? 'wait' : 'off') +
           ' blit:' + (r.presentPipeline ? 'ok' : 'fail');
-        f.wire = r.wirePipe ? 'ok' : r.wireFailed ? 'fail' : 'off';
+        f.wire = r.wirePipe && r.wirePipe.merge ? 'ok' : (r.wireFailed && r.wireFailed.merge ? 'fail' : 'off');
         f.skyOn = !!r.skyOn;
         f.facesOn = !!r.facesOn;
         f.objectsOn = !!r.objectsOn;

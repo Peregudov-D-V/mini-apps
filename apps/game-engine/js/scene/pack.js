@@ -523,8 +523,9 @@
 
     // [32..35] — те же байты, что и counts: пишем только через u32-вид.
     // Переключатели отладки в интерфейсе: грани (бит 0), каркас примитивов (бит 1),
-    // коробки дерева (бит 2), рёбра сетки (бит 3), 5 — без отсева по размеру,
-    // 6 — без теста глубины. Число листьев НЕ обнуляется: тела прячутся флагом
+    // коробки дерева (бит 2), рёбра сетки (бит 3), BVH модели (бит 4), 5 — без отсева
+    // по размеру, 6 — без теста глубины, 7 — компонент закруглённых линий,
+    // 8 — компонент полигонов, 9 — компонент коробок (shaders/wire_*.wgsl). Число листьев НЕ обнуляется: тела прячутся флагом
     // в шейдере (facesOn), поэтому иначе в режиме «только линии» не осталось бы
     // даже каркаса сфер.
     var showFaces = (gfx.faces === undefined || gfx.faces > 0.5) ? 1 : 0;
@@ -537,6 +538,12 @@
     var wBoxes = (edges && (gfx.wireBoxes > 0.5 || gfx.boxes > 0.5)) ? 1 : 0;
     // отдельный режим отладки для BVH модели (коробки её собственного дерева)
     var wModel = (edges && gfx.wireModelBvh > 0.5) ? 1 : 0;
+    // компоненты прохода рёбер (shaders/wire_round.wgsl, wire_poly.wgsl, wire_box.wgsl):
+    // биты 7–9 counts.w разрешают запуск самого компонента (js/gfx/renderer.js →
+    // wireCompWanted). Виды тел внутри — прежние биты 1–4.
+    var wRound = (edges && (gfx.wireRound === undefined || gfx.wireRound > 0.5)) ? 1 : 0;
+    var wPoly = (edges && (gfx.wirePoly === undefined || gfx.wirePoly > 0.5)) ? 1 : 0;
+    var wBoxPart = (edges && (gfx.wireBox === undefined || gfx.wireBox > 0.5)) ? 1 : 0;
     var dbg = 0;
     if (gfx.wireCull === 0) dbg |= 32;       // отсев линий по экранному размеру снят
     if (gfx.wireNoDepth === 1) dbg |= 64;    // тест глубины снят: линии сквозь тела
@@ -549,7 +556,8 @@
     // модели читаются и для рёбер, и для отладочной сетки BVH модели
     cu[34] = (wPrims || wMesh || wModel) ? wireCap : 0;
     cu[35] = (showFaces ? 1 : 0) | (wPrims ? 2 : 0) | (wBoxes ? 4 : 0) |
-      (wMesh ? 8 : 0) | (wModel ? 16 : 0) | dbg;
+      (wMesh ? 8 : 0) | (wModel ? 16 : 0) | (wRound ? 128 : 0) | (wPoly ? 256 : 0) |
+      (wBoxPart ? 512 : 0) | dbg;
 
     out[36] = env.exposure;
     out[37] = gfx.shadows > 0.5 ? 1 : 0;
@@ -562,7 +570,12 @@
     // objectsOn = есть ли вообще тела (хотя бы один из двух слоёв) — для app.js и отладки.
     renderer.skyOn = gfx.sky === undefined ? true : gfx.sky > 0.5;
     renderer.facesOn = showFaces !== 0;
-    renderer.wireOn = (wPrims || wMesh || wBoxes || wModel) !== 0;
+    // есть ли что рисовать рёбрами: хоть один вид тел И хоть один запущенный компонент
+    var wireShapes = (wPrims || wMesh || wBoxes || wModel) !== 0;
+    var wireComps = (wRound !== 0 && wPrims !== 0) ||
+      (wPoly !== 0 && (wPrims !== 0 || wMesh !== 0)) ||
+      (wBoxPart !== 0 && (wBoxes !== 0 || wModel !== 0));
+    renderer.wireOn = wireShapes && wireComps;
     renderer.objectsOn = renderer.facesOn || renderer.wireOn;
 
     // [40..47] — постоянные кадра: всё, что не зависит от пикселя, считает процессор

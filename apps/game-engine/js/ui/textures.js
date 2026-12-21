@@ -9,14 +9,20 @@
      • столбец 3 — scene.wgsl (грани: читает небо и буферы сцены);
      • столбец 4 — текстуры граней: цвет+маска неба и z-буфер — кадр движения и
        полные (пауза, высокое разрешение); полные накапливают МЕЖДУ КАДРАМИ те же
-       scene.wgsl и wire.wgsl: по одной плитке за кадр (setScissorRect);
-     • столбец 5 — wire.wgsl (рёбра: читает z-буфер граней и те же буферы сцены,
-       пишет в свои текстуры);
-     • столбец 6 — текстуры рёбер: свой цвет+маска неба и свой z-буфер (кадр
-       движения и полные);
-     • столбец 7 — blit.wgsl: собирает грани + рёбра + небо по z и маскам
+       scene.wgsl и компоненты рёбер: по одной плитке за кадр (setScissorRect);
+     • столбец 5 — три компонента прохода рёбер: wire_round.wgsl (закруглённые
+       линии: сферы, цилиндры, конусы), wire_poly.wgsl (полигоны: кубы,
+       прямоугольники, рёбра сеток), wire_box.wgsl (коробки дерева и BVH модели);
+       каждый читает z-буфер граней и буферы сцены и пишет в свои текстуры;
+     • столбец 6 — текстуры компонентов: у каждого свой цвет+маска неба и свой
+       z-буфер (кадр движения и полные);
+     • столбец 7 — wire_merge.wgsl — сборка: выбирает компонент с лучшим
+       покрытием и пишет итоговый слой рёбер;
+     • столбец 8 — итоговые текстуры рёбер: свой цвет+маска неба и свой z-буфер
+       (кадр движения и полные);
+     • столбец 9 — blit.wgsl: собирает грани + рёбра + небо по z и маскам
        (ниже — буфер шкалы расстояний view);
-     • столбец 8 — экран, финальный рендер.
+     • столбец 10 — экран, финальный рендер.
      В шапке каждого узла-буфера и узла-текстуры — сколько места он занимает;
      сумма всех размеров (буферы + текстуры) = занятая видеопамять, она же в
      заголовке раздела. На узлах шейдеров — выключатели и значок сборки (печётся ✓ провал).
@@ -68,7 +74,7 @@
   var COL_GAP = 92;      // зазор между столбцами: в нём идут стрелки
   var ROW_GAP = 26;      // зазор между рядами
   var PAD = 28;
-  var COLS = 9, ROWS = 13;
+  var COLS = 11, ROWS = 18;
   var ZOOM_MIN = 0.4, ZOOM_MAX = 2.0;   // пределы зума колёсиком
 
   // Узлы схемы. kind:
@@ -81,7 +87,7 @@
   // col/row — место в сетке; связей здесь нет, они выводятся из LINKS.
   var NODES = [
     // столбец 0: буферы GPU. Сверху вниз; первый ряд (row 0) оставлен свободным,
-    // чтобы плечи стрелок к scene.wgsl и wire.wgsl не задели sky.wgsl и небо.
+    // чтобы плечи стрелок к scene.wgsl и компонентам рёбер не задели sky.wgsl и небо.
     { id: 'prim', kind: 'buf', col: 0, row: 1 },
     { id: 'csg', kind: 'buf', col: 0, row: 2 },
     { id: 'models', kind: 'buf', col: 0, row: 3 },
@@ -104,39 +110,73 @@
         { key: 'faces', label: 'game-engine.facesOn', fb: 'faces', main: true },
         { key: 'shadows', label: 'game-engine.shadows', fb: 'shadows' }
       ] },
-    // столбец 4: текстуры граней (ниже буферов — чтобы плечи стрелок к wire.wgsl
+    // столбец 4: текстуры граней (ниже буферов — чтобы плечи стрелок к компонентам рёбер
     // и blit.wgsl шли свободными рядами) — кадр движения и полные (пауза, плитки)
     { id: 'faces', kind: 'tex', col: 4, row: 9 },
     { id: 'facesZ', kind: 'tex', col: 4, row: 10 },
     { id: 'facesFull', kind: 'tex', col: 4, row: 11 },
     { id: 'facesZFull', kind: 'tex', col: 4, row: 12 },
-    // столбец 5: wire.wgsl
-    { id: 'wireP', kind: 'pass', col: 5, row: 0, label: 'wire.wgsl', bake: 'wire', stage: 'wire',
-      role: 'game-engine.tfWirePass', roleFb: 'edges: colour + sky mask, own z-buffer',
+    // столбец 5: три компонента прохода рёбер + их текстуры (столбец 6)
+    { id: 'wireRoundP', kind: 'pass', col: 5, row: 0, label: 'wire_round.wgsl',
+      bake: 'wireRound', stage: 'wireRound',
+      role: 'game-engine.tfWireRoundPass', roleFb: 'curved lines: rings and silhouettes of spheres and bodies of revolution',
+      toggles: [
+        { key: 'wireRound', label: 'game-engine.wireRoundOn', fb: 'curved lines pass', main: true },
+        { key: 'wirePrims', label: 'game-engine.wirePrims', fb: 'primitive wireframe' }
+      ] },
+    { id: 'wirePolyP', kind: 'pass', col: 5, row: 1, label: 'wire_poly.wgsl',
+      bake: 'wirePoly', stage: 'wirePoly',
+      role: 'game-engine.tfWirePolyPass', roleFb: 'polygons: cubes, rectangles, mesh edges',
+      toggles: [
+        { key: 'wirePoly', label: 'game-engine.wirePolyOn', fb: 'polygons pass', main: true },
+        { key: 'wireMesh', label: 'game-engine.wireMesh', fb: 'model wireframe' }
+      ] },
+    { id: 'wireBoxP', kind: 'pass', col: 5, row: 2, label: 'wire_box.wgsl',
+      bake: 'wireBox', stage: 'wireBox',
+      role: 'game-engine.tfWireBoxPass', roleFb: 'boxes: scene tree boxes and model BVH boxes',
+      toggles: [
+        { key: 'wireBox', label: 'game-engine.wireBoxOn', fb: 'boxes pass', main: true },
+        { key: 'wireBoxes', label: 'game-engine.wireBoxes', fb: 'tree boxes' },
+        { key: 'wireModelBvh', label: 'game-engine.wireModelBvh', fb: 'model BVH boxes' }
+      ] },
+    // столбец 6: текстуры компонентов — по 4 на компонент (цвет+маска и z-буфер,
+    // кадр движения и полный)
+    { id: 'wireRound', kind: 'tex', col: 6, row: 3 },
+    { id: 'wireRoundZ', kind: 'tex', col: 6, row: 4 },
+    { id: 'wireRoundFull', kind: 'tex', col: 6, row: 5 },
+    { id: 'wireRoundZFull', kind: 'tex', col: 6, row: 6 },
+    { id: 'wirePoly', kind: 'tex', col: 6, row: 7 },
+    { id: 'wirePolyZ', kind: 'tex', col: 6, row: 8 },
+    { id: 'wirePolyFull', kind: 'tex', col: 6, row: 9 },
+    { id: 'wirePolyZFull', kind: 'tex', col: 6, row: 10 },
+    { id: 'wireBox', kind: 'tex', col: 6, row: 11 },
+    { id: 'wireBoxZ', kind: 'tex', col: 6, row: 12 },
+    { id: 'wireBoxFull', kind: 'tex', col: 6, row: 13 },
+    { id: 'wireBoxZFull', kind: 'tex', col: 6, row: 14 },
+    // столбец 7: сборка рёбер (wire_merge.wgsl) — соединяет выходы трёх компонентов
+    { id: 'wireMergeP', kind: 'pass', col: 7, row: 8, label: 'wire_merge.wgsl',
+      bake: 'wireMerge', stage: 'wireMerge',
+      role: 'game-engine.tfWireMergePass', roleFb: 'assembly of edges: best cover of the three components, own z-buffer',
       toggles: [
         { key: 'edges', label: 'game-engine.edgesOn', fb: 'edges', main: true },
-        { key: 'wirePrims', label: 'game-engine.wirePrims', fb: 'primitive wireframe' },
-        { key: 'wireMesh', label: 'game-engine.wireMesh', fb: 'model wireframe' },
-        { key: 'wireBoxes', label: 'game-engine.wireBoxes', fb: 'tree boxes' },
-        { key: 'wireModelBvh', label: 'game-engine.wireModelBvh', fb: 'model BVH boxes' },
         { key: 'wireNoDepth', label: 'game-engine.wireNoDepth', fb: 'edges through bodies' }
       ] },
-    // столбец 6: текстуры рёбер — кадр движения и полные (пауза, плитки)
-    { id: 'wire', kind: 'tex', col: 6, row: 5 },
-    { id: 'wireZ', kind: 'tex', col: 6, row: 6 },
-    { id: 'wireFull', kind: 'tex', col: 6, row: 7 },
-    { id: 'wireZFull', kind: 'tex', col: 6, row: 8 },
-    // столбец 7: blit.wgsl (сборка), ниже него — буфер шкалы расстояний view
-    { id: 'presentP', kind: 'pass', col: 7, row: 2, label: 'blit.wgsl', bake: null, stage: 'present',
+    // столбец 8: итоговые текстуры рёбер — кадр движения и полные (пауза, плитки)
+    { id: 'wire', kind: 'tex', col: 8, row: 3 },
+    { id: 'wireZ', kind: 'tex', col: 8, row: 4 },
+    { id: 'wireFull', kind: 'tex', col: 8, row: 5 },
+    { id: 'wireZFull', kind: 'tex', col: 8, row: 6 },
+    // столбец 9: blit.wgsl (сборка), ниже него — буфер шкалы расстояний view
+    { id: 'presentP', kind: 'pass', col: 9, row: 15, label: 'blit.wgsl', bake: null, stage: 'present',
       role: 'game-engine.tfPresentPass', roleFb: 'assembly: faces + edges + sky by z and masks' },
-    { id: 'view', kind: 'buf', col: 7, row: 3 },
-    // столбец 8: экран
-    { id: 'screen', kind: 'screen', col: 8, row: 2 }
+    { id: 'view', kind: 'buf', col: 9, row: 16 },
+    // столбец 10: экран
+    { id: 'screen', kind: 'screen', col: 10, row: 15 }
   ];
 
   // Связи проходов: что проход читает (in) и что пишет (out). Стрелки строятся
   // отсюда; пара встречных связей рисуется одной стрелкой с двумя наконечниками.
-  // Полные текстуры пишут те же scene.wgsl и wire.wgsl (на паузе, плитками),
+  // Полные текстуры пишут те же scene.wgsl и компоненты рёбер (на паузе, плитками),
   // поэтому у них те же проходы-источники. В in — и textures, и буферы GPU:
   // storage-буферы сцены читают оба прохода тел, params — все, view — сборка.
   var LINKS = {
@@ -145,8 +185,22 @@
       in: ['sky', 'params', 'prim', 'csg', 'models', 'wires', 'nodes', 'nodeAux'],
       out: ['faces', 'facesZ', 'facesFull', 'facesZFull']
     },
-    wireP: {
-      in: ['facesZ', 'facesZFull', 'params', 'prim', 'csg', 'models', 'wires', 'nodes', 'nodeAux'],
+    wireRoundP: {
+      in: ['params', 'prim', 'wires', 'facesZ', 'facesZFull'],
+      out: ['wireRound', 'wireRoundZ', 'wireRoundFull', 'wireRoundZFull']
+    },
+    wirePolyP: {
+      in: ['params', 'wires', 'models', 'facesZ', 'facesZFull'],
+      out: ['wirePoly', 'wirePolyZ', 'wirePolyFull', 'wirePolyZFull']
+    },
+    wireBoxP: {
+      in: ['params', 'wires', 'models', 'nodes', 'nodeAux', 'facesZ', 'facesZFull'],
+      out: ['wireBox', 'wireBoxZ', 'wireBoxFull', 'wireBoxZFull']
+    },
+    wireMergeP: {
+      in: ['wireRound', 'wireRoundZ', 'wirePoly', 'wirePolyZ', 'wireBox', 'wireBoxZ',
+        'wireRoundFull', 'wireRoundZFull', 'wirePolyFull', 'wirePolyZFull',
+        'wireBoxFull', 'wireBoxZFull'],
       out: ['wire', 'wireZ', 'wireFull', 'wireZFull']
     },
     presentP: {
@@ -564,13 +618,18 @@
       var b = this.bake[which] || { state: 'idle', ms: 0 };
       var en = true;
       if (g) {
+        var on = function (v) { return v === undefined || v > 0.5; };
         if (which === 'sky') en = g.sky > 0.5;
         else if (which === 'scene') en = g.faces > 0.5;
-        else if (which === 'wire') {
-          en = g.edges > 0.5 && ((g.wirePrims === undefined || g.wirePrims > 0.5) ||
-            (g.wireMesh === undefined || g.wireMesh > 0.5) || (g.wireBoxes > 0.5) ||
-            (g.wireModelBvh > 0.5));
-        }
+        else if (which === 'wireRound') en = g.edges > 0.5 && on(g.wireRound) && on(g.wirePrims);
+        else if (which === 'wirePoly') en = g.edges > 0.5 && on(g.wirePoly) &&
+          (on(g.wirePrims) || on(g.wireMesh));
+        else if (which === 'wireBox') en = g.edges > 0.5 && on(g.wireBox) &&
+          (g.wireBoxes > 0.5 || g.wireModelBvh > 0.5);
+        else if (which === 'wireMerge') en = g.edges > 0.5 &&
+          ((on(g.wireRound) && on(g.wirePrims)) ||
+            (on(g.wirePoly) && (on(g.wirePrims) || on(g.wireMesh))) ||
+            (on(g.wireBox) && (g.wireBoxes > 0.5 || g.wireModelBvh > 0.5)));
       }
       var state = b.state;
       if (state !== 'fail') state = en ? state : 'off';
@@ -1010,7 +1069,7 @@
     this.map.appendChild(stage);
 
     // 2) высота ряда — по самому высокому узлу ряда (узлы разной высоты:
-    //    у wire.wgsl шесть строк тумблеров)
+    //    у проходов с тумблерами до трёх строк)
     var rowH = [];
     for (var r0 = 0; r0 < ROWS; r0++) rowH.push(0);
     made.forEach(function (m) {
