@@ -217,6 +217,7 @@ game-engine.failWebgpuFirefox	Weak or unsupported GPU? Update Firefox; in about:
 game-engine.failWebgpuSafari	Weak or unsupported GPU? WebGPU needs Safari 26+ (macOS 26 / iOS 26) or Chrome/Edge on macOS 13+. On older Safari turn on Develop → Feature Flags → WebGPU.	Слабая или неподдерживаемая видеокарта? WebGPU нужен Safari 26+ (macOS 26 / iOS 26) или Chrome/Edge на macOS 13+. В старом Safari включите Develop → Feature Flags → WebGPU.
 game-engine.failWebgpuLinux	Linux: WebGPU in Chrome/Edge needs a working Vulkan driver (Mesa ANV/RADV or NVIDIA) and chrome://flags/#enable-vulkan; Firefox has WebGPU on Linux only in Nightly.	Linux: WebGPU в Chrome/Edge нужен рабочий драйвер Vulkan (Mesa ANV/RADV или NVIDIA) и chrome://flags/#enable-vulkan; в Firefox WebGPU на Linux есть только в Nightly.
 game-engine.tfFrameNo	frame {0}	кадр {0}
+game-engine.tfPerf	{0} fps · {1} ms	{0} fps · {1} мс
 
 game-engine.texFaces	faces: lit colour + sky mask (moving frame)	грани: освещённый цвет + маска неба (кадр движения)
 game-engine.texFacesZ	gbuf: distance, z-buffer (moving frame)	gbuf: расстояние, z-буфер (кадр движения)

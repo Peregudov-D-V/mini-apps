@@ -1,37 +1,30 @@
 /* textures.js — раздел панели «промежуточные текстуры»: блок-схема всего рендера.
    Что нарисовал каждый проход, лежит в своей текстуре (см. js/gfx/renderer.js).
 
-   Как читается схема (слева направо, поток данных):
-     • столбец 0 — буферы GPU (storage, uniform, служебные): картинки у них нет,
-       вместо неё список данных и размер (сколько байт занимает);
-     • столбец 1 — sky.wgsl рисует небо;
-     • столбец 2 — текстура неба;
-     • столбец 3 — scene.wgsl (грани: читает небо и буферы сцены);
-     • столбец 4 — текстуры граней: цвет+маска неба и z-буфер — кадр движения и
-       полные (пауза, высокое разрешение); полные накапливают МЕЖДУ КАДРАМИ те же
-       scene.wgsl и компоненты рёбер: по одной плитке за кадр (setScissorRect);
-     • столбец 5 — три компонента прохода рёбер: wire_round.wgsl (закруглённые
-       линии: сферы, цилиндры, конусы), wire_poly.wgsl (полигоны: кубы,
-       прямоугольники, рёбра сеток), wire_box.wgsl (коробки дерева и BVH модели);
-       каждый читает z-буфер граней и буферы сцены и пишет в свои текстуры;
-     • столбец 6 — текстуры компонентов: у каждого свой цвет+маска неба и свой
-       z-буфер (кадр движения и полные);
-     • столбец 7 — wire_merge.wgsl — сборка: выбирает компонент с лучшим
-       покрытием и пишет итоговый слой рёбер;
-     • столбец 8 — итоговые текстуры рёбер: свой цвет+маска неба и свой z-буфер
-       (кадр движения и полные);
-     • столбец 9 — blit.wgsl: собирает грани + рёбра + небо по z и маскам
-       (ниже — буфер шкалы расстояний view);
-     • столбец 10 — экран, финальный рендер.
+   Как читается схема (слева направо, в порядке выполнения): выполнение
+   линейное (renderer.render()), и проходы в NODES идут в этом же порядке;
+     • слева — столбец буферов GPU (storage, uniform, служебные): картинки у
+       них нет, вместо неё список данных и размер (сколько байт занимает);
+     • дальше слева направо проход за проходом: sky.wgsl → небо; raster.wgsl /
+       wire_raster.wgsl → карты растеризатора; gbuf.wgsl → albedo, нормаль,
+       расстояние (z-буфер); shadow.wgsl → маска теней; light.wgsl → грани;
+       wire_round.wgsl / wire_poly.wgsl / wire_box.wgsl → текстуры компонентов
+       рёбер; wire_merge.wgsl → итоговые рёбра; blit.wgsl → экран;
+     • текстуры стоят столбцом СПРАВА от своего материнского прохода, а сам
+       проход — по середине высоты этого столбца; все станции (проход +
+       его текстуры) выровнены по общей горизонтальной оси.
      В шапке каждого узла-буфера и узла-текстуры — сколько места он занимает;
      сумма всех размеров (буферы + текстуры) = занятая видеопамять, она же в
      заголовке раздела. На узлах шейдеров — выключатели и значок сборки (печётся ✓ провал).
 
    Раздел раскрывается на весь экран (плашка-заголовок кликабельна по всей
    ширине); схема лежит на поле, которое можно двигать: левая кнопка мыши на
-   пустом месте тянет поле (pan), колесо мыши — зум к курсору (0.4×–2×). Поле
-   условно бесконечное, граница — когда самый крайний узел доведён до середины
-   поля. В правом верхнем углу — окно основного вида (живая картинка холста
+   пустом месте тянет поле (pan), колесо мыши — зум к курсору (0.4×–2×).
+   Масштаб — CSS zoom, а не transform: буквы остаются чёткими. Текст в узлах
+   выделяется мышью. Клик по узлу подсвечивает связи от него и к нему;
+   в правом верхнем углу строки состояния — номер кадра, fps и время кадра,
+   занятая видеопамять. Поле условно бесконечное, граница — когда самый крайний
+   узел доведён до середины поля. В правом верхнем углу — окно основного вида (живая картинка холста
    движка), его размер меняется за левый нижний угол. В левом нижнем углу —
    кнопка фокуса на узле «экран» (зум 1×), «?» со справкой (три абзаца,
    открывается по нажатию) и рядом с ним кнопка паузы движка.
@@ -57,24 +50,24 @@
    ни один узел.
 
    ПРАВИЛО (то же — в README, «Промежуточные текстуры»): новый проход или
-   новая текстура — это новый узел в NODES (id, вид, col/row, подпись, тумблеры)
+   новая текстура — это новый узел в NODES (id, вид, подпись, тумблеры)
    плюс запись в LINKS (что проход читает и что пишет); для текстуры — ещё запись
-   в renderer.previewSources (id, tex, kind, upd). Координат, стрелок и разметки
-   руками не рисуется: узлы раскладываются по col/row (высота ряда — по самому
-   высокому узлу), стрелки строятся из LINKS и обходят таблички сами. Текстура,
-   которой нет узлом в NODES, не пропадает — она падает в пунктирный ряд
-   «не на схеме» как напоминание. */
+   в renderer.previewSources (id, tex, kind, upd). Новый проход ставится в NODES
+   в нужное место ПОРЯДКА ВЫПОЛНЕНИЯ (как в renderer.render()), его выходные
+   текстуры перечисляются в LINKS[pass].out — layoutGraph() сам поставит его
+   столбец, столбец текстур справа и выровняет по середине. Координат, стрелок
+   и разметки руками не рисуется. Текстура, которой нет узлом в NODES, не
+   пропадает — она падает в пунктирный ряд «не на схеме» как напоминание. */
 (function (GE) {
   'use strict';
 
   var NS = 'http://www.w3.org/2000/svg';
 
   // ---- сетка схемы ---------------------------------------------------------
-  var CELL_W = 240;      // ширина узла
+  var CELL_W = 256;      // ширина узла
   var COL_GAP = 92;      // зазор между столбцами: в нём идут стрелки
-  var ROW_GAP = 26;      // зазор между рядами
+  var ROW_GAP = 26;      // зазор между узлами в столбце
   var PAD = 28;
-  var COLS = 11, ROWS = 18;
   var ZOOM_MIN = 0.4, ZOOM_MAX = 2.0;   // пределы зума колёсиком
 
   // Узлы схемы. kind:
@@ -87,77 +80,78 @@
   //          треугольников, рёбер-линий и вершин уходит в draw за кадр
   //          (renderer.rasterStats); картинки и связей у него нет;
   //   screen — экран, финальный рендер.
-  // col/row — место в сетке; связей здесь нет, они выводятся из LINKS.
+  // Место на поле здесь НЕ задаётся: проходы идут в NODES в порядке выполнения
+  // (как вызовы в renderer.render()), а текстуры справа от материнского прохода
+  // расставляет layoutGraph() по LINKS[pass].out. near — для узла без связей
+  // (счётчик растеризатора): встать под своим проходом в том же столбце.
   var NODES = [
-    // столбец 0: буферы GPU. Сверху вниз; первый ряд (row 0) оставлен свободным,
-    // чтобы плечи стрелок к scene.wgsl и компонентам рёбер не задели sky.wgsl и небо.
-    { id: 'prim', kind: 'buf', col: 0, row: 1 },
-    { id: 'csg', kind: 'buf', col: 0, row: 2 },
-    { id: 'models', kind: 'buf', col: 0, row: 3 },
-    { id: 'params', kind: 'buf', col: 0, row: 4 },
-    { id: 'wires', kind: 'buf', col: 0, row: 5 },
-    { id: 'nodes', kind: 'buf', col: 0, row: 6 },
-    { id: 'nodeAux', kind: 'buf', col: 0, row: 7 },
-    { id: 'rastList', kind: 'buf', col: 0, row: 8 },
-    { id: 'service', kind: 'buf', col: 0, row: 9 },
+    // источники: буферы GPU (слева от всех проходов)
+    { id: 'prim', kind: 'buf' },
+    { id: 'csg', kind: 'buf' },
+    { id: 'models', kind: 'buf' },
+    { id: 'params', kind: 'buf' },
+    { id: 'wires', kind: 'buf' },
+    { id: 'nodes', kind: 'buf' },
+    { id: 'nodeAux', kind: 'buf' },
+    { id: 'rastList', kind: 'buf' },
+    { id: 'service', kind: 'buf' },
     // поток данных идёт слева направо: проход → его текстуры → следующий проход
-    // столбец 1: sky.wgsl
-    { id: 'skyP', kind: 'pass', col: 1, row: 0, label: 'sky.wgsl', bake: 'sky', stage: 'sky',
+    { id: 'skyP', kind: 'pass', label: 'sky.wgsl', bake: 'sky', stage: 'sky',
       role: 'game-engine.tfSkyPass', roleFb: 'sky: gradient, sun, stars',
       toggles: [{ key: 'sky', label: 'game-engine.skyBox', fb: 'sky', main: true }] },
-    // столбец 2: небо (по требованию) и растеризатор моделей (шаг 2)
-    { id: 'sky', kind: 'tex', col: 2, row: 0 },
-    { id: 'rasterP', kind: 'pass', col: 2, row: 1, label: 'raster.wgsl', bake: 'raster', stage: 'raster',
+    // небо (по требованию) и растеризатор моделей (шаг 2)
+    { id: 'sky', kind: 'tex' },
+    { id: 'rasterP', kind: 'pass', label: 'raster.wgsl', bake: 'raster', stage: 'raster',
       role: 'game-engine.tfRasterPass', roleFb: 'rasterizer: models as triangles into albedo, normal, distance',
       toggles: [
         { key: 'facesRaster', label: 'game-engine.facesRasterOn', fb: 'faces: rasterizer', main: true },
         { key: 'edgesRaster', label: 'game-engine.edgesRasterOn', fb: 'model edges: rasterizer' }
       ] },
-    { id: 'rasterWireP', kind: 'pass', col: 2, row: 2, label: 'wire_raster.wgsl', bake: 'raster', stage: 'rasterEdge',
+    { id: 'rasterWireP', kind: 'pass', label: 'wire_raster.wgsl', bake: 'raster', stage: 'rasterEdge',
       role: 'game-engine.tfRasterWirePass', roleFb: 'rasterizer: model edges as screen quads into own colour and distance' },
-    { id: 'rasterStat', kind: 'stat', col: 2, row: 3 },
-    // столбец 3: проходы граней шага 1 — геометрия, тени, свет
-    { id: 'gbufP', kind: 'pass', col: 3, row: 0, label: 'gbuf.wgsl', bake: 'gbuf', stage: 'gbuf',
+    { id: 'rasterStat', kind: 'stat', near: 'rasterP' },
+    // проходы граней шага 1 — геометрия, тени, свет
+    { id: 'gbufP', kind: 'pass', label: 'gbuf.wgsl', bake: 'gbuf', stage: 'gbuf',
       role: 'game-engine.tfGbufPass', roleFb: 'geometry: albedo, world normal, distance (z-buffer)',
       toggles: [
         { key: 'faces', label: 'game-engine.facesOn', fb: 'faces', main: true },
         { key: 'facesRay', label: 'game-engine.facesRayOn', fb: 'faces: ray cast' }
       ] },
-    { id: 'shadowP', kind: 'pass', col: 3, row: 1, label: 'shadow.wgsl', bake: 'shadow', stage: 'shadow',
+    { id: 'shadowP', kind: 'pass', label: 'shadow.wgsl', bake: 'shadow', stage: 'shadow',
       role: 'game-engine.tfShadowPass', roleFb: 'shadows: normal + distance -> shadow mask (ray cast)',
       toggles: [
         { key: 'shadows', label: 'game-engine.shadows', fb: 'shadows' }
       ] },
-    { id: 'lightP', kind: 'pass', col: 3, row: 2, label: 'light.wgsl', bake: 'light', stage: 'light',
+    { id: 'lightP', kind: 'pass', label: 'light.wgsl', bake: 'light', stage: 'light',
       role: 'game-engine.tfLightPass', roleFb: 'light: albedo + normal + shadow + sky -> lit faces' },
-    // столбец 4: текстуры граней (кадр движения) — геометрический буфер, тень, свет
-    { id: 'albedo', kind: 'tex', col: 4, row: 3 },
-    { id: 'normal', kind: 'tex', col: 4, row: 4 },
-    { id: 'facesZ', kind: 'tex', col: 4, row: 5 },
-    { id: 'shadow', kind: 'tex', col: 4, row: 6 },
-    { id: 'faces', kind: 'tex', col: 4, row: 7 },
+    // текстуры граней (кадр движения) — геометрический буфер, тень, свет
+    { id: 'albedo', kind: 'tex' },
+    { id: 'normal', kind: 'tex' },
+    { id: 'facesZ', kind: 'tex' },
+    { id: 'shadow', kind: 'tex' },
+    { id: 'faces', kind: 'tex' },
     // карты растеризатора: сцена (albedo, нормаль, расстояние) и рёбра (цвет, расстояние)
-    { id: 'rastAlbedo', kind: 'tex', col: 4, row: 8 },
-    { id: 'rastNormal', kind: 'tex', col: 4, row: 9 },
-    { id: 'rastZ', kind: 'tex', col: 4, row: 10 },
-    { id: 'rastEdges', kind: 'tex', col: 4, row: 11 },
-    { id: 'rastEdgesZ', kind: 'tex', col: 4, row: 12 },
-    // столбец 5: три компонента прохода рёбер + их текстуры (столбец 6)
-    { id: 'wireRoundP', kind: 'pass', col: 5, row: 0, label: 'wire_round.wgsl',
+    { id: 'rastAlbedo', kind: 'tex' },
+    { id: 'rastNormal', kind: 'tex' },
+    { id: 'rastZ', kind: 'tex' },
+    { id: 'rastEdges', kind: 'tex' },
+    { id: 'rastEdgesZ', kind: 'tex' },
+    // три компонента прохода рёбер + их текстуры
+    { id: 'wireRoundP', kind: 'pass', label: 'wire_round.wgsl',
       bake: 'wireRound', stage: 'wireRound',
       role: 'game-engine.tfWireRoundPass', roleFb: 'curved lines: rings and silhouettes of spheres and bodies of revolution',
       toggles: [
         { key: 'wireRound', label: 'game-engine.wireRoundOn', fb: 'curved lines pass', main: true },
         { key: 'wirePrims', label: 'game-engine.wirePrims', fb: 'primitive wireframe' }
       ] },
-    { id: 'wirePolyP', kind: 'pass', col: 5, row: 1, label: 'wire_poly.wgsl',
+    { id: 'wirePolyP', kind: 'pass', label: 'wire_poly.wgsl',
       bake: 'wirePoly', stage: 'wirePoly',
       role: 'game-engine.tfWirePolyPass', roleFb: 'polygons: cubes, rectangles, mesh edges',
       toggles: [
         { key: 'wirePoly', label: 'game-engine.wirePolyOn', fb: 'polygons pass', main: true },
         { key: 'wireMesh', label: 'game-engine.wireMesh', fb: 'model wireframe' }
       ] },
-    { id: 'wireBoxP', kind: 'pass', col: 5, row: 2, label: 'wire_box.wgsl',
+    { id: 'wireBoxP', kind: 'pass', label: 'wire_box.wgsl',
       bake: 'wireBox', stage: 'wireBox',
       role: 'game-engine.tfWireBoxPass', roleFb: 'boxes: scene tree boxes and model BVH boxes',
       toggles: [
@@ -165,30 +159,30 @@
         { key: 'wireBoxes', label: 'game-engine.wireBoxes', fb: 'tree boxes' },
         { key: 'wireModelBvh', label: 'game-engine.wireModelBvh', fb: 'model BVH boxes' }
       ] },
-    // столбец 6: текстуры компонентов — по паре на компонент (цвет+маска и z-буфер)
-    { id: 'wireRound', kind: 'tex', col: 6, row: 3 },
-    { id: 'wireRoundZ', kind: 'tex', col: 6, row: 4 },
-    { id: 'wirePoly', kind: 'tex', col: 6, row: 7 },
-    { id: 'wirePolyZ', kind: 'tex', col: 6, row: 8 },
-    { id: 'wireBox', kind: 'tex', col: 6, row: 11 },
-    { id: 'wireBoxZ', kind: 'tex', col: 6, row: 12 },
-    // столбец 7: сборка рёбер (wire_merge.wgsl) — соединяет выходы трёх компонентов
-    { id: 'wireMergeP', kind: 'pass', col: 7, row: 8, label: 'wire_merge.wgsl',
+    // текстуры компонентов — по паре на компонент (цвет+маска и z-буфер)
+    { id: 'wireRound', kind: 'tex' },
+    { id: 'wireRoundZ', kind: 'tex' },
+    { id: 'wirePoly', kind: 'tex' },
+    { id: 'wirePolyZ', kind: 'tex' },
+    { id: 'wireBox', kind: 'tex' },
+    { id: 'wireBoxZ', kind: 'tex' },
+    // сборка рёбер (wire_merge.wgsl) — соединяет выходы трёх компонентов
+    { id: 'wireMergeP', kind: 'pass', label: 'wire_merge.wgsl',
       bake: 'wireMerge', stage: 'wireMerge',
       role: 'game-engine.tfWireMergePass', roleFb: 'assembly of edges: best cover of the three components, own z-buffer',
       toggles: [
         { key: 'edges', label: 'game-engine.edgesOn', fb: 'edges', main: true },
         { key: 'wireNoDepth', label: 'game-engine.wireNoDepth', fb: 'edges through bodies' }
       ] },
-    // столбец 8: итоговые текстуры рёбер (кадр движения)
-    { id: 'wire', kind: 'tex', col: 8, row: 3 },
-    { id: 'wireZ', kind: 'tex', col: 8, row: 4 },
-    // столбец 9: blit.wgsl (сборка), ниже него — буфер шкалы расстояний view
-    { id: 'presentP', kind: 'pass', col: 9, row: 15, label: 'blit.wgsl', bake: null, stage: 'present',
+    // итоговые текстуры рёбер (кадр движения)
+    { id: 'wire', kind: 'tex' },
+    { id: 'wireZ', kind: 'tex' },
+    // blit.wgsl (сборка) и буфер шкалы расстояний view
+    { id: 'presentP', kind: 'pass', label: 'blit.wgsl', bake: null, stage: 'present',
       role: 'game-engine.tfPresentPass', roleFb: 'assembly: faces + edges + sky by z and masks' },
-    { id: 'view', kind: 'buf', col: 9, row: 16 },
-    // столбец 10: экран
-    { id: 'screen', kind: 'screen', col: 10, row: 15 }
+    { id: 'view', kind: 'buf' },
+    // экран
+    { id: 'screen', kind: 'screen' }
   ];
 
   // Связи проходов: что проход читает (in) и что пишет (out). Стрелки строятся
@@ -323,6 +317,9 @@
     this.panInit = false;      // поле ещё не центрировано
     this.bounds = null;        // габариты узлов внутри .dg-stage
     this.drag = null;          // перетаскивание поля мышью/пальцем
+    this.sel = null;           // выбранный узел: его связи подсвечены
+    this.edges = [];           // [{ el, a, b }] — линии связей для подсветки
+    this.getStats = null;      // app.js: () => перф-статистика (fps, среднее время кадра)
 
     var self = this;
     if (this.panel) {
@@ -370,6 +367,7 @@
     this.onChange = onChange || null;
     this.onPause = (hooks && hooks.onPause) || null;
     this.getPaused = (hooks && hooks.getPaused) || null;
+    this.getStats = (hooks && hooks.getStats) || null;
     if (this.pauseBtn) this.setPaused(this.getPaused ? !!this.getPaused() : false);
     return this;
   };
@@ -403,6 +401,8 @@
       if (e.button !== 0) return;
       var t = e.target;
       if (t && t.closest && t.closest('.dg-node, .dg-extra, button, a, input')) return;
+      // выделение узла и его связей не снимается при перетаскивании поля:
+      // оно остаётся, пока не выберут другую ноду
       if (!self.panInit) self.layoutView();
       if (!self.bounds) return;
       self.drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY,
@@ -592,12 +592,19 @@
     this.pan.y = Math.max(minY, Math.min(maxY, this.pan.y));
   };
 
+  // Сдвиг — через left/top, масштаб — через CSS zoom, а не transform: scale().
+  // zoom заново раскладывает и растеризует текст под новым размером (буквы
+  // чёткие), тогда как transform растягивает уже готовую растровую картинку
+  // слоя (на увеличении всё мыльное). Формула та же: экран = pan + поле * zoom,
+  // но zoom масштабирует и собственный left/top элемента, поэтому left = pan / zoom.
   TexPanel.prototype.applyPan = function () {
     if (!this.map) return;
     var stage = this.map.querySelector ? this.map.querySelector('.dg-stage') : null;
     if (stage) {
-      stage.style.transform = 'translate(' + Math.round(this.pan.x) + 'px,' +
-        Math.round(this.pan.y) + 'px) scale(' + this.zoom.toFixed(4) + ')';
+      var z = this.zoom || 1;
+      stage.style.left = (this.pan.x / z).toFixed(2) + 'px';
+      stage.style.top = (this.pan.y / z).toFixed(2) + 'px';
+      stage.style.zoom = this.zoom.toFixed(4);
     }
     var cell = 24 * this.zoom;
     this.map.style.backgroundSize = cell.toFixed(2) + 'px ' + cell.toFixed(2) + 'px';
@@ -964,13 +971,52 @@
     el.appendChild(cv);
     el.appendChild(info);
 
-    el.addEventListener('click', function () {
+    el.addEventListener('click', function (e) {
+      if (nodeClickIgnored(e, el)) return;
       self.pick(isScreen ? 'screen' : id);
     });
 
     if (!this.cells[id]) this.cells[id] = [];
     this.cells[id].push({ canvas: cv, ctx: cv.getContext('2d'), info: info, size: sz });
     return el;
+  };
+
+  // клик по элементу управления или по выделенному тексту — не выбор узла:
+  // выделение текста мышью тоже заканчивается click, его нельзя принимать за нажатие
+  function nodeClickIgnored(e, el) {
+    var t = e && e.target;
+    if (t && t.closest && t.closest('input, button, a, label.dg-row')) return true;
+    var s = window.getSelection ? window.getSelection() : null;
+    if (s && !s.isCollapsed && s.anchorNode && el.contains(s.anchorNode)) return true;
+    return false;
+  }
+
+  // выбор узла: связи от него и к нему подсвечиваются и держатся, пока кликом
+  // не выберут другую ноду (повторный клик по выбранному оставляет его выбранным)
+  TexPanel.prototype.bindSelect = function (el, id) {
+    var self = this;
+    el.addEventListener('click', function (e) {
+      if (nodeClickIgnored(e, el)) return;
+      self.selectNode(id);
+    });
+  };
+
+  TexPanel.prototype.selectNode = function (id) {
+    this.sel = id || null;
+    this.paintSelection();
+  };
+
+  TexPanel.prototype.paintSelection = function () {
+    var sel = this.sel, id;
+    for (id in this.nodes) {
+      var n = this.nodes[id];
+      if (n && n.classList) n.classList.toggle('picked', id === sel);
+    }
+    var es = this.edges || [];
+    for (var i = 0; i < es.length; i++) {
+      var on = !!sel && (es[i].a === sel || es[i].b === sel);
+      es[i].el.classList.toggle('hl', on);
+    }
   };
 
   // выбор текстуры для показа на весь экран: повторный клик или узел «экран» —
@@ -995,6 +1041,126 @@
       el.classList.toggle('sel', !!sel);
     }
   };
+
+  // ---- раскладка схемы -------------------------------------------------------
+  // Выполнение линейное, в порядке вызовов из renderer.render(), и проходы в
+  // NODES перечислены именно в этом порядке. Раскладка простая:
+  //   • слева — столбец буферов GPU (источники без материнского прохода);
+  //   • дальше слева направо идут проходы в порядке выполнения; справа от
+  //     каждого прохода — столбец его выходных текстур (LINKS[pass].out);
+  //   • проход стоит ровно по середине высоты столбца своих текстур, а все
+  //     станции (проход + текстуры) центрированы по общей горизонтальной оси;
+  //   • узел без связей с near (счётчик растеризатора) встаёт под своим
+  //     проходом в том же столбце.
+  // Ручных координат нет: новый проход добавляется в NODES в нужное место
+  // порядка выполнения, его выходы — в LINKS[pass].out; столбцы, высоты и
+  // размеры поля layoutGraph() считает сам. Возвращает { col, x, y, W, H }.
+  function layoutGraph(nodes, heights) {
+    var byId = {};
+    nodes.forEach(function (n) { byId[n.id] = n; });
+    var cols = [[]];                    // 0 — буферы GPU и всё бесхозное
+    var colOf = {}, placed = {}, texColOf = {};
+    function addTo(c, id) {
+      if (!cols[c]) cols[c] = [];
+      if (placed[id]) return;
+      placed[id] = true;
+      colOf[id] = c;
+      cols[c].push(id);
+    }
+    // 1) буферы GPU — левый столбец
+    nodes.forEach(function (n) { if (n.kind === 'buf') addTo(0, n.id); });
+
+    // 2) проходы в порядке выполнения + выходные текстуры справа от каждого
+    var nextCol = 1;
+    nodes.forEach(function (n) {
+      if (n.kind !== 'pass') return;
+      var pc = nextCol++;
+      addTo(pc, n.id);
+      nodes.forEach(function (m) {
+        if (m.near === n.id && m.kind !== 'pass') addTo(pc, m.id);
+      });
+      var l = LINKS[n.id];
+      var outs = (l && l.out) || [];
+      var texs = [];
+      for (var i = 0; i < outs.length; i++) {
+        var t = byId[outs[i]];
+        if (!t || placed[t.id]) continue;
+        if (t.kind === 'tex' || t.kind === 'screen') texs.push(t.id);
+      }
+      if (texs.length) {
+        var tc = nextCol++;
+        texColOf[pc] = tc;
+        for (var k = 0; k < texs.length; k++) addTo(tc, texs[k]);
+      }
+    });
+
+    // 3) остаток (новая текстура без прохода-родителя и т.п.) — в левый столбец
+    nodes.forEach(function (n) { if (!placed[n.id]) addTo(0, n.id); });
+
+    // 4) вертикаль: rel[id] — верх узла относительно оси станции (0 — ось)
+    var rel = {}, stationHalf = 0;
+    for (var c0 = 1; c0 < cols.length; c0++) {
+      var arrP = cols[c0];
+      var first = arrP.length ? byId[arrP[0]] : null;
+      if (!first || first.kind !== 'pass') continue;
+      var passId = arrP[0];
+      var passH = heights[passId] || 0;
+      rel[passId] = -passH / 2;           // проход — по середине станции
+      var lo = -passH / 2, hi = passH / 2;
+      var y = passH / 2 + ROW_GAP;
+      for (var i = 1; i < arrP.length; i++) {   // near-узлы — под проходом
+        var h = heights[arrP[i]] || 0;
+        rel[arrP[i]] = y;
+        y += h + ROW_GAP;
+        if (y - ROW_GAP > hi) hi = y - ROW_GAP;
+      }
+      var tc = texColOf[c0];
+      if (tc !== undefined) {
+        var arrT = cols[tc];
+        var texH = 0;
+        for (var k = 0; k < arrT.length; k++) {
+          texH += (heights[arrT[k]] || 0) + (k ? ROW_GAP : 0);
+        }
+        var ty = -texH / 2;                // столбец текстур — по центру прохода
+        for (var j = 0; j < arrT.length; j++) {
+          rel[arrT[j]] = ty;
+          ty += (heights[arrT[j]] || 0) + ROW_GAP;
+        }
+        if (texH / 2 > hi) hi = texH / 2;
+        if (-texH / 2 < lo) lo = -texH / 2;
+      }
+      if (hi > stationHalf) stationHalf = hi;
+      if (-lo > stationHalf) stationHalf = -lo;
+    }
+
+    // 5) общая вертикальная ось: всё центрировано относительно неё;
+    //    буферный столбец обычно самый высокий — по нему и растёт поле
+    var bufH = 0;
+    for (var b = 0; b < cols[0].length; b++) {
+      bufH += (heights[cols[0][b]] || 0) + (b ? ROW_GAP : 0);
+    }
+    var halfH = Math.max(bufH / 2, stationHalf);
+    var cy = PAD + halfH;
+    var x = {}, y2 = {};
+    var by = cy - bufH / 2;
+    for (var b2 = 0; b2 < cols[0].length; b2++) {
+      var bid = cols[0][b2];
+      x[bid] = PAD;
+      y2[bid] = by;
+      by += (heights[bid] || 0) + ROW_GAP;
+    }
+    for (var c1 = 1; c1 < cols.length; c1++) {
+      for (var k1 = 0; k1 < cols[c1].length; k1++) {
+        var id = cols[c1][k1];
+        x[id] = PAD + c1 * (CELL_W + COL_GAP);
+        y2[id] = cy + (rel[id] || 0);
+      }
+    }
+    var nCols = cols.length;
+    var W = PAD * 2 + nCols * CELL_W + Math.max(0, nCols - 1) * COL_GAP;
+    var H = PAD * 2 + halfH * 2;
+    return { col: colOf, x: x, y: y2, W: W, H: H };
+  }
 
   // ---- связи -----------------------------------------------------------------
 
@@ -1145,12 +1311,11 @@
     this.bufWhens = {};
     this.shares = {};
     this.statVals = {};
+    this.edges = [];
     this.map.textContent = '';
 
-    var W = PAD * 2 + COLS * CELL_W + (COLS - 1) * COL_GAP;
     var stage = document.createElement('div');
     stage.className = 'dg-stage';
-    stage.style.width = W + 'px';
 
     // 1) узлы — в порядке NODES, пока без координат (меряем их высоту)
     var made = [];
@@ -1165,38 +1330,30 @@
       el.style.top = '0px';
       stage.appendChild(el);
       self.nodes[n.id] = el;
+      self.bindSelect(el, n.id);
       made.push({ n: n, el: el });
     });
+    if (this.sel && !this.nodes[this.sel]) this.sel = null;
     this.map.appendChild(stage);
 
-    // 2) высота ряда — по самому высокому узлу ряда (узлы разной высоты:
-    //    у проходов с тумблерами до трёх строк)
-    var rowH = [];
-    for (var r0 = 0; r0 < ROWS; r0++) rowH.push(0);
+    // 2) раскладка по графу связей: высоты узлов измерены, столбцы и порядок
+    //    в них считает layoutGraph (ручных col/row у узлов больше нет)
+    var heights = {};
+    made.forEach(function (m) { heights[m.n.id] = m.el.offsetHeight || 0; });
+    var edges = edgesOf();
+    var lay = layoutGraph(NODES, heights);
     made.forEach(function (m) {
-      var h = m.el.offsetHeight || 0;
-      if (h > rowH[m.n.row]) rowH[m.n.row] = h;
+      m.el.style.left = lay.x[m.n.id] + 'px';
+      m.el.style.top = lay.y[m.n.id] + 'px';
     });
-
-    function topOf(row) {
-      var y = PAD;
-      for (var r = 0; r < row; r++) y += rowH[r] + ROW_GAP;
-      return y;
-    }
-
-    // 3) раскладка по col/row
-    made.forEach(function (m) {
-      m.el.style.left = (PAD + m.n.col * (CELL_W + COL_GAP)) + 'px';
-      m.el.style.top = topOf(m.n.row) + 'px';
-    });
-    var H = PAD * 2;
-    for (var r1 = 0; r1 < ROWS; r1++) { H += rowH[r1]; if (r1 < ROWS - 1) H += ROW_GAP; }
+    var W = lay.W, H = lay.H;
+    stage.style.width = W + 'px';
     stage.style.height = H + 'px';
 
     // прямоугольники узлов для прокладки стрелок
     var rects = NODES.map(function (n) {
       var el = self.nodes[n.id];
-      return { id: n.id, col: n.col, x: el.offsetLeft, y: el.offsetTop,
+      return { id: n.id, col: lay.col[n.id], x: el.offsetLeft, y: el.offsetTop,
         w: el.offsetWidth, h: el.offsetHeight };
     });
     var rectById = {};
@@ -1213,7 +1370,6 @@
 
     // разводка: каждая стрелка идёт по своей полосе; полосы и порты раздвигаются,
     // чтобы линии не ложились друг на друга
-    var edges = edgesOf();
     var plans = [], laneUse = {}, portUse = {};
     edges.forEach(function (e) {
       var A = rectById[e.a], B = rectById[e.b];
@@ -1280,6 +1436,7 @@
       if (e.both) p.setAttribute('marker-start', 'url(#dg-arrow)');
       p.setAttribute('marker-end', 'url(#dg-arrow)');
       svg.appendChild(p);
+      self.edges.push({ el: p, a: e.a, b: e.b });
     });
 
     stage.insertBefore(svg, stage.firstChild);
@@ -1309,6 +1466,7 @@
 
     this.refreshIcons();
     this.syncPick();
+    this.paintSelection();
     this.layoutView();
   };
 
@@ -1395,7 +1553,8 @@
     if (this.memTimer) { clearInterval(this.memTimer); this.memTimer = null; }
   };
 
-  // текст заголовка: номер кадра, показываемая текстура, занятая видеопамять
+  // текст заголовка: номер кадра, fps и время кадра, показываемая текстура,
+  // занятая видеопамять
   TexPanel.prototype.statusText = function () {
     var parts = [];
     if (this.frames > 0) {
@@ -1408,6 +1567,12 @@
           [GE.t(src.label, src.fb || viewId)]);
       }
       parts.push(txt);
+    }
+    var st = null;
+    try { st = this.getStats ? this.getStats() : null; } catch (e) { st = null; }
+    if (st && st.fps > 0) {
+      parts.push(GE.t('game-engine.tfPerf', '{0} fps · {1} ms',
+        [String(Math.round(st.fps)), st.avg.toFixed(1)]));
     }
     if (this.mem && this.mem.bytes) {
       var mb = this.mem.bytes;

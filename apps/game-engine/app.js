@@ -48,7 +48,7 @@
   // Версия ЭТОГО файла. Поднимается вместе с app.json: страница сравнивает её
   // с версией на сервере и, если они разные, значит в браузере остался старый
   // код из кеша — тогда кеш чистится и страница перезагружается сама (syncBuild).
-  var BUILD = '1.52.0';
+  var BUILD = '1.54.0';
 
   // какие старые ползунки переехали в сцену-стенд при миграции
   var LEGACY_SCENE_KEYS = ['sunHeight', 'speed', 'exposure'];
@@ -634,7 +634,9 @@
       applyGfx();
     }, {
       onPause: function () { hud.togglePause(); },
-      getPaused: function () { return hud.paused(); }
+      getPaused: function () { return hud.paused(); },
+      // fps и среднее время кадра — в строку состояния схемы (верхний правый угол)
+      getStats: function () { return perf.stats; }
     });
     panels.buildSceneList(defs, startSceneId, switchScene);
 
