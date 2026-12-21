@@ -188,7 +188,8 @@
   HUD.prototype.setStages = function (st) {
     var box = this.el.pStages;
     if (!box) return;
-    var defs = [['sky', 'sky.wgsl'], ['gbuf', 'gbuf.wgsl'], ['shadow', 'shadow.wgsl'],
+    var defs = [['sky', 'sky.wgsl'], ['raster', 'raster.wgsl'], ['rasterEdge', 'wire_raster.wgsl'],
+      ['gbuf', 'gbuf.wgsl'], ['shadow', 'shadow.wgsl'],
       ['light', 'light.wgsl'],
       ['wireRound', 'wire_round.wgsl'], ['wirePoly', 'wire_poly.wgsl'],
       ['wireBox', 'wire_box.wgsl'], ['wireMerge', 'wire_merge.wgsl'],

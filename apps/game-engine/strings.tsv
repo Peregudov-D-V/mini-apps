@@ -149,6 +149,11 @@ game-engine.texSky	sky texture	текстура неба
 game-engine.texAlbedo	gbuf: albedo + sky mask (moving frame)	gbuf: albedo + маска неба (кадр движения)
 game-engine.texNormal	gbuf: world normal (moving frame)	gbuf: нормаль в мире (кадр движения)
 game-engine.texShadow	shadow mask: 1 lit, 0 in shadow (moving frame)	маска теней: 1 свет, 0 тень (кадр движения)
+game-engine.texRastAlbedo	raster: model albedo (moving frame)	растр: albedo модели (кадр движения)
+game-engine.texRastNormal	raster: model normal, flat faces (moving frame)	растр: нормаль модели, плоские грани (кадр движения)
+game-engine.texRastZ	raster: model distance, z-buffer (moving frame)	растр: расстояние модели, z-буфер (кадр движения)
+game-engine.texRastEdges	raster edges: colour x cover + sky mask (moving frame)	растр рёбер: цвет × покрытие + маска неба (кадр движения)
+game-engine.texRastEdgesZ	raster edges: distance, z-buffer (moving frame)	растр рёбер: расстояние, z-буфер (кадр движения)
 game-engine.texDyn	moving frame: colour + mask	кадр движения: цвет + маска
 game-engine.texMask	sky mask (a)	маска неба (a)
 game-engine.texFullA	full frame A: high resolution	полный кадр A: высокое разрешение
@@ -171,6 +176,11 @@ game-engine.tfSkyPass	sky: gradient, sun, stars	небо: градиент, со
 game-engine.tfGbufPass	geometry: albedo, world normal, distance (z-buffer)	геометрия: albedo, нормаль в мире, расстояние (z-буфер)
 game-engine.tfShadowPass	shadows: normal + distance -> shadow mask (ray cast)	тени: нормаль + расстояние → маска теней (рейкаст)
 game-engine.tfLightPass	light: albedo + normal + shadow + sky -> lit faces	свет: albedo + нормаль + тень + небо → освещённые грани
+game-engine.tfRasterPass	rasterizer: models as triangles into albedo, normal, distance	растеризатор: модели треугольниками в albedo, нормаль, расстояние
+game-engine.tfRasterWirePass	rasterizer: model edges as screen quads into own colour and distance	растеризатор: рёбра моделей экранными квадами в свои цвет и расстояние
+game-engine.facesRasterOn	faces: rasterizer	грани: растеризатор
+game-engine.facesRayOn	faces: ray cast	грани: рейкаст
+game-engine.edgesRasterOn	model edges: rasterizer	рёбра моделей: растеризатор
 game-engine.tfWireRoundPass	curved lines: rings and silhouettes of spheres and bodies of revolution	закруглённые линии: кольца и силуэты сфер и тел вращения
 game-engine.tfWirePolyPass	polygons: cubes, rectangles, mesh edges	полигоны: кубы, прямоугольники, рёбра сеток
 game-engine.tfWireBoxPass	boxes: scene tree boxes and model BVH boxes	коробки: коробки дерева сцены и сетка BVH модели
@@ -233,6 +243,10 @@ game-engine.stData	uploaded	загружено
 game-engine.bufPrim	primitives · storage	примитивы · storage
 game-engine.bufCsg	csg · storage	CSG · storage
 game-engine.bufModels	models · storage	модели · storage
+game-engine.bufRastList	raster list · storage	список растера · storage
+game-engine.bufRastListRole	binding 7 · read by raster.wgsl and wire_raster.wgsl	binding 7 · читают raster.wgsl и wire_raster.wgsl
+game-engine.bufRastList1	model instances for draw calls: a wire record index per instance	экземпляры моделей для draw: номер записи каркаса на экземпляр
+game-engine.bufRastList2	instances of one model go together: one draw call per model	экземпляры одной модели идут подряд: один draw на модель
 game-engine.bufWires	wires · storage	каркасы · storage
 game-engine.bufNodes	tree nodes · storage	дерево: узлы · storage
 game-engine.bufNodeAux	tree aux · storage	дерево: aux · storage
@@ -255,8 +269,8 @@ game-engine.bufPrim4	colour, face flag, matId · modelId · type	цвет, фл�
 game-engine.bufCsg1	flat postfix boolean program	плоская постфиксная запись булевых операций
 game-engine.bufCsg2	instruction = 2 u32 (8 B): op and argument	инструкция = 2 u32 (8 Б): операция и аргумент
 game-engine.bufCsg3	cap 131072 instructions	потолок 131 072 инструкции
-game-engine.bufModels1	headers of 255 models: 2 vec4 each	заголовки 255 моделей: по 2 vec4
-game-engine.bufModels2	vertices (pos, normal), triangle indices, BVH nodes	вершины (позиция, нормаль), индексы треугольников, узлы BVH
+game-engine.bufModels1	headers of 255 models: 3 vec4 each (vertices, triangles, BVH, edges)	заголовки 255 моделей: по 3 vec4 (вершины, треугольники, BVH, рёбра)
+game-engine.bufModels2	vertices (pos, normal), triangle indices, BVH nodes, unique edges	вершины (позиция, нормаль), индексы треугольников, узлы BVH, уникальные рёбра
 game-engine.bufModels3	grows with loaded models, cap 32 MB	растёт по мере загрузки моделей, потолок 32 МБ
 game-engine.bufWires1	debug wireframe overlays: 1024 records × 96 B	доп. каркасы тел: 1024 записи × 96 Б
 game-engine.bufWires2	kind and width in px, centre and radius	вид и толщина в пикселях, центр и радиус

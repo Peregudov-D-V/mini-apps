@@ -209,7 +209,7 @@
         f.full = (r.fullW || 0) + 'x' + (r.fullH || 0);
         f.software = !!(r.gpu && r.gpu.software);
         var st = [];
-        ['sky', 'gbuf', 'shadow', 'light', 'wireRound', 'wirePoly', 'wireBox', 'wireMerge'].forEach(function (k) {
+        ['sky', 'raster', 'gbuf', 'shadow', 'light', 'wireRound', 'wirePoly', 'wireBox', 'wireMerge'].forEach(function (k) {
           var b = r.bake && r.bake[k];
           st.push(k + '=' + (b ? b.state + '/' + Math.round(b.ms || 0) + 'ms' : '-'));
         });
@@ -221,6 +221,8 @@
         }
         f.pipes = 'faces:' + (r.facePipes ? 'ok' : r.faceFailed ? 'fail' :
           r.faceBaking ? 'wait' : 'off') +
+          ' raster:' + (r.rasterPipe ? 'ok' : r.rasterFailed ? 'fail' :
+            r.rasterBaking ? 'wait' : 'off') +
           ' wireRound:' + pipeState('round') +
           ' wirePoly:' + pipeState('poly') +
           ' wireBox:' + pipeState('box') +

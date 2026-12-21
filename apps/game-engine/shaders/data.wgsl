@@ -80,19 +80,23 @@ fn primModel(p : Prim) -> u32 { return (bitcast<u32>(p.m.w) >> 8u) & 255u; }
 fn primType(p : Prim) -> u32 { return (bitcast<u32>(p.m.w) >> 16u) & 255u; }
 
 // ---- общий буфер моделей (js/scene/mesh.js, js/gfx/renderer.js → modelSlot) ----
-// Заголовок модели id (0..254) — два vec4 по адресу id * 2:
-//   (vBase, vCount, triBase, triCount), (nodeBase, nodeCount, root, flags).
+// Заголовок модели id (0..254) — три vec4 по адресу id * 3:
+//   (vBase, vCount, triBase, triCount), (nodeBase, nodeCount, root, flags),
+//   (edgeBase, edgeCount, 0, 0).
 // Все смещения — в vec4 (4 слова u32) внутри этого же буфера.
 // Вершина: 2 vec4 — (x, y, z, 0) и (nx, ny, nz, 0) биты float.
 // Треугольник: 1 vec4 — (i0, i1, i2, 0), индексы вершин u32.
 // Узел BVH: 2 vec4 — (bmin.xyz, left | лист), (bmax.xyz, right | число).
 // У листа в первом .w старший бит 1 и номер первого треугольника (0x80000000 | start),
 // во втором .w — число треугольников. У ветви в .w — номера левого и правого потомков.
-fn modelVBase(mid : u32) -> u32 { return models[mid * 2u].x; }
-fn modelTris(mid : u32) -> u32 { return models[mid * 2u].w; }
-fn modelTriBase(mid : u32) -> u32 { return models[mid * 2u].z; }
-fn modelNodeBase(mid : u32) -> u32 { return models[mid * 2u + 1u].x; }
-fn modelNodes(mid : u32) -> u32 { return models[mid * 2u + 1u].y; }
+// Ребро (уникальное): 1 vec4 — (i0, i1, 0, 0), индексы концов (рисует растеризатор).
+fn modelVBase(mid : u32) -> u32 { return models[mid * 3u].x; }
+fn modelTris(mid : u32) -> u32 { return models[mid * 3u].w; }
+fn modelTriBase(mid : u32) -> u32 { return models[mid * 3u].z; }
+fn modelNodeBase(mid : u32) -> u32 { return models[mid * 3u + 1u].x; }
+fn modelNodes(mid : u32) -> u32 { return models[mid * 3u + 1u].y; }
+fn modelEdgeBase(mid : u32) -> u32 { return models[mid * 3u + 2u].x; }
+fn modelEdgeCount(mid : u32) -> u32 { return models[mid * 3u + 2u].y; }
 fn modelNodeLo(nodeBase : u32, ni : u32) -> vec4u { return models[nodeBase + ni * 2u]; }
 fn modelNodeHi(nodeBase : u32, ni : u32) -> vec4u { return models[nodeBase + ni * 2u + 1u]; }
 fn modelVertPos(vBase : u32, v : u32) -> vec3f { return bitcast<vec3f>(models[vBase + v * 2u].xyz); }

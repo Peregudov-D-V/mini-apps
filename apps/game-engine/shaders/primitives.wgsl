@@ -416,6 +416,9 @@ fn triCoords(ro : vec3f, rd : vec3f, v0 : vec3f, e1 : vec3f, e2 : vec3f, tmax : 
 fn modelLeaf(pid : u32, roG : vec3f, rdG : vec3f, base : i32, shadow : bool) -> i32 {
   let p = prims[pid];
   if (p.g.w < 0.5 || !facesOn()) { return 0; }   // грани выключены — остаётся каркас
+  // модель рисует растеризатор (бит 10 counts.w): луч камеры её пропускает,
+  // тени (shadow) по-прежнему ищут её листья в BVH
+  if (!shadow && (P.counts.w & 1024u) != 0u) { return 0; }
   let mid = primModel(p);
   if (mid == NO_MODEL) { return 0; }
   if (modelTris(mid) == 0u) { return 0; }
@@ -785,9 +788,12 @@ fn runProgramShadow(base : u32, count : u32, ro : vec3f, rd : vec3f) -> bool {
 // Прямых моделей в узлах больше нет: модель (тип 2) — обычный лист программы,
 // её куб приходит в лист вместе с остальными примитивами.
 
-fn traceScene(ro : vec3f, rd : vec3f, k : f32) -> Hit {
-  var best = miss();
-  if (P.counts.x == 0u) { return best; }      // сцена пуста — тел нет
+fn traceScene(ro : vec3f, rd : vec3f, k : f32, tMax : f32) -> Hit {
+  // tMax — предел поиска (расстояние до растровой поверхности, иначе T_MISS):
+  // всё, что дальше, уже закрыто моделью, и ни лист, ни коробку дерева не проверяем.
+  // Старший «лучший» ответ сразу равен пределу — он же и ограничивает CSG-листья.
+  var best = Hit(tMax, vec3f(0.0, 1.0, 0.0), vec3f(0.5, 0.5, 0.55));
+  if (P.counts.x == 0u || tMax <= 0.0) { return miss(); }      // сцена пуста — тел нет
   // Стек — не узлы, а КАДРЫ «где мы среди детей»: (следующий, конец). Один кадр на
   // уровень дерева, а не по записи на каждого ребёнка, поэтому хватает 24 мест вместо 128
   // и переполнение больше ничего не теряет: дети узла лежат подряд, и обход идёт по
@@ -831,6 +837,8 @@ fn traceScene(ro : vec3f, rd : vec3f, k : f32) -> Hit {
     csgPushLeaf(P.counts.x - 1u, ro, rd, false);
     best = csgFoldHit(best, ro, rd);
   }
+  // попадание за пределом (в т.ч. «ничего не найдено») — промах
+  if (best.t >= tMax) { return miss(); }
   return best;
 }
 

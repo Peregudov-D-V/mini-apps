@@ -533,7 +533,15 @@
     // (js/ui/panels.js): каркас примитивов, рёбра сетки, коробки дерева.
     var edges = (gfx.edges === undefined || gfx.edges > 0.5) ? 1 : 0;
     var wPrims = (edges && (gfx.wirePrims === undefined || gfx.wirePrims > 0.5)) ? 1 : 0;
-    var wMesh = (edges && (gfx.wireMesh === undefined || gfx.wireMesh > 0.5)) ? 1 : 0;
+    // старые рёбра моделей (рейкаст по BVH) — только если их не рисует растеризатор;
+    // пара галочек в интерфейсе взаимно исключающая (js/ui/textures.js)
+    var wMesh = (edges && gfx.wireMesh > 0.5) ? 1 : 0;
+    // растеризатор моделей (шаг 2): грани и рёбра моделей рисует он, биты 10 и 11
+    var wRasterFaces = (showFaces &&
+      (gfx.facesRaster === undefined || gfx.facesRaster > 0.5) &&
+      !(gfx.facesRay > 0.5)) ? 1 : 0;
+    var wRasterEdges = (edges &&
+      (gfx.edgesRaster === undefined || gfx.edgesRaster > 0.5)) ? 1 : 0;
     // boxes — старое имя того же рубильника (осталось в памяти у тех, кто уже открывал)
     var wBoxes = (edges && (gfx.wireBoxes > 0.5 || gfx.boxes > 0.5)) ? 1 : 0;
     // отдельный режим отладки для BVH модели (коробки её собственного дерева)
@@ -557,7 +565,7 @@
     cu[34] = (wPrims || wMesh || wModel) ? wireCap : 0;
     cu[35] = (showFaces ? 1 : 0) | (wPrims ? 2 : 0) | (wBoxes ? 4 : 0) |
       (wMesh ? 8 : 0) | (wModel ? 16 : 0) | (wRound ? 128 : 0) | (wPoly ? 256 : 0) |
-      (wBoxPart ? 512 : 0) | dbg;
+      (wBoxPart ? 512 : 0) | (wRasterFaces ? 1024 : 0) | (wRasterEdges ? 2048 : 0) | dbg;
 
     out[36] = env.exposure;
     out[37] = gfx.shadows > 0.5 ? 1 : 0;
@@ -575,7 +583,7 @@
     var wireComps = (wRound !== 0 && wPrims !== 0) ||
       (wPoly !== 0 && (wPrims !== 0 || wMesh !== 0)) ||
       (wBoxPart !== 0 && (wBoxes !== 0 || wModel !== 0));
-    renderer.wireOn = wireShapes && wireComps;
+    renderer.wireOn = (wireShapes && wireComps) || wRasterEdges !== 0;
     renderer.objectsOn = renderer.facesOn || renderer.wireOn;
 
     // [40..47] — постоянные кадра: всё, что не зависит от пикселя, считает процессор

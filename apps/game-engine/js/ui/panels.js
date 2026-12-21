@@ -24,10 +24,13 @@
   var GFX_DEFAULTS = { scale: 1, auto: 1, shadows: 1, debug: 0, duty: 1,
     dbgFrame: 1, dbgCam: 1, dbgScene: 1, dbgTree: 1, dbgScreen: 1, dbgGpu: 1, dbgWork: 1,
     faces: 1, edges: 1, wireRound: 1, wirePoly: 1, wireBox: 1,
-    wirePrims: 1, wireMesh: 1, wireBoxes: 0, wireModelBvh: 0,
+    wirePrims: 1, wireMesh: 0, wireBoxes: 0, wireModelBvh: 0,
+    // растеризатор моделей (шаг 2): пары рубильников «рейкаст / растеризация»
+    // взаимно исключающие (js/ui/textures.js): facesRay ↔ facesRaster, wireMesh ↔ edgesRaster
+    facesRaster: 1, facesRay: 0, edgesRaster: 1,
     sky: 1, lodCam: 1, lodShadow: 1,
     vsync: 1, edgePx: 2, boxMax: 128, wireMax: 512, wireCull: 1, wireNoDepth: 0,
-    v: 5 };
+    v: 6 };
 
   // масштаб кадра: 0.01 — предел, на котором видно только счётчик работы;
   // 3× и 4× — не для красоты: так проверяют движок за старое слабое устройство

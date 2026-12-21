@@ -26,16 +26,23 @@
 
   var PARAMS_FLOATS = 64;   // 64 × f32 = 256 Б, см. shaders/params.wgsl
   // стадии кадра для меток времени GPU: у каждой свой проход (и узел схемы):
-  // sky.wgsl, gbuf.wgsl, shadow.wgsl, light.wgsl, wire_round.wgsl, wire_poly.wgsl,
-  // wire_box.wgsl, wire_merge.wgsl, blit.wgsl (сборка на экран)
-  var TIMING_STAGES = ['sky', 'gbuf', 'shadow', 'light', 'wireRound', 'wirePoly',
-    'wireBox', 'wireMerge', 'present'];
+  // sky.wgsl, raster.wgsl (модели), wire_raster.wgsl (рёбра моделей), gbuf.wgsl,
+  // shadow.wgsl, light.wgsl, wire_round.wgsl, wire_poly.wgsl, wire_box.wgsl,
+  // wire_merge.wgsl, blit.wgsl (сборка на экран)
+  var TIMING_STAGES = ['sky', 'raster', 'rasterEdge', 'gbuf', 'shadow', 'light',
+    'wireRound', 'wirePoly', 'wireBox', 'wireMerge', 'present'];
   // шейдеры граней шага 1: геометрия, тени, свет
   var FACE_URLS = {
     gbuf: './shaders/gbuf.wgsl',
     shadow: './shaders/shadow.wgsl',
     light: './shaders/light.wgsl'
   };
+  // шейдеры растеризатора (шаг 2): треугольники моделей и их рёбра
+  var RASTER_URLS = {
+    scene: './shaders/raster.wgsl',
+    edges: './shaders/wire_raster.wgsl'
+  };
+  var RASTER_DEPTH_FORMAT = 'depth32float';
   // форматы целей граней: albedo (цвет+маска неба), нормаль, тень
   var ALBEDO_FORMAT = 'rgba8unorm';
   var NORMAL_FORMAT = 'rgba16float';
@@ -44,14 +51,14 @@
   var PARAMS_MASK = 48;     // .x шаг решётки (1 — весь кадр), .y и .z — смещение
   var PRIM_FLOATS = 32;     // примитив = 8 vec4f = 128 Б, см. shaders/primitives.wgsl
   var MAX_CSG = 131072;     // потолок CSG-программы: инструкций (2 u32 на инструкцию)
-  // Общий буфер моделей: заголовки 255 моделей (по 2 vec4 на модель, id 0..254)
-  // и блоки данных моделей (вершины, индексы треугольников, узлы BVH) подряд.
+  // Общий буфер моделей: заголовки 255 моделей (по 3 vec4 на модель, id 0..254)
+  // и блоки данных моделей (вершины, индексы треугольников, узлы BVH, рёбра) подряд.
   // Модель лежит в своём непрерывном блоке и копируется один раз — см. modelSlot.
   // Потолок 32 МБ: хватает на несколько моделей по сотне тысяч треугольников.
   var MODELS_BYTES_MAX = 32 * 1024 * 1024;
   var MAX_MODELS = 255;
-  var MODEL_HEADER_WORDS = 8;      // заголовок модели: 2 vec4 = 8 u32
-  var MODEL_DATA_BASE = 512;       // данные с vec4 №512: 256 мест заголовков по 2 vec4
+  var MODEL_HEADER_WORDS = 12;     // заголовок модели: 3 vec4 = 12 u32 (добавлены рёбра)
+  var MODEL_DATA_BASE = 768;       // данные с vec4 №768: 256 мест заголовков по 3 vec4
   // отладочные каркасы: 6 vec4 на тело — вид и толщина, центр и радиус, три оси
   // с полуразмерами, цвет и верхний радиус (см. shaders/wires.wgsl → wireOverlay).
   // Потолок буфера — 1024 записи (96 КБ): сколько из них реально читает шейдер,
@@ -115,6 +122,7 @@
     this.maxObjs = lim.objs;
 
     this.primData = new Float32Array(this.maxPrims * PRIM_FLOATS);
+    this.primU32 = new Uint32Array(this.primData.buffer);   // упакованные байты примитивов (m.w)
     this.primCount = 0;
     this.csgData = new Uint32Array(MAX_CSG * 2);
     this.csgCount = 0;
@@ -196,6 +204,25 @@
     // рёбра: итоговый слой и текстуры компонентов
     this.texWireDyn = null; this.viewWireDyn = null;
     this.texTWireDyn = null; this.viewTWireDyn = null;
+    // растеризатор моделей (шаг 2): свои карты — albedo, нормаль, расстояние —
+    // и аппаратная глубина; рёбра моделей — свои цвет+маска и расстояние
+    this.texRastAlbedo = null; this.viewRastAlbedo = null;
+    this.texRastNormal = null; this.viewRastNormal = null;
+    this.texRastZ = null; this.viewRastZ = null;
+    this.texRastDepth = null; this.viewRastDepth = null;
+    this.texRastColor = null; this.viewRastColor = null;
+    this.texRastColorZ = null; this.viewRastColorZ = null;
+    // список экземпляров моделей для растеризатора (storage: номера записей каркасов)
+    this.rasterListBuffer = null;
+    this.rasterListData = new Uint32Array(WIRE_MAX);
+    this.rasterListCount = 0;
+    this.rasterGroups = [];        // [{ mid, tris, edges, first, count }]
+    this.rasterPipe = null;        // треугольники моделей в G-буфер
+    this.rasterEdgePipe = null;    // рёбра моделей линиями
+    this.rasterFailed = false;
+    this.rasterBaking = false;
+    this.rasterBGL = null; this.rasterLayout = null; this.rasterGroup = null;
+    this.modelInfo = {};           // id модели -> { tris, edges, size }
     this.distFormat = 'r32float';
 
     // небо отдельным проходом (shaders/sky.wgsl): своя текстура того же размера,
@@ -232,6 +259,7 @@
     // Запекание шейдеров: у неба, проходов граней и рёбер своё состояние —
     // 'idle' | 'baking' | 'ok' | 'fail'. По нему узел схемы рисует значок.
     this.bake = { sky: { state: 'idle', ms: 0 },
+                  raster: { state: 'idle', ms: 0 },
                   gbuf: { state: 'idle', ms: 0 }, shadow: { state: 'idle', ms: 0 },
                   light: { state: 'idle', ms: 0 },
                   wireRound: { state: 'idle', ms: 0 }, wirePoly: { state: 'idle', ms: 0 },
@@ -315,7 +343,9 @@
     }
     this.gbufBGL = device.createBindGroupLayout({
       label: 'gbuf',
-      entries: storageEntries.map(function (e) { return e; })
+      entries: storageEntries.map(function (e) { return e; }).concat([
+        texUnfiltered(7), texUnfiltered(8), texUnfiltered(9)
+      ])
     });
     this.gbufLayout = device.createPipelineLayout({
       label: 'gbuf',
@@ -348,6 +378,23 @@
     this.lightLayout = device.createPipelineLayout({
       label: 'light',
       bindGroupLayouts: [this.lightBGL]
+    });
+
+    // Раскладка РАСТЕРИЗАТОРА (shaders/raster.wgsl, wire_raster.wgsl): значения
+    // кадра и буферы сцены, всё читается из вершинного шейдера (vertex pulling)
+    var rasterEntries = [
+      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+        buffer: { type: 'uniform' } }
+    ];
+    for (var rb = 1; rb <= 7; rb++) {
+      rasterEntries.push({ binding: rb,
+        visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+        buffer: { type: 'read-only-storage' } });
+    }
+    this.rasterBGL = device.createBindGroupLayout({ label: 'raster', entries: rasterEntries });
+    this.rasterLayout = device.createPipelineLayout({
+      label: 'raster',
+      bindGroupLayouts: [this.rasterBGL]
     });
 
     // Раскладка компонентов рёбер (shaders/wire_round.wgsl, wire_poly.wgsl,
@@ -429,7 +476,9 @@
       entries: [
         texEntry(0, 'unfilterable-float'), texEntry(1, 'unfilterable-float'),
         texEntry(2, 'unfilterable-float'), texEntry(3, 'unfilterable-float'),
-        texEntry(4, 'unfilterable-float'), texEntry(5, 'unfilterable-float')
+        texEntry(4, 'unfilterable-float'), texEntry(5, 'unfilterable-float'),
+        uniEntry(6),                         // рубильник растровых рёбер (бит 11)
+        texEntry(7, 'unfilterable-float'), texEntry(8, 'unfilterable-float')
       ]
     });
     this.wireMergeLayout = device.createPipelineLayout({
@@ -519,6 +568,13 @@
     this.wireBuffer = device.createBuffer({
       label: 'wires (storage)',
       size: WIRE_MAX * WIRE_FLOATS * 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+    });
+
+    // список экземпляров моделей для растеризатора: не больше WIRE_MAX записей
+    this.rasterListBuffer = device.createBuffer({
+      label: 'raster list (storage)',
+      size: WIRE_MAX * 4,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
     });
 
@@ -791,6 +847,12 @@
 
   // Включили грани (или рёбра) после отказа — пробуем собрать заново.
   Renderer.prototype.retryScene = function () {
+    if (this.rasterFailed) {
+      this.rasterFailed = false;
+      this.rasterPipe = null;
+      this.rasterEdgePipe = null;
+      this.setBake('raster', 'idle');
+    }
     if (this.faceFailed) {
       this.faceFailed = false;
       this.facePipes = null;
@@ -802,6 +864,7 @@
         this.setBake(fk, 'ok', this.bake[fk].ms);
       }
     }
+    if (this.rasterPipe) this.setBake('raster', 'ok', this.bake.raster.ms);
     var wparts = WIRE_PARTS.concat(['merge']);
     for (var wi = 0; wi < wparts.length; wi++) {
       var which = wparts[wi];
@@ -831,6 +894,81 @@
     if (this.facePipes) return this.facePipes;
     if (!this.faceFailed) this.addFacePipes();
     return null;
+  };
+
+  // ---- растеризатор моделей (shaders/raster.wgsl, wire_raster.wgsl) --------
+  //
+  // Два пайплайна: треугольники в свои карты (albedo, нормаль, расстояние +
+  // аппаратная глубина depth32float) и рёбра моделей линиями в свои текстуры.
+  // Собираются вместе, по требованию (бит 10/11 counts.w — модели рисует
+  // растеризатор); выключенные шейдеры не компилируются.
+  Renderer.prototype.addRasterPipes = function () {
+    if (this.rasterPipe || this.rasterFailed || this.rasterBaking) return;
+    var self = this;
+    var device = this.device;
+    this.rasterBaking = true;
+    var t0 = nowMs();
+    this.setBake('raster', 'baking');
+    (async function () {
+      try {
+        var keys = ['scene', 'edges'];
+        var codes = await Promise.all(keys.map(function (k) {
+          return GE.loadShader(RASTER_URLS[k], {});
+        }));
+        var mods = [];
+        for (var i = 0; i < keys.length; i++) {
+          var name = keys[i] === 'scene' ? 'raster.wgsl' : 'wire_raster.wgsl';
+          var mod = await GE.shaderModule(device, codes[i], name);
+          await GE.assertCompiles(mod, name, true);
+          mods.push(mod);
+        }
+        // треугольники: свои карты + аппаратная глубина (пишет проход)
+        var tri = await self.createPipeline({
+          label: 'raster',
+          layout: self.rasterLayout,
+          vertex: { module: mods[0], entryPoint: 'vs_tri' },
+          fragment: {
+            module: mods[0], entryPoint: 'fs_tri',
+            targets: [
+              { format: ALBEDO_FORMAT },
+              { format: NORMAL_FORMAT },
+              { format: self.distFormat }
+            ]
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: {
+            format: RASTER_DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'less'
+          }
+        });
+        // рёбра: свои цвет+маска и расстояние; глубина читается, но не пишется
+        var edge = await self.createPipeline({
+          label: 'raster edges',
+          layout: self.rasterLayout,
+          vertex: { module: mods[1], entryPoint: 'vs_edge' },
+          fragment: {
+            module: mods[1], entryPoint: 'fs_edge',
+            targets: [{ format: self.format }, { format: self.distFormat }]
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: {
+            format: RASTER_DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'less-equal'
+          }
+        });
+        self.rasterPipe = tri;
+        self.rasterEdgePipe = edge;
+        self.rasterBaking = false;
+        self.setBake('raster', 'ok', nowMs() - t0);
+        self.forceDraw();
+      } catch (err) {
+        self.rasterBaking = false;
+        self.rasterFailed = true;
+        self.rasterPipe = null;
+        self.rasterEdgePipe = null;
+        self.setBake('raster', 'fail', nowMs() - t0);
+        console.error('[raster] шейдер не собрался', err);
+        GE.gpuFail('shader', err, { soft: true });
+      }
+    })();
   };
 
   // ---- проходы рёбер (shaders/wire_*.wgsl) --------------------------------
@@ -897,9 +1035,11 @@
     });
   };
 
-  // Группа сборки рёбер: шесть текстур трёх компонентов (слой один — кадр движения).
+  // Группа сборки рёбер: шесть текстур трёх компонентов, рубильник растровых
+  // рёбер (params) и сами растровые рёбра (цвет, расстояние).
   Renderer.prototype.createWireMergeGroup = function () {
-    if (!this.wireMergeBGL || !this.viewRoundDyn) return null;
+    if (!this.wireMergeBGL || !this.viewRoundDyn || !this.uniformBuffer) return null;
+    if (!this.viewRastColor || !this.viewRastColorZ) return null;
     return this.device.createBindGroup({
       label: 'wire merge bindings',
       layout: this.wireMergeBGL,
@@ -909,7 +1049,10 @@
         { binding: 2, resource: this.viewPolyDyn },
         { binding: 3, resource: this.viewPolyZDyn },
         { binding: 4, resource: this.viewBoxDyn },
-        { binding: 5, resource: this.viewBoxZDyn }
+        { binding: 5, resource: this.viewBoxZDyn },
+        { binding: 6, resource: { buffer: this.uniformBuffer } },
+        { binding: 7, resource: this.viewRastColor },
+        { binding: 8, resource: this.viewRastColorZ }
       ]
     });
   };
@@ -941,10 +1084,34 @@
 
   Renderer.prototype.createGbufGroup = function () {
     if (!this.gbufBGL || !this.uniformBuffer) return null;
+    if (!this.viewRastAlbedo || !this.viewRastNormal || !this.viewRastZ) return null;
+    var e = this.faceBufferEntries();
+    e.push({ binding: 7, resource: this.viewRastAlbedo });
+    e.push({ binding: 8, resource: this.viewRastNormal });
+    e.push({ binding: 9, resource: this.viewRastZ });
     return this.device.createBindGroup({
       label: 'gbuf bindings',
       layout: this.gbufBGL,
-      entries: this.faceBufferEntries()
+      entries: e
+    });
+  };
+
+  // растеризатор: буферы сцены + список экземпляров моделей
+  Renderer.prototype.createRasterGroup = function () {
+    if (!this.rasterBGL || !this.uniformBuffer || !this.rasterListBuffer) return null;
+    return this.device.createBindGroup({
+      label: 'raster bindings',
+      layout: this.rasterBGL,
+      entries: [
+        { binding: 0, resource: { buffer: this.uniformBuffer } },
+        { binding: 1, resource: { buffer: this.primBuffer } },
+        { binding: 2, resource: { buffer: this.csgBuffer } },
+        { binding: 3, resource: { buffer: this.modelsBuffer } },
+        { binding: 4, resource: { buffer: this.wireBuffer } },
+        { binding: 5, resource: { buffer: this.nodeBuffer } },
+        { binding: 6, resource: { buffer: this.nodeAuxBuffer } },
+        { binding: 7, resource: { buffer: this.rasterListBuffer } }
+      ]
     });
   };
 
@@ -984,13 +1151,21 @@
   // оно владеет всем, что здесь нарисовано.
   Renderer.prototype.dispose = function () {
     var tex = [this.texAlbedo, this.texNormal, this.texShadow,
-      this.texDyn, this.texTDyn, this.texWireDyn, this.texTWireDyn];
+      this.texDyn, this.texTDyn, this.texWireDyn, this.texTWireDyn,
+      this.texRastAlbedo, this.texRastNormal, this.texRastZ, this.texRastDepth,
+      this.texRastColor, this.texRastColorZ];
     for (var i = 0; i < tex.length; i++) {
       try { if (tex[i]) tex[i].destroy(); } catch (e) {}
     }
     this.texAlbedo = null; this.viewAlbedo = null;
     this.texNormal = null; this.viewNormal = null;
     this.texShadow = null; this.viewShadow = null;
+    this.texRastAlbedo = null; this.viewRastAlbedo = null;
+    this.texRastNormal = null; this.viewRastNormal = null;
+    this.texRastZ = null; this.viewRastZ = null;
+    this.texRastDepth = null; this.viewRastDepth = null;
+    this.texRastColor = null; this.viewRastColor = null;
+    this.texRastColorZ = null; this.viewRastColorZ = null;
     this.texDyn = null; this.viewDyn = null;
     this.texTDyn = null; this.viewTDyn = null;
     this.texWireDyn = null; this.viewWireDyn = null;
@@ -1016,6 +1191,9 @@
     this.skyTex = null; this.skyView = null; this.bgSky = null;
     this.bgPresentDyn = null;
     this.facePipes = null; this.faceFailed = false; this.faceBaking = false;
+    this.rasterPipe = null; this.rasterEdgePipe = null;
+    this.rasterFailed = false; this.rasterBaking = false;
+    this.rasterGroup = null; this.rasterListBuffer = null;
     this.gbufGroup = null; this.shadowGroup = null; this.lightGroup = null;
     this.blitPipeline = null;
     this.presentPipeline = null; this.presentSkyPipeline = null;
@@ -1025,6 +1203,7 @@
     this.wireCompGroupDyn = {};
     this.wireMergeGroupDyn = null;
     this.bake = { sky: { state: 'idle', ms: 0 },
+                  raster: { state: 'idle', ms: 0 },
                   gbuf: { state: 'idle', ms: 0 }, shadow: { state: 'idle', ms: 0 },
                   light: { state: 'idle', ms: 0 },
                   wireRound: { state: 'idle', ms: 0 }, wirePoly: { state: 'idle', ms: 0 },
@@ -1325,7 +1504,9 @@
 
     if (dynNew) {
       var oldD = [this.texAlbedo, this.texNormal, this.texShadow,
-        this.texDyn, this.texTDyn, this.texWireDyn, this.texTWireDyn];
+        this.texDyn, this.texTDyn, this.texWireDyn, this.texTWireDyn,
+        this.texRastAlbedo, this.texRastNormal, this.texRastZ, this.texRastDepth,
+        this.texRastColor, this.texRastColorZ];
       for (var a = 0; a < oldD.length; a++) { try { if (oldD[a]) oldD[a].destroy(); } catch (e) {} }
       for (var wa = 0; wa < WIRE_PARTS.length; wa++) {
         var capa = WIRE_CAP[WIRE_PARTS[wa]];
@@ -1347,6 +1528,20 @@
       this.viewWireDyn = this.texWireDyn.createView();
       this.texTWireDyn = tex(d, 'edges: distances', this.dynW, this.dynH, this.distFormat);
       this.viewTWireDyn = this.texTWireDyn.createView();
+      // растеризатор моделей: свои карты (albedo, нормаль, расстояние), аппаратная
+      // глубина depth32float и слой растровых рёбер (цвет+маска, расстояние)
+      this.texRastAlbedo = tex(d, 'raster: albedo', this.dynW, this.dynH, ALBEDO_FORMAT);
+      this.viewRastAlbedo = this.texRastAlbedo.createView();
+      this.texRastNormal = tex(d, 'raster: normal', this.dynW, this.dynH, NORMAL_FORMAT);
+      this.viewRastNormal = this.texRastNormal.createView();
+      this.texRastZ = tex(d, 'raster: distances', this.dynW, this.dynH, this.distFormat);
+      this.viewRastZ = this.texRastZ.createView();
+      this.texRastDepth = tex(d, 'raster: depth (hw)', this.dynW, this.dynH, RASTER_DEPTH_FORMAT);
+      this.viewRastDepth = this.texRastDepth.createView();
+      this.texRastColor = tex(d, 'raster edges: colour + mask', this.dynW, this.dynH, f);
+      this.viewRastColor = this.texRastColor.createView();
+      this.texRastColorZ = tex(d, 'raster edges: distances', this.dynW, this.dynH, this.distFormat);
+      this.viewRastColorZ = this.texRastColorZ.createView();
       for (var wi = 0; wi < WIRE_PARTS.length; wi++) {
         var parti = WIRE_PARTS[wi];
         var capi = WIRE_CAP[parti];
@@ -1370,6 +1565,8 @@
     // тогда привязывать нечего и незачем: ensureTextures позовёт нас снова
     if (!this.viewDyn || !this.viewWireDyn || !this.viewAlbedo ||
       !this.viewNormal || !this.viewShadow) return;
+    if (!this.viewRastAlbedo || !this.viewRastNormal || !this.viewRastZ ||
+      !this.viewRastColor || !this.viewRastColorZ) return;
     if (!this.sampler || !this.uniformBuffer || !this.viewBuffer || !this.skyView) return;
     var d = this.device;
     var self = this;
@@ -1391,10 +1588,11 @@
       ]
     });
 
-    // привязки трёх проходов граней
+    // привязки трёх проходов граней и растеризатора
     this.gbufGroup = this.createGbufGroup();
     this.shadowGroup = this.createShadowGroup();
     this.lightGroup = this.createLightGroup();
+    this.rasterGroup = this.createRasterGroup();
     // привязки проходов рёбер: z-буфер граней у компонентов, текстуры компонентов у сборки
     this.refreshWireGroups();
   };
@@ -1414,6 +1612,7 @@
     this.gbufGroup = this.createGbufGroup();
     this.shadowGroup = this.createShadowGroup();
     this.lightGroup = this.createLightGroup();
+    this.rasterGroup = this.createRasterGroup();
     // группы линий держат тот же буфер моделей — он мог вырасти
     if (this.viewTDyn) this.refreshWireGroups();
   };
@@ -1455,10 +1654,12 @@
     var vVec = res.verts * 2;
     var tVec = res.tris;
     var nVec = res.nodes * 2;
+    var eVec = res.edges || 0;
     var vBase = this.modelVec4;
     var triBase = vBase + vVec;
     var nodeBase = triBase + tVec;
-    var need = nodeBase + nVec;
+    var edgeBase = nodeBase + nVec;
+    var need = edgeBase + eVec;
     var needWords = need * 4;
     if (need * 16 > MODELS_BYTES_MAX) return 255;
     if (this.modelData.length < needWords) {
@@ -1481,13 +1682,18 @@
     this.modelData[hw + 5] = res.nodes;
     this.modelData[hw + 6] = 0;                  // корневой узел BVH
     this.modelData[hw + 7] = 0;                  // флаги — запас
+    this.modelData[hw + 8] = edgeBase;
+    this.modelData[hw + 9] = eVec;
     this.modelData.set(res.vertsData, vBase * 4);
     this.modelData.set(res.trisData, triBase * 4);
     this.modelData.set(res.nodesData, nodeBase * 4);
+    if (eVec > 0) this.modelData.set(res.edgesData, edgeBase * 4);
     this.modelVec4 = need;
     this.modelSlots[res.uid] = id;
     this.modelNextId = id + 1;
     this.modelCount = id + 1;
+    if (!this.modelInfo) this.modelInfo = {};
+    this.modelInfo[id] = { tris: res.tris, edges: eVec, size: (vVec + tVec + nVec + eVec) * 16 };
     this.modelVersion += 1;
     return id;
   };
@@ -1624,6 +1830,45 @@
     return true;
   };
 
+  // Список экземпляров моделей для растеризатора: записи каркасов вида 5
+  // (WIRE_MODEL) собираются в группы по модели — одна модель = один вызов draw,
+  // её экземпляры идут подряд (shaders/raster_common.wgsl → rasterList).
+  Renderer.prototype.buildRasterList = function () {
+    var d = this.wireData;
+    var pu = this.primU32;
+    var groups = [];
+    var byMid = {};
+    var n = this.wireCount | 0;
+    for (var i = 0; i < n; i++) {
+      var o = i * WIRE_FLOATS;
+      if (d[o] !== 5) continue;                  // только модели (WIRE_MODEL = 5)
+      var pid = d[o + 4] | 0;                    // w1.x — номер примитива
+      if (pid < 0 || pid >= this.primCount) continue;
+      var mid = (pu[pid * PRIM_FLOATS + 3] >>> 8) & 255;
+      var info = this.modelInfo[mid];
+      if (!info || !(info.tris > 0)) continue;
+      var g = byMid[mid];
+      if (!g) {
+        g = byMid[mid] = { mid: mid, tris: info.tris, edges: info.edges,
+          first: 0, count: 0, recs: [] };
+        groups.push(g);
+      }
+      g.recs.push(i);
+    }
+    var list = this.rasterListData;
+    var k = 0;
+    for (var gi = 0; gi < groups.length; gi++) {
+      var gg = groups[gi];
+      gg.first = k;
+      gg.count = gg.recs.length;
+      for (var ri = 0; ri < gg.count; ri++) list[k++] = gg.recs[ri];
+      delete gg.recs;
+    }
+    if (k > list.length) k = list.length;        // буфер списка — WIRE_MAX записей
+    this.rasterListCount = k;
+    this.rasterGroups = groups;
+  };
+
   // значения и примитивы уходят на GPU вместе: сцена меняется между кадрами
   Renderer.prototype.uploadAll = function () {
     var queue = this.device.queue;
@@ -1648,6 +1893,14 @@
       queue.writeBuffer(this.wireBuffer, 0, this.wireData, 0, this.wireCount * WIRE_FLOATS);
       this.markBuffer('wires');
     }
+    // список экземпляров моделей для растеризатора (группы по модели)
+    if (this.rasterListBuffer) {
+      this.buildRasterList();
+      if (this.rasterListCount > 0) {
+        queue.writeBuffer(this.rasterListBuffer, 0, this.rasterListData, 0, this.rasterListCount);
+        this.markBuffer('rastList');
+      }
+    }
     // дерево коробок: считается из тех же чисел, что и примитивы, но меняется только
     // при пересборке. На 37 тыс. узлов это 2.4 МБ на кадр — при 60 кадрах почти
     // 150 МБ/с записи впустую, а на телефоне это заметная доля CPU-времени кадра.
@@ -1669,6 +1922,121 @@
   };
 
   // ---- проходы ------------------------------------------------------------
+
+  // ---- растеризатор моделей: проходы ---------------------------------------
+
+  // треугольники моделей в СВОИ карты (albedo, нормаль, расстояние + аппаратная
+  // глубина depth32float). Идёт, только когда модели рисует растеризатор
+  // (бит 10 counts.w); иначе модели рисует луч (shaders/gbuf.wgsl).
+  Renderer.prototype.drawRasterFaces = function (encoder) {
+    var flags = this.paramsU32[35] | 0;
+    if (!this.facesOn || (flags & 1024) === 0) return;
+    if (!this.rasterPipe) {
+      this.addRasterPipes();
+      this.clearRasterFaces(encoder);
+      return;
+    }
+    if (!this.rasterGroup) this.rebuildGroups();
+    if (!this.rasterGroup || !this.viewRastDepth) { this.clearRasterFaces(encoder); return; }
+    this.stampStage('raster', 0, encoder, null);
+    var desc = {
+      label: 'raster',
+      colorAttachments: [
+        { view: this.viewRastAlbedo, clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: 'clear', storeOp: 'store' },
+        { view: this.viewRastNormal, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' },
+        { view: this.viewRastZ, clearValue: { r: -1, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' }
+      ],
+      depthStencilAttachment: {
+        view: this.viewRastDepth, depthClearValue: 1.0,
+        depthLoadOp: 'clear', depthStoreOp: 'store'
+      }
+    };
+    var tw = this.timingWrites('raster');
+    if (tw) desc.timestampWrites = tw;
+    var pass = encoder.beginRenderPass(desc);
+    this.stampStage('raster', 0, encoder, pass);
+    pass.setPipeline(this.rasterPipe);
+    pass.setBindGroup(0, this.rasterGroup);
+    var groups = this.rasterGroups || [];
+    for (var i = 0; i < groups.length; i++) {
+      var g = groups[i];
+      if ((g.tris | 0) > 0) pass.draw(g.tris * 3, g.count, 0, g.first);
+    }
+    this.stampStage('raster', 1, encoder, pass);
+    pass.end();
+    this.stampStage('raster', 1, encoder, null);
+  };
+
+  // пустые карты растеризатора (пока шейдер печётся или не собрался): расстояние −1,
+  // глубина 1 — полноэкранный рейкаст видит «растровой поверхности нет»
+  Renderer.prototype.clearRasterFaces = function (encoder) {
+    if (!this.viewRastAlbedo || !this.viewRastNormal || !this.viewRastZ || !this.viewRastDepth) return;
+    var pass = encoder.beginRenderPass({
+      label: 'raster (empty)',
+      colorAttachments: [
+        { view: this.viewRastAlbedo, clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: 'clear', storeOp: 'store' },
+        { view: this.viewRastNormal, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' },
+        { view: this.viewRastZ, clearValue: { r: -1, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' }
+      ],
+      depthStencilAttachment: {
+        view: this.viewRastDepth, depthClearValue: 1.0, depthLoadOp: 'clear', depthStoreOp: 'store'
+      }
+    });
+    pass.end();
+  };
+
+  // рёбра моделей линиями (shaders/wire_raster.wgsl): свои цвет+маска и расстояние;
+  // глубина читается из прохода треугольников (своя или чистая)
+  Renderer.prototype.drawRasterEdges = function (encoder) {
+    var flags = this.paramsU32[35] | 0;
+    if ((flags & 2048) === 0) return;             // рёбра моделей рисует старый проход
+    if (!this.rasterEdgePipe) {
+      this.addRasterPipes();
+      this.clearRasterEdges(encoder);
+      return;
+    }
+    if (!this.rasterGroup) this.rebuildGroups();
+    if (!this.rasterGroup || !this.viewRastDepth) { this.clearRasterEdges(encoder); return; }
+    var facesRaster = this.facesOn && (flags & 1024) !== 0 && !!this.rasterPipe;
+    this.stampStage('rasterEdge', 0, encoder, null);
+    var desc = {
+      label: 'raster edges',
+      colorAttachments: [
+        { view: this.viewRastColor, clearValue: WIRE_CLEAR, loadOp: 'clear', storeOp: 'store' },
+        { view: this.viewRastColorZ, clearValue: { r: -1, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' }
+      ],
+      depthStencilAttachment: {
+        view: this.viewRastDepth, depthClearValue: 1.0,
+        depthLoadOp: facesRaster ? 'load' : 'clear', depthStoreOp: 'discard'
+      }
+    };
+    var tw = this.timingWrites('rasterEdge');
+    if (tw) desc.timestampWrites = tw;
+    var pass = encoder.beginRenderPass(desc);
+    this.stampStage('rasterEdge', 0, encoder, pass);
+    pass.setPipeline(this.rasterEdgePipe);
+    pass.setBindGroup(0, this.rasterGroup);
+    var groups = this.rasterGroups || [];
+    for (var i = 0; i < groups.length; i++) {
+      var g = groups[i];
+      if ((g.edges | 0) > 0) pass.draw(g.edges * 6, g.count, 0, g.first);
+    }
+    this.stampStage('rasterEdge', 1, encoder, pass);
+    pass.end();
+    this.stampStage('rasterEdge', 1, encoder, null);
+  };
+
+  Renderer.prototype.clearRasterEdges = function (encoder) {
+    if (!this.viewRastColor || !this.viewRastColorZ) return;
+    var pass = encoder.beginRenderPass({
+      label: 'raster edges (empty)',
+      colorAttachments: [
+        { view: this.viewRastColor, clearValue: WIRE_CLEAR, loadOp: 'clear', storeOp: 'store' },
+        { view: this.viewRastColorZ, clearValue: { r: -1, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' }
+      ]
+    });
+    pass.end();
+  };
 
   // Проходы граней: геометрия (gbuf) → тени (shadow) → свет (light).
   // Пока пайплайны печутся (pipelineFor → null), слои граней чистятся:
@@ -1823,8 +2191,11 @@
     return false;
   };
 
-  // Есть ли что рисовать линиями (ни одна компонента не запущена — проход не идёт)
+  // Есть ли что рисовать линиями (ни одна компонента не запущена — проход не идёт).
+  // Растровые рёбра моделей (бит 11) — тоже повод запустить сборку рёбер.
   Renderer.prototype.wantWires = function () {
+    var flags = this.paramsU32[35] | 0;
+    if ((flags & 2048) !== 0) return true;
     return this.wireCompWanted('round') || this.wireCompWanted('poly') ||
       this.wireCompWanted('box');
   };
@@ -1950,6 +2321,8 @@
     var encoder = this.device.createCommandEncoder({ label: 'frame' });
     this.timingBegin(encoder);
     if (this.skyKey !== this.skyKeyNow()) this.drawSky(encoder);
+    this.drawRasterFaces(encoder);
+    this.drawRasterEdges(encoder);
     this.drawFaces(encoder);
     this.drawWire(encoder);
     this.present(encoder, this.bgPresentDyn, 'dyn');
@@ -2038,6 +2411,21 @@
       { id: 'faces', label: 'game-engine.texFaces',
         fb: 'faces: lit colour + sky mask (moving frame)', by: 'light.wgsl',
         tex: 'texDyn', kind: 'color', upd: 'frame' },
+      { id: 'rastAlbedo', label: 'game-engine.texRastAlbedo',
+        fb: 'raster: model albedo (moving frame)', by: 'raster.wgsl',
+        tex: 'texRastAlbedo', kind: 'color', upd: 'frame' },
+      { id: 'rastNormal', label: 'game-engine.texRastNormal',
+        fb: 'raster: model normal, flat faces (moving frame)', by: 'raster.wgsl',
+        tex: 'texRastNormal', kind: 'normal', upd: 'frame' },
+      { id: 'rastZ', label: 'game-engine.texRastZ',
+        fb: 'raster: model distance, z-buffer (moving frame)', by: 'raster.wgsl',
+        tex: 'texRastZ', kind: 'depth', upd: 'frame' },
+      { id: 'rastEdges', label: 'game-engine.texRastEdges',
+        fb: 'raster edges: colour x cover + sky mask (moving frame)', by: 'wire_raster.wgsl',
+        tex: 'texRastColor', kind: 'color', upd: 'frame' },
+      { id: 'rastEdgesZ', label: 'game-engine.texRastEdgesZ',
+        fb: 'raster edges: distance, z-buffer (moving frame)', by: 'wire_raster.wgsl',
+        tex: 'texRastColorZ', kind: 'depth', upd: 'frame' },
       { id: 'wireRound', label: 'game-engine.texWireRound',
         fb: 'curved lines: colour x cover + sky mask (moving frame)', by: 'wire_round.wgsl',
         tex: 'texRoundDyn', kind: 'color', upd: 'frame' },
@@ -2190,6 +2578,13 @@
         role: 'game-engine.bufViewRole', roleFb: 'binding 7 · read by blit.wgsl',
         items: [
           { key: 'game-engine.bufView1', fb: 'log scale of the distance view: lmin, lspan' }
+        ] },
+      { id: 'rastList', buffer: 'rasterListBuffer', bytes: size(this.rasterListBuffer),
+        label: 'game-engine.bufRastList', fb: 'raster list · storage',
+        role: 'game-engine.bufRastListRole', roleFb: 'binding 7 · read by raster.wgsl and wire_raster.wgsl',
+        items: [
+          { key: 'game-engine.bufRastList1', fb: 'model instances for draw calls: a wire record index per instance' },
+          { key: 'game-engine.bufRastList2', fb: 'instances of one model go together: one draw call per model' }
         ] },
       { id: 'service', bytes: service,
         label: 'game-engine.bufService', fb: 'service · staging',

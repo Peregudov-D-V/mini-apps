@@ -95,19 +95,29 @@
     { id: 'wires', kind: 'buf', col: 0, row: 5 },
     { id: 'nodes', kind: 'buf', col: 0, row: 6 },
     { id: 'nodeAux', kind: 'buf', col: 0, row: 7 },
-    { id: 'service', kind: 'buf', col: 0, row: 8 },
+    { id: 'rastList', kind: 'buf', col: 0, row: 8 },
+    { id: 'service', kind: 'buf', col: 0, row: 9 },
     // поток данных идёт слева направо: проход → его текстуры → следующий проход
     // столбец 1: sky.wgsl
     { id: 'skyP', kind: 'pass', col: 1, row: 0, label: 'sky.wgsl', bake: 'sky', stage: 'sky',
       role: 'game-engine.tfSkyPass', roleFb: 'sky: gradient, sun, stars',
       toggles: [{ key: 'sky', label: 'game-engine.skyBox', fb: 'sky', main: true }] },
-    // столбец 2: небо (по требованию)
+    // столбец 2: небо (по требованию) и растеризатор моделей (шаг 2)
     { id: 'sky', kind: 'tex', col: 2, row: 0 },
+    { id: 'rasterP', kind: 'pass', col: 2, row: 1, label: 'raster.wgsl', bake: 'raster', stage: 'raster',
+      role: 'game-engine.tfRasterPass', roleFb: 'rasterizer: models as triangles into albedo, normal, distance',
+      toggles: [
+        { key: 'facesRaster', label: 'game-engine.facesRasterOn', fb: 'faces: rasterizer', main: true },
+        { key: 'edgesRaster', label: 'game-engine.edgesRasterOn', fb: 'model edges: rasterizer' }
+      ] },
+    { id: 'rasterWireP', kind: 'pass', col: 2, row: 2, label: 'wire_raster.wgsl', bake: 'raster', stage: 'rasterEdge',
+      role: 'game-engine.tfRasterWirePass', roleFb: 'rasterizer: model edges as screen quads into own colour and distance' },
     // столбец 3: проходы граней шага 1 — геометрия, тени, свет
     { id: 'gbufP', kind: 'pass', col: 3, row: 0, label: 'gbuf.wgsl', bake: 'gbuf', stage: 'gbuf',
       role: 'game-engine.tfGbufPass', roleFb: 'geometry: albedo, world normal, distance (z-buffer)',
       toggles: [
-        { key: 'faces', label: 'game-engine.facesOn', fb: 'faces', main: true }
+        { key: 'faces', label: 'game-engine.facesOn', fb: 'faces', main: true },
+        { key: 'facesRay', label: 'game-engine.facesRayOn', fb: 'faces: ray cast' }
       ] },
     { id: 'shadowP', kind: 'pass', col: 3, row: 1, label: 'shadow.wgsl', bake: 'shadow', stage: 'shadow',
       role: 'game-engine.tfShadowPass', roleFb: 'shadows: normal + distance -> shadow mask (ray cast)',
@@ -122,6 +132,12 @@
     { id: 'facesZ', kind: 'tex', col: 4, row: 5 },
     { id: 'shadow', kind: 'tex', col: 4, row: 6 },
     { id: 'faces', kind: 'tex', col: 4, row: 7 },
+    // карты растеризатора: сцена (albedo, нормаль, расстояние) и рёбра (цвет, расстояние)
+    { id: 'rastAlbedo', kind: 'tex', col: 4, row: 8 },
+    { id: 'rastNormal', kind: 'tex', col: 4, row: 9 },
+    { id: 'rastZ', kind: 'tex', col: 4, row: 10 },
+    { id: 'rastEdges', kind: 'tex', col: 4, row: 11 },
+    { id: 'rastEdgesZ', kind: 'tex', col: 4, row: 12 },
     // столбец 5: три компонента прохода рёбер + их текстуры (столбец 6)
     { id: 'wireRoundP', kind: 'pass', col: 5, row: 0, label: 'wire_round.wgsl',
       bake: 'wireRound', stage: 'wireRound',
@@ -178,8 +194,17 @@
   // storage-буферы сцены читают оба прохода тел, params — все, view — сборка.
   var LINKS = {
     skyP: { in: ['params'], out: ['sky'] },
+    rasterP: {
+      in: ['params', 'prim', 'models', 'wires', 'rastList'],
+      out: ['rastAlbedo', 'rastNormal', 'rastZ']
+    },
+    rasterWireP: {
+      in: ['params', 'prim', 'models', 'wires', 'rastList'],
+      out: ['rastEdges', 'rastEdgesZ']
+    },
     gbufP: {
-      in: ['params', 'prim', 'csg', 'models', 'wires', 'nodes', 'nodeAux'],
+      in: ['params', 'prim', 'csg', 'models', 'wires', 'nodes', 'nodeAux',
+        'rastAlbedo', 'rastNormal', 'rastZ'],
       out: ['albedo', 'normal', 'facesZ']
     },
     shadowP: {
@@ -203,7 +228,8 @@
       out: ['wireBox', 'wireBoxZ']
     },
     wireMergeP: {
-      in: ['wireRound', 'wireRoundZ', 'wirePoly', 'wirePolyZ', 'wireBox', 'wireBoxZ'],
+      in: ['wireRound', 'wireRoundZ', 'wirePoly', 'wirePolyZ', 'wireBox', 'wireBoxZ',
+        'rastEdges', 'rastEdgesZ', 'params'],
       out: ['wire', 'wireZ']
     },
     presentP: {
@@ -214,6 +240,14 @@
 
   var UPD_KEYS = { frame: 'game-engine.tfUpdFrame', ondemand: 'game-engine.tfUpdOnDemand' };
   var UPD_FB = { frame: 'every frame', ondemand: 'on demand' };
+
+  // Взаимно исключающие пары галочек: грани и рёбра моделей рисует либо рейкаст,
+  // либо растеризатор. Переключение одной галочки автоматически переключает вторую
+  // (js/scene/pack.js читает facesRay/facesRaster, wireMesh/edgesRaster).
+  var TOGGLE_PAIRS = {
+    facesRay: 'facesRaster', facesRaster: 'facesRay',
+    wireMesh: 'edgesRaster', edgesRaster: 'wireMesh'
+  };
 
   // размер в удобных единицах: байты → КБ → МБ → ГБ (единицы — через GE.t)
   function numFixed(v, d) {
@@ -621,6 +655,8 @@
       if (g) {
         var on = function (v) { return v === undefined || v > 0.5; };
         if (which === 'sky') en = g.sky > 0.5;
+        else if (which === 'raster') en = (g.faces > 0.5 && on(g.facesRaster) && !(g.facesRay > 0.5)) ||
+          (g.edges > 0.5 && on(g.edgesRaster));
         else if (which === 'gbuf' || which === 'shadow' || which === 'light') en = g.faces > 0.5;
         else if (which === 'wireRound') en = g.edges > 0.5 && on(g.wireRound) && on(g.wirePrims);
         else if (which === 'wirePoly') en = g.edges > 0.5 && on(g.wirePoly) &&
@@ -747,6 +783,10 @@
           var gg = self.gfx();
           if (!gg) return;
           gg[t.key] = box.checked ? 1 : 0;
+          // пары «рейкаст / растеризация»: включил одну галочку — вторая снимается сама
+          var mate = TOGGLE_PAIRS[t.key];
+          if (mate) gg[mate] = box.checked ? 0 : 1;
+          self.sync(gg);
           self.refreshIcons();
           if (self.onChange) self.onChange(gg);
         });

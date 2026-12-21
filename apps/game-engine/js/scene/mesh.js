@@ -21,9 +21,11 @@
      узел BVH:    2 vec4 (8 u32) — (bmin.xyz, left|лист), (bmax.xyz, right|число)
        лист:  в первом .w — 0x80000000 | номер первого треугольника, во втором — их число
        ветвь: в .w — номера левого и правого потомков (левый сразу за родителем)
-     Заголовок модели (256 мест по 2 vec4, id 0..254) пишет рендерер при первом
+     Заголовок модели (256 мест по 3 vec4, id 0..254) пишет рендерер при первом
      размещении модели в буфере (js/gfx/renderer.js → modelSlot):
-       (vBase, vCount, triBase, triCount), (nodeBase, nodeCount, root, flags).
+       (vBase, vCount, triBase, triCount), (nodeBase, nodeCount, root, flags),
+       (edgeBase, edgeCount, 0, 0). Рёбра — уникальные (общее ребро двух
+     треугольников записано один раз): по vec4u на ребро, (i0, i1, 0, 0).
 
    Модель нормирована: центр габаритов в нуле, длинная сторона = 1. Размер, поворот
    и положение задаёт экземпляр на сцене (примитив типа 2 «с моделью внутри»):
@@ -94,6 +96,30 @@
           pos[i * 3 + a] = p;
           if (p < nmin[a]) nmin[a] = p;
           if (p > nmax[a]) nmax[a] = p;
+        }
+      }
+
+      // ---- обмотка наружу: знак объёма меша ----------------------------------
+      // Растеризатор отсекает задние грани по нормали грани (векторное произведение
+      // в порядке обхода). У разных OBJ обмотка бывает обратной, поэтому вначале
+      // проверяем знак суммарного объёма (Σ a·(b×c)): отрицательный — меняем местами
+      // два угла каждой грани (вместе с их нормалями), и нормали из обмотки тоже
+      // становятся наружу.
+      var vol = 0;
+      for (i = 0; i < nTri; i++) {
+        var vf = i * 7;
+        var va = faces[vf], vb = faces[vf + 1], vc = faces[vf + 2];
+        var ax2 = pos[va * 3], ay2 = pos[va * 3 + 1], az2 = pos[va * 3 + 2];
+        var bx2 = pos[vb * 3], by2 = pos[vb * 3 + 1], bz2 = pos[vb * 3 + 2];
+        var cx2 = pos[vc * 3], cy2 = pos[vc * 3 + 1], cz2 = pos[vc * 3 + 2];
+        vol += ax2 * (by2 * cz2 - bz2 * cy2) + ay2 * (bz2 * cx2 - bx2 * cz2) +
+          az2 * (bx2 * cy2 - by2 * cx2);
+      }
+      if (vol < 0) {
+        for (i = 0; i < nTri; i++) {
+          var sf = i * 7;
+          var t1 = faces[sf + 1]; faces[sf + 1] = faces[sf + 2]; faces[sf + 2] = t1;
+          var n1 = faces[sf + 4]; faces[sf + 4] = faces[sf + 5]; faces[sf + 5] = n1;
         }
       }
 
@@ -271,15 +297,47 @@
         trisData[dst + 3] = 0;
       }
 
+      // ---- уникальные рёбра: по паре позиций вершин (js/gfx/renderer.js → растеризатор) ----
+      // Растеризатор рисует рёбра моделей линиями: общее ребро двух треугольников
+      // встречается дважды, и без склейки линия рисуется поверх самой себя. Ключ —
+      // пара округлённых позиций (жёсткие швы с разными нормалями склеиваются),
+      // в буфер ложатся индексы первой встречи.
+      var emap = new Map();
+      var eList = [];
+      function pkey(v) {
+        return Math.round(vx[v] * 1e4) + ',' + Math.round(vy[v] * 1e4) + ',' + Math.round(vz[v] * 1e4);
+      }
+      function addEdge(p, q) {
+        if (p === q) return;
+        var kp = pkey(p), kq = pkey(q);
+        if (kp === kq) return;                 // вырожденное ребро нулевой длины
+        var key = kp < kq ? kp + '#' + kq : kq + '#' + kp;
+        if (emap.has(key)) return;
+        emap.set(key, 1);
+        eList.push(p, q);
+      }
+      for (i = 0; i < nTri; i++) {
+        var ea = triI[i * 3], eb = triI[i * 3 + 1], ec = triI[i * 3 + 2];
+        addEdge(ea, eb); addEdge(eb, ec); addEdge(ec, ea);
+      }
+      var eCount = eList.length / 2;
+      // одно ребро = один vec4u: (i0, i1, 0, 0) — адрес в models[edgeBase + e]
+      var edgesData = new Uint32Array(eCount * 4);
+      for (i = 0; i < eCount; i++) {
+        edgesData[i * 4] = eList[i * 2];
+        edgesData[i * 4 + 1] = eList[i * 2 + 1];
+      }
+
       var nodesData = new Uint32Array(nodes.length);
       for (i = 0; i < nodes.length; i++) nodesData[i] = nodes[i] >>> 0;
 
-      var bytes = (vertsData.length + trisData.length + nodesData.length) * 4;
+      var bytes = (vertsData.length + trisData.length + nodesData.length + edgesData.length) * 4;
       return {
         uid: nextUid++,
         verts: nVerts,
         tris: nTri,
         nodes: nodesData.length / NODE_WORDS,
+        edges: eCount,
         depth: maxDepth,
         bytes: bytes,
         bboxMin: nmin,
@@ -287,6 +345,7 @@
         vertsData: vertsData,
         trisData: trisData,
         nodesData: nodesData,
+        edgesData: edgesData,
         color: GE.Obj.colorOf(obj, o.color)
       };
     },

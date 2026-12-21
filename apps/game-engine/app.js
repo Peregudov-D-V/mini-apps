@@ -48,7 +48,7 @@
   // Версия ЭТОГО файла. Поднимается вместе с app.json: страница сравнивает её
   // с версией на сервере и, если они разные, значит в браузере остался старый
   // код из кеша — тогда кеш чистится и страница перезагружается сама (syncBuild).
-  var BUILD = '1.50.0';
+  var BUILD = '1.51.0';
 
   // какие старые ползунки переехали в сцену-стенд при миграции
   var LEGACY_SCENE_KEYS = ['sunHeight', 'speed', 'exposure'];
@@ -83,6 +83,14 @@
       cur.debug = 0;
       cur.v = 5;
       panels.saveGfx(cur);
+    }
+    // v6: модели рисует растеризатор — пары «рейкаст / растр» переключаются на него
+    if (!saved || (saved.v || 0) < 6) {
+      var c6 = panels.readGfx();
+      c6.facesRaster = 1; c6.facesRay = 0;
+      c6.edgesRaster = 1; c6.wireMesh = 0;
+      c6.v = 6;
+      panels.saveGfx(c6);
     }
 
     var raw = GE.Store.raw('settings');
@@ -126,7 +134,9 @@
     var box = gfx.wireBox === undefined || gfx.wireBox > 0.5;
     var shapes = prims || mesh || boxes || bvh;
     var comps = (round && prims) || (poly && (prims || mesh)) || (box && (boxes || bvh));
-    return shapes && comps;
+    // рёбра моделей от растеризатора (шаг 2) — тоже повод запустить сборку рёбер
+    var rasterEdges = gfx.edgesRaster === undefined || gfx.edgesRaster > 0.5;
+    return (shapes && comps) || rasterEdges;
   }
 
   // ---- настройки рендера поменялись: масштаб кадра и замеры заново ----
@@ -239,7 +249,8 @@
       var gsText = '';
       if (gs) {
         var gparts = [];
-        var gnames = [['sky', 'sky'], ['gbuf', 'gbuf'], ['shadow', 'shadow'], ['light', 'light'],
+        var gnames = [['sky', 'sky'], ['raster', 'raster'], ['rasterEdge', 'r-edge'],
+          ['gbuf', 'gbuf'], ['shadow', 'shadow'], ['light', 'light'],
           ['wireRound', 'round'], ['wirePoly', 'poly'], ['wireBox', 'box'],
           ['wireMerge', 'merge'], ['present', 'blit']];
         for (var gi = 0; gi < gnames.length; gi++) {
@@ -581,6 +592,7 @@
     // тексты шейдеров — сразу и параллельно, пока страница ещё собирается
     GE.preloadShaders(['./shaders/blit.wgsl', './shaders/sky.wgsl',
       './shaders/gbuf.wgsl', './shaders/shadow.wgsl', './shaders/light.wgsl',
+      './shaders/raster.wgsl', './shaders/wire_raster.wgsl', './shaders/raster_common.wgsl',
       './shaders/wire_round.wgsl', './shaders/wire_poly.wgsl',
       './shaders/wire_box.wgsl', './shaders/wire_merge.wgsl', './shaders/primitives.wgsl',
       './shaders/data.wgsl', './shaders/wires.wgsl',
@@ -720,6 +732,18 @@
     renderer.onBake = function (which, state, ms) {
       texPanel.setBake(which, state, ms);
       if (state !== 'fail') return;
+      // отказ растеризатора — пары рубильников переключаются обратно на рейкаст
+      if (which === 'raster') {
+        if (gfx.facesRaster > 0.5) { gfx.facesRaster = 0; gfx.facesRay = 1; }
+        if (gfx.edgesRaster > 0.5) { gfx.edgesRaster = 0; gfx.wireMesh = 1; }
+        panels.saveGfx(gfx);
+        panels.syncGfx(gfx);
+        renderer.wireOn = wireWanted();
+        renderer.objectsOn = renderer.facesOn || renderer.wireOn;
+        renderer.forceDraw();
+        if (texPanel.sync) texPanel.sync(gfx);
+        return;
+      }
       var key = which === 'sky' ? 'sky' :
         which === 'wireMerge' ? 'edges' : which === 'wireRound' ? 'wireRound' :
           which === 'wirePoly' ? 'wirePoly' : which === 'wireBox' ? 'wireBox' : 'faces';
