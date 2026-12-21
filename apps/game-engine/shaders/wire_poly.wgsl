@@ -78,6 +78,15 @@ fn modelWire(pid : u32, roG : vec3f, rdG : vec3f, halfPx : f32, k : f32, limit :
     let lo = modelNodeLo(nodeBase, ni);
     let hi = modelNodeHi(nodeBase, ni);
     if (modelLeafNode(lo)) {
+      // отсев по экранному размеру: лист мельче minPx пикселей — его рёбра не различить
+      // (тот же порог edgePx, что и у тел целиком; иначе плотная модель в сотни тысяч
+      // треугольников на расстоянии гоняет по сотне подпиксельных листьев на пиксель)
+      if (minPx > 0.0) {
+        let le = bitcast<vec3f>(hi.xyz) - bitcast<vec3f>(lo.xyz);
+        let lc = (bitcast<vec3f>(lo.xyz) + bitcast<vec3f>(hi.xyz)) * 0.5;
+        let lt = max(dot(lc - ro, rd), 0.0);
+        if (max(le.x, max(le.y, le.z)) < minPx * k * lt) { continue; }
+      }
       // лист: треугольники подряд, три ребра на каждый
       let start = lo.w & 0x7fffffffu;
       let cnt = hi.w;

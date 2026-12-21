@@ -135,7 +135,7 @@ game-engine.wirePolyOn	polygons pass	проход полигонов
 game-engine.wireBoxOn	boxes pass	проход коробок
 game-engine.perfDebug	Debug	Отладка
 game-engine.texPanel	Render diagram	Схема рендера
-game-engine.texNote	the block diagram of the render, left to right: sky.wgsl → sky → scene.wgsl → faces (moving frame and full) → wire_round.wgsl, wire_poly.wgsl, wire_box.wgsl → component textures → wire_merge.wgsl → edges (moving frame and full) → blit.wgsl → screen. Each pass draws its own textures with its own z-buffer; the full frame on pause is tiled between frames. Click a texture to show it full screen, toggles on shader nodes enable or disable the pass, the badge shows the shader bake state	блок-схема рендера слева направо: sky.wgsl → небо → scene.wgsl → грани (кадр движения и полный) → wire_round.wgsl, wire_poly.wgsl, wire_box.wgsl → текстуры компонентов → wire_merge.wgsl → рёбра (кадр движения и полный) → blit.wgsl → экран. Каждый проход рисует свои текстуры со своим z-буфером; полный кадр на паузе копится плитками между кадрами. Клик по текстуре показывает её на весь экран, тумблеры на шейдерах включают и выключают проход, значок показывает состояние сборки шейдера
+game-engine.texNote	the block diagram of the render, left to right: sky.wgsl → sky → gbuf.wgsl → albedo, normal, distance → shadow.wgsl → shadow mask → light.wgsl → faces → wire_round.wgsl, wire_poly.wgsl, wire_box.wgsl → component textures → wire_merge.wgsl → edges → blit.wgsl → screen. Each pass draws its own textures; the frame is one (moving frame), an unchanged scene draws nothing. Click a texture to show it full screen, toggles on shader nodes enable or disable the pass, the badge shows the shader bake state	блок-схема рендера слева направо: sky.wgsl → небо → gbuf.wgsl → albedo, нормаль, расстояние → shadow.wgsl → маска теней → light.wgsl → грани → wire_round.wgsl, wire_poly.wgsl, wire_box.wgsl → текстуры компонентов → wire_merge.wgsl → рёбра → blit.wgsl → экран. Каждый проход рисует свои текстуры; кадр один (кадр движения), неподвижная сцена не рисуется вовсе. Клик по текстуре показывает её на весь экран, тумблеры на шейдерах включают и выключают проход, значок показывает состояние сборки шейдера
 game-engine.texHint	when open the section fills the screen. Drag the field with the left mouse button on empty space: the boundary is when the outermost node reaches the middle of the field; the mouse wheel zooms the field around the cursor (0.4×–2×). The main view window sits in the top-right corner and is resized by its bottom-left corner. Images refresh on every drawn frame: one readback per frame, only while this section is open (folded — no copies at all). Click a texture to show it full screen instead of the final frame; click it again or the screen node to go back	в раскрытом виде раздел занимает весь экран. Поле двигается левой кнопкой мыши по пустому месту: граница — когда самый крайний узел доведён до середины поля; колесо мыши меняет масштаб поля к курсору (0.4×–2×). Окно основного вида стоит в правом верхнем углу, размер меняется за левый нижний угол. Картинки обновляются каждый отрисованный кадр: одно чтение на кадр и только пока раздел раскрыт (свёрнут — ни одной копии). Клик по текстуре показывает её на весь экран вместо финального кадра; повторный клик или узел «экран» возвращает финальный кадр
 game-engine.texRefresh	Read all again	Прочитать заново
 game-engine.texHelp	about the diagram	о схеме
@@ -146,6 +146,9 @@ game-engine.texGone	pass has not drawn yet	проход ещё не рисова
 game-engine.texNoSurfaces	no surface hit: sky only	поверхностей нет: только небо
 game-engine.texNoEngine	engine is not running	движок не запущен
 game-engine.texSky	sky texture	текстура неба
+game-engine.texAlbedo	gbuf: albedo + sky mask (moving frame)	gbuf: albedo + маска неба (кадр движения)
+game-engine.texNormal	gbuf: world normal (moving frame)	gbuf: нормаль в мире (кадр движения)
+game-engine.texShadow	shadow mask: 1 lit, 0 in shadow (moving frame)	маска теней: 1 свет, 0 тень (кадр движения)
 game-engine.texDyn	moving frame: colour + mask	кадр движения: цвет + маска
 game-engine.texMask	sky mask (a)	маска неба (a)
 game-engine.texFullA	full frame A: high resolution	полный кадр A: высокое разрешение
@@ -165,7 +168,9 @@ game-engine.tfFillIn	fill pass	проход наполнения
 game-engine.tfPrevFull	previous full frame	прошлый полный кадр
 game-engine.tfFrame	frame	кадр
 game-engine.tfSkyPass	sky: gradient, sun, stars	небо: градиент, солнце, звёзды
-game-engine.tfScenePass	faces: colour + sky mask, z-buffer	грани: цвет + маска неба, z-буфер
+game-engine.tfGbufPass	geometry: albedo, world normal, distance (z-buffer)	геометрия: albedo, нормаль в мире, расстояние (z-буфер)
+game-engine.tfShadowPass	shadows: normal + distance -> shadow mask (ray cast)	тени: нормаль + расстояние → маска теней (рейкаст)
+game-engine.tfLightPass	light: albedo + normal + shadow + sky -> lit faces	свет: albedo + нормаль + тень + небо → освещённые грани
 game-engine.tfWireRoundPass	curved lines: rings and silhouettes of spheres and bodies of revolution	закруглённые линии: кольца и силуэты сфер и тел вращения
 game-engine.tfWirePolyPass	polygons: cubes, rectangles, mesh edges	полигоны: кубы, прямоугольники, рёбра сеток
 game-engine.tfWireBoxPass	boxes: scene tree boxes and model BVH boxes	коробки: коробки дерева сцены и сетка BVH модели
@@ -196,8 +201,8 @@ game-engine.failWebgpuSafari	Weak or unsupported GPU? WebGPU needs Safari 26+ (m
 game-engine.failWebgpuLinux	Linux: WebGPU in Chrome/Edge needs a working Vulkan driver (Mesa ANV/RADV or NVIDIA) and chrome://flags/#enable-vulkan; Firefox has WebGPU on Linux only in Nightly.	Linux: WebGPU в Chrome/Edge нужен рабочий драйвер Vulkan (Mesa ANV/RADV или NVIDIA) и chrome://flags/#enable-vulkan; в Firefox WebGPU на Linux есть только в Nightly.
 game-engine.tfFrameNo	frame {0}	кадр {0}
 
-game-engine.texFaces	faces: colour + sky mask (moving frame)	грани: цвет + маска неба (кадр движения)
-game-engine.texFacesZ	faces: distance, z-buffer (moving frame)	грани: расстояние, z-буфер (кадр движения)
+game-engine.texFaces	faces: lit colour + sky mask (moving frame)	грани: освещённый цвет + маска неба (кадр движения)
+game-engine.texFacesZ	gbuf: distance, z-buffer (moving frame)	gbuf: расстояние, z-буфер (кадр движения)
 game-engine.texWire	edges: colour x cover + sky mask (moving frame)	рёбра: цвет × покрытие + маска неба (кадр движения)
 game-engine.texWireZ	edges: distance, z-buffer (moving frame)	рёбра: расстояние, z-буфер (кадр движения)
 game-engine.texWireRound	curved lines: colour x cover + sky mask (moving frame)	закруглённые линии: цвет × покрытие + маска неба (кадр движения)
@@ -206,19 +211,9 @@ game-engine.texWirePoly	polygons: colour x cover + sky mask (moving frame)	по�
 game-engine.texWirePolyZ	polygons: distance, z-buffer (moving frame)	полигоны: расстояние, z-буфер (кадр движения)
 game-engine.texWireBox	boxes: colour x cover + sky mask (moving frame)	коробки: цвет × покрытие + маска неба (кадр движения)
 game-engine.texWireBoxZ	boxes: distance, z-buffer (moving frame)	коробки: расстояние, z-буфер (кадр движения)
-game-engine.texWireRoundFull	curved lines: colour x cover + sky mask (full frame)	закруглённые линии: цвет × покрытие + маска неба (полный кадр)
-game-engine.texWireRoundZFull	curved lines: distance, z-buffer (full frame)	закруглённые линии: расстояние, z-буфер (полный кадр)
-game-engine.texWirePolyFull	polygons: colour x cover + sky mask (full frame)	полигоны: цвет × покрытие + маска неба (полный кадр)
-game-engine.texWirePolyZFull	polygons: distance, z-buffer (full frame)	полигоны: расстояние, z-буфер (полный кадр)
-game-engine.texWireBoxFull	boxes: colour x cover + sky mask (full frame)	коробки: цвет × покрытие + маска неба (полный кадр)
-game-engine.texWireBoxZFull	boxes: distance, z-buffer (full frame)	коробки: расстояние, z-буфер (полный кадр)
-game-engine.texFacesFull	faces: colour + sky mask (full frame, pause)	грани: цвет + маска неба (полный кадр, пауза)
-game-engine.texFacesZFull	faces: distance, z-buffer (full frame)	грани: расстояние, z-буфер (полный кадр)
-game-engine.texWireFull	edges: colour x cover + sky mask (full frame)	рёбра: цвет × покрытие + маска неба (полный кадр)
-game-engine.texWireZFull	edges: distance, z-buffer (full frame)	рёбра: расстояние, z-буфер (полный кадр)
 game-engine.tfUpdFrame	every frame	каждый кадр
 game-engine.tfUpdOnDemand	on demand	по требованию
-game-engine.tfUpdTiles	tiles, between frames	плитки, между кадрами
+
 game-engine.tfFail	shader failed	шейдер не собрался
 game-engine.tfOk	ready	готов
 game-engine.tfBaking	compiling…	собирается…
@@ -244,12 +239,12 @@ game-engine.bufNodeAux	tree aux · storage	дерево: aux · storage
 game-engine.bufParams	params · uniform	params · uniform
 game-engine.bufView	view · uniform	view · uniform
 game-engine.bufService	service · staging	служебные · staging
-game-engine.bufPrimRole	binding 1 · read by scene.wgsl and wire_*.wgsl	binding 1 · читают scene.wgsl и wire_*.wgsl
-game-engine.bufCsgRole	binding 2 · read by scene.wgsl	binding 2 · читает scene.wgsl
-game-engine.bufModelsRole	binding 3 · read by scene.wgsl and wire_*.wgsl	binding 3 · читают scene.wgsl и wire_*.wgsl
-game-engine.bufWiresRole	binding 4 · read by scene.wgsl and wire_*.wgsl	binding 4 · читают scene.wgsl и wire_*.wgsl
-game-engine.bufNodesRole	binding 5 · read by scene.wgsl and wire_*.wgsl	binding 5 · читают scene.wgsl и wire_*.wgsl
-game-engine.bufNodeAuxRole	binding 6 · read by scene.wgsl and wire_*.wgsl	binding 6 · читают scene.wgsl и wire_*.wgsl
+game-engine.bufPrimRole	binding 1 · read by gbuf.wgsl, shadow.wgsl and wire_*.wgsl	binding 1 · читают gbuf.wgsl, shadow.wgsl и wire_*.wgsl
+game-engine.bufCsgRole	binding 2 · read by gbuf.wgsl and shadow.wgsl	binding 2 · читают gbuf.wgsl и shadow.wgsl
+game-engine.bufModelsRole	binding 3 · read by gbuf.wgsl, shadow.wgsl and wire_*.wgsl	binding 3 · читают gbuf.wgsl, shadow.wgsl и wire_*.wgsl
+game-engine.bufWiresRole	binding 4 · read by wire_*.wgsl	binding 4 · читают wire_*.wgsl
+game-engine.bufNodesRole	binding 5 · read by gbuf.wgsl and shadow.wgsl	binding 5 · читают gbuf.wgsl и shadow.wgsl
+game-engine.bufNodeAuxRole	binding 6 · read by gbuf.wgsl and shadow.wgsl	binding 6 · читают gbuf.wgsl и shadow.wgsl
 game-engine.bufParamsRole	binding 0 · read by every pass	binding 0 · читают все проходы
 game-engine.bufViewRole	binding 7 · read by blit.wgsl	binding 7 · читает blit.wgsl
 game-engine.bufServiceRole	no bindings: timestamps and preview readback	вне привязок: метки времени и чтение миниатюр
@@ -277,7 +272,7 @@ game-engine.bufParams2	sun, sky and ambient	солнце, небо и окруж
 game-engine.bufParams3	counters and pass switches	счётчики и рубильники проходов
 game-engine.bufParams4	frame size, time, brightness	размер кадра, время, яркость
 game-engine.bufView1	log scale of the distance view: lmin, lspan	логарифмическая шкала показа расстояний: lmin, lspan
-game-engine.bufService1	timestamps: 10 marks, resolve + read (80 B each)	метки времени: 10 меток, resolve + read (по 80 Б)
+game-engine.bufService1	timestamps: 20 marks, resolve + read (168 B each)	метки времени: 20 меток, resolve + read (по 168 Б)
 game-engine.bufService2	preview readback (only while this panel is open)	буфер чтения миниатюр (только пока раздел открыт)
 game-engine.bufWhenFrame	updated every frame	обновляется каждый кадр
 game-engine.bufWhenNow	updated this frame	обновлялся в этом кадре

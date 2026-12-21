@@ -20,10 +20,9 @@
   var paused = false;
   var uiAt = 0;              // когда последний раз обновляли строку состояния и отладку
 
-  // Ход кадра. dynamic — содержимое меняется: авто-масштаб держит частоту в полосе
-  // 30…45 (кадр движения мельче — рисуется чаще); fill — содержимое застыло и полный кадр
-  // дорисовывается по частям (своя доля точек за проход); static — кадр собран целиком,
-  // рисовать больше нечего.
+  // Ход кадра. dynamic — содержимое меняется: рисуем кадр движения, авто-масштаб
+  // держит частоту в полосе 30…45; static — содержимое застыло, рисовать нечего:
+  // проходы не запускаются вовсе (полного кадра с плитками больше нет).
   var mode = 'dynamic';
   var dynScale = 1;          // рабочий масштаб движения: к нему возвращаемся из статики
   var lastWork = 0;          // цена последнего кадра, мс: что дороже — процессор или видеоядро
@@ -31,11 +30,6 @@
   // отладочной строке нужно это число, а она объявлена на уровне файла (перед движком)
   var lastWait = 0;
   var auto = null;           // авто-масштаб (js/perf/autoscale.js): ПИД по частоте кадров
-  var fillSteps = 1;         // шаг решётки наполнения
-  var fillPasses = 1;        // сколько всего проходов: крупный кадр + уточнения
-  var fillK = 0;             // какой проход наполнения рисуем сейчас
-  var fullCost = 0;          // во сколько обходится полный кадр, мс (замер наполнения)
-  var fillFixed = false;     // план наполнения уже поправлен по первому проходу
   var primsPrev = 0;         // сколько тел было в прошлом кадре
   var costPrev = 0;          // цена прошлого кадра в единицах стоимости (js/scene/cost.js)
 
@@ -54,7 +48,7 @@
   // Версия ЭТОГО файла. Поднимается вместе с app.json: страница сравнивает её
   // с версией на сервере и, если они разные, значит в браузере остался старый
   // код из кеша — тогда кеш чистится и страница перезагружается сама (syncBuild).
-  var BUILD = '1.49.0';
+  var BUILD = '1.50.0';
 
   // какие старые ползунки переехали в сцену-стенд при миграции
   var LEGACY_SCENE_KEYS = ['sunHeight', 'speed', 'exposure'];
@@ -158,7 +152,6 @@
     mode = 'dynamic';
     dynScale = renderer.pixelScale;
     if (auto) auto.reset();   // у нового набора настроек своя цена кадра
-    fullCost = 0;   // цена полного кадра неизвестна — узнаем в ближайшей статике
     renderer.forceDraw();
   }
 
@@ -188,7 +181,7 @@
     }
 
     if (on('dbgCam') || on('dbgScene')) {
-      var shown = mode === 'dynamic' ? renderer.pixelScale : 1;
+      var shown = renderer.pixelScale;
       var p3 = [];
       if (on('dbgCam')) {
         // угол обзора ведёт dolly zoom: по нему видно, где сейчас камера между телевиком и широким углом
@@ -246,8 +239,9 @@
       var gsText = '';
       if (gs) {
         var gparts = [];
-        var gnames = [['sky', 'sky'], ['scene', 'scene'], ['wireRound', 'round'],
-          ['wirePoly', 'poly'], ['wireBox', 'box'], ['wireMerge', 'merge'], ['present', 'blit']];
+        var gnames = [['sky', 'sky'], ['gbuf', 'gbuf'], ['shadow', 'shadow'], ['light', 'light'],
+          ['wireRound', 'round'], ['wirePoly', 'poly'], ['wireBox', 'box'],
+          ['wireMerge', 'merge'], ['present', 'blit']];
         for (var gi = 0; gi < gnames.length; gi++) {
           var gd = gs[gnames[gi][0]];
           if (gd) gparts.push(gnames[gi][1] + ' ' + Math.round(gd.share) + '%');
@@ -255,8 +249,7 @@
         if (gparts.length) gsText = ' · gpu stages ' + gparts.join(' · ');
       }
       var occ = s.occ > 0 ? Math.round(s.occ) + '%' : '—';
-      var state = mode === 'static' ? ' · idle'
-        : (mode === 'fill' ? ' · fill ' + fillK + '/' + fillPasses : '');
+      var state = mode === 'static' ? ' · idle' : '';
       out.push('cpu ' + s.cpu.toFixed(2) + ' · gpu ' + gpuMs + ' · core ' + occ + state + gsText);
     }
 
@@ -298,7 +291,6 @@
     mode = 'dynamic';
     dynScale = clampScale(gfx ? gfx.scale : 1);
     if (auto) auto.reset();   // у новой сцены своя цена кадра
-    fullCost = 0;   // у новой сцены своя цена кадра
     renderer.forceDraw();
 
     panels.buildScene(def, settings, inst, null, gfx, applyGfx);
@@ -329,7 +321,6 @@
     mode = 'dynamic';
     dynScale = clampScale(gfx ? gfx.scale : 1);
     if (auto) auto.reset();
-    fullCost = 0;
     renderer.forceDraw();
     panels.setStatus(active.inst.status ? active.inst.status(active.settings) : '');
     renderer.resize();
@@ -589,7 +580,8 @@
 
     // тексты шейдеров — сразу и параллельно, пока страница ещё собирается
     GE.preloadShaders(['./shaders/blit.wgsl', './shaders/sky.wgsl',
-      './shaders/scene.wgsl', './shaders/wire_round.wgsl', './shaders/wire_poly.wgsl',
+      './shaders/gbuf.wgsl', './shaders/shadow.wgsl', './shaders/light.wgsl',
+      './shaders/wire_round.wgsl', './shaders/wire_poly.wgsl',
       './shaders/wire_box.wgsl', './shaders/wire_merge.wgsl', './shaders/primitives.wgsl',
       './shaders/data.wgsl', './shaders/wires.wgsl',
       './shaders/common.wgsl', './shaders/params.wgsl']);
@@ -728,9 +720,9 @@
     renderer.onBake = function (which, state, ms) {
       texPanel.setBake(which, state, ms);
       if (state !== 'fail') return;
-      var key = which === 'scene' ? 'faces' : (which === 'sky' ? 'sky' :
+      var key = which === 'sky' ? 'sky' :
         which === 'wireMerge' ? 'edges' : which === 'wireRound' ? 'wireRound' :
-          which === 'wirePoly' ? 'wirePoly' : 'wireBox');
+          which === 'wirePoly' ? 'wirePoly' : which === 'wireBox' ? 'wireBox' : 'faces';
       if (gfx[key] > 0.5) {
         gfx[key] = 0;
         panels.saveGfx(gfx);
@@ -743,7 +735,7 @@
         if (texPanel.sync) texPanel.sync(gfx);
       }
     };
-    await renderer.init('./shaders/scene.wgsl');
+    await renderer.init('./shaders/gbuf.wgsl');
     if (myRun !== engineRun) { stopDevice(gpu); return; }
     renderer.watchSize();
 
@@ -755,19 +747,6 @@
     clockReset = function () { last = performance.now(); };
     var lastBusy = 0;      // сколько последний кадр занимал видеоядро, мс (для панели)
     var idleWait = 0;      // нарочный простой прошлого кадра, мс (настройка «core limit»)
-    var lastInt = 16.7;    // интервал прошлого нарисованного кадра, мс
-    var intScale = 1;      // на каком масштабе он был измерен
-
-    // Какой шаг решётки нужен, чтобы полный кадр собрался без зависания.
-    // Цена кадра движения измерена, полный кадр дороже по площади в 1/масштаб² раз.
-    function planFill() {
-      var s = Math.max(renderer.pixelScale, SCALE_MIN);
-      var cost = Math.max(lastBusy, lastInt) / (s * s);   // цена полного кадра, мс
-      // проход берёт 1/step² точек кадра: во сколько раз полный кадр дороже бюджета,
-      // во столько раз мельче решётка (шаг 2 — четверти, шаг 3 — девятые и т.д.)
-      var step = Math.ceil(Math.sqrt(cost / WORK_PASS));
-      return Math.min(FILL_SIDE_MAX, Math.max(1, step));
-    }
 
     // ---- авто-масштаб ---------------------------------------------------------
     // Держит частоту в полосе 30…45 кадров в секунду. Решает GE.AutoScale
@@ -782,8 +761,6 @@
     // одно и то же число. Интервал же ограничен снизу обновлением экрана и честно
     // показывает, влезает кадр в него или нет.
     var vsyncMs = 16.7;   // период обновления экрана: меньшее из виденных значений
-    var WORK_PASS = 100;     // мс: сколько может стоить один проход наполнения
-    var FILL_SIDE_MAX = 12;  // потолок шага решётки: 12·12 = 144 прохода, мельче незачем
 
     // свой регулятор на каждый запуск движка: после перезапуска цена кадра
     // другая (другое устройство, мелкий кадр) — старые выводы не указ
@@ -847,27 +824,21 @@
       // ---- что рисуем в этом кадре -----------------------------------------------
       // Сверка содержимого на процессоре: объекты, камера, солнце, окружение.
       // Разрешение и игровое время в неё не входят — они меняются сами по себе.
+      // Содержимое не меняется — проходы не запускаются вовсе (нагрузки на железо
+      // в простое нет): на экране остаётся последний кадр. Полного кадра (плиток
+      // на паузе) больше нет — кадр один, движения.
       var changed = renderer.contentChanged();
       var draw = changed;
       var objectsOn = (gfx.faces === undefined || gfx.faces > 0.5) || wireWanted();
 
       if (!objectsOn) {
-        // Тела выключены: ни кадра тел, ни маски, ни наполнения — только небо.
-        // Нагрузка — как у пустой сцены; упаковка сцены пока остаётся (её вынесем
-        // в отдельную настройку, когда возьмёмся за упаковку).
+        // Тела выключены: только небо. Нагрузка — как у пустой сцены.
         mode = 'static';
         if (changed) renderer.renderSkyOnly();
       } else if (changed) {
         if (mode !== 'dynamic') {
           // содержимое снова меняется: назад к рабочему масштабу движения — МГНОВЕННО,
           // одним кадром и без ступеней: движение не должно догонять разрешение.
-          // Но если полный кадр не влезает в обновление экрана, начинать с него нельзя:
-          // первые кадры движения стоили бы секунды. Тогда стартуем с того масштаба,
-          // который в обновление влезает (цена кадра растёт как площадь).
-          if (autoOn && fullCost > 0) {
-            var fit = Math.sqrt(vsyncMs / fullCost);
-            if (fit < dynScale) dynScale = clampScale(fit);
-          }
           mode = 'dynamic';
           if (auto) auto.restart();   // замеры заново, без промежуточных и статичных кадров
           perf.reset();
@@ -885,64 +856,13 @@
           if (fitPrims < dynScale) dynScale = fitPrims;
           if (renderer.pixelScale > fitPrims) { renderer.pixelScale = fitPrims; renderer.resize(); }
         }
-      } else if (mode === 'dynamic') {
-        // содержимое застыло: запоминаем рабочий масштаб движения
-        dynScale = renderer.pixelScale;
 
-        // Кадр движения уже не мельче полного — так бывает при выключенном
-        // авто-масштабе с масштабом 1× и выше (и при включённом, когда регулятор
-        // добрался до потолка ≥ 1×). На экране и так полный кадр, значит
-        // дорисовывать нечего: наполнение нарисовало бы ту же самую картинку,
-        // а на тяжёлом кадре ещё и показало бы её крупными пикселями, пока идут
-        // уточнения. Сразу статика.
-        if (renderer.dynW >= renderer.fullW && renderer.dynH >= renderer.fullH) {
-          var s = Math.max(renderer.pixelScale, SCALE_MIN);
-          fullCost = Math.max(lastBusy, lastInt) / (s * s);   // цена полного кадра, мс
-          mode = 'static';
-        } else {
-          fillSteps = planFill();
-          fillPasses = fillSteps * fillSteps;
-          fillK = 0;
-          fillFixed = false;
-          mode = 'fill';
-          renderer.beginFill(fillSteps);
-        }
-      }
-
-      // Наполнение статики: полотно уже полного размера, но кадр в нём собран ещё не
-      // весь. Каждый проход кладёт свою долю точек (каждую fillSteps-ю — в шахматном
-      // порядке), остальные добираются следующими проходами: два прохода — вдвое больше
-      // точек, чем в одном кадре, и так до целого кадра. Никаких видимых полос: доли
-      // не складываются в ленту, а перемешиваются по всей площади сразу.
-      if (mode === 'fill' && objectsOn) {
-        // Цена прошлого прохода × число проходов = цена целого кадра.
-        // Первый проход — ещё и проверка плана: у малого масштаба замер упирается
-        // в частоту экрана и завышает цену, а на слабом устройстве может наоборот
-        // оказаться тяжёлым. Не сошлось — пересчитываем решётку и начинаем заново.
-        if (fillK > 0 && lastBusy > 0) {
-          var full = lastBusy * fillSteps * fillSteps;
-          if (fillK === 1 && !fillFixed) {
-            fillFixed = true;   // одна поправка на одно застывание
-            var want = Math.min(FILL_SIDE_MAX,
-              Math.max(1, Math.ceil(Math.sqrt(full / WORK_PASS))));
-            if (want !== fillSteps) {
-              fillSteps = want;
-              fillPasses = fillSteps * fillSteps;
-              fillK = 0;
-              renderer.beginFill(fillSteps);
-            }
-          }
-          fullCost = full;
-        }
-        // значения и примитивы не меняются — их уже послали в кадре застывания,
-        // а решётку прохода рендерер пишет сам: лишние 1.5 МБ на проход ни к чему
-        renderer.renderFill(fillSteps, fillK);
-        fillK += 1;
-        draw = true;
-        if (fillK >= fillPasses) mode = 'static';   // кадр собран целиком
-      } else if (draw && objectsOn) {
         renderer.uploadAll();
         renderer.render();
+      } else if (mode === 'dynamic') {
+        // содержимое застыло: запоминаем рабочий масштаб движения, дальше не рисуем
+        dynScale = renderer.pixelScale;
+        mode = 'static';
       }
 
       // схема промежуточных текстур: каждый отрисованный кадр — свежие картинки
@@ -954,7 +874,6 @@
       var cpuMs = performance.now() - t0;
       lastWork = Math.max(cpuMs, lastBusy);
       lastWait = lastBusy;
-      if (draw) { lastInt = rawMs; intScale = renderer.pixelScale; }
       if (document.visibilityState !== 'hidden') {
         perf.push(rawMs, cpuMs, draw ? renderer.gpuMs() : null,
           counts.cost || counts.total, renderer.renderW * renderer.renderH,
@@ -968,7 +887,7 @@
         uiAt = nowT;
         hud.setInfo(renderer.renderW, renderer.renderH,
           counts.total, renderer.primBytes(), counts.cost);
-        hud.setPerf(perf.stats, mode === 'dynamic' ? renderer.pixelScale : 1);
+        hud.setPerf(perf.stats, renderer.pixelScale);
         if (hud.setStages) hud.setStages(renderer.gpuStages ? renderer.gpuStages() : null);
         if (active.inst.status) panels.setStatus(active.inst.status(active.settings));
         hud.setDebug(gfx.debug > 0.5 ? debugText(counts) : '');

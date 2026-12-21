@@ -103,19 +103,25 @@
       toggles: [{ key: 'sky', label: 'game-engine.skyBox', fb: 'sky', main: true }] },
     // столбец 2: небо (по требованию)
     { id: 'sky', kind: 'tex', col: 2, row: 0 },
-    // столбец 3: scene.wgsl
-    { id: 'sceneP', kind: 'pass', col: 3, row: 0, label: 'scene.wgsl', bake: 'scene', stage: 'scene',
-      role: 'game-engine.tfScenePass', roleFb: 'faces: colour + sky mask, z-buffer',
+    // столбец 3: проходы граней шага 1 — геометрия, тени, свет
+    { id: 'gbufP', kind: 'pass', col: 3, row: 0, label: 'gbuf.wgsl', bake: 'gbuf', stage: 'gbuf',
+      role: 'game-engine.tfGbufPass', roleFb: 'geometry: albedo, world normal, distance (z-buffer)',
       toggles: [
-        { key: 'faces', label: 'game-engine.facesOn', fb: 'faces', main: true },
+        { key: 'faces', label: 'game-engine.facesOn', fb: 'faces', main: true }
+      ] },
+    { id: 'shadowP', kind: 'pass', col: 3, row: 1, label: 'shadow.wgsl', bake: 'shadow', stage: 'shadow',
+      role: 'game-engine.tfShadowPass', roleFb: 'shadows: normal + distance -> shadow mask (ray cast)',
+      toggles: [
         { key: 'shadows', label: 'game-engine.shadows', fb: 'shadows' }
       ] },
-    // столбец 4: текстуры граней (ниже буферов — чтобы плечи стрелок к компонентам рёбер
-    // и blit.wgsl шли свободными рядами) — кадр движения и полные (пауза, плитки)
-    { id: 'faces', kind: 'tex', col: 4, row: 9 },
-    { id: 'facesZ', kind: 'tex', col: 4, row: 10 },
-    { id: 'facesFull', kind: 'tex', col: 4, row: 11 },
-    { id: 'facesZFull', kind: 'tex', col: 4, row: 12 },
+    { id: 'lightP', kind: 'pass', col: 3, row: 2, label: 'light.wgsl', bake: 'light', stage: 'light',
+      role: 'game-engine.tfLightPass', roleFb: 'light: albedo + normal + shadow + sky -> lit faces' },
+    // столбец 4: текстуры граней (кадр движения) — геометрический буфер, тень, свет
+    { id: 'albedo', kind: 'tex', col: 4, row: 3 },
+    { id: 'normal', kind: 'tex', col: 4, row: 4 },
+    { id: 'facesZ', kind: 'tex', col: 4, row: 5 },
+    { id: 'shadow', kind: 'tex', col: 4, row: 6 },
+    { id: 'faces', kind: 'tex', col: 4, row: 7 },
     // столбец 5: три компонента прохода рёбер + их текстуры (столбец 6)
     { id: 'wireRoundP', kind: 'pass', col: 5, row: 0, label: 'wire_round.wgsl',
       bake: 'wireRound', stage: 'wireRound',
@@ -139,20 +145,13 @@
         { key: 'wireBoxes', label: 'game-engine.wireBoxes', fb: 'tree boxes' },
         { key: 'wireModelBvh', label: 'game-engine.wireModelBvh', fb: 'model BVH boxes' }
       ] },
-    // столбец 6: текстуры компонентов — по 4 на компонент (цвет+маска и z-буфер,
-    // кадр движения и полный)
+    // столбец 6: текстуры компонентов — по паре на компонент (цвет+маска и z-буфер)
     { id: 'wireRound', kind: 'tex', col: 6, row: 3 },
     { id: 'wireRoundZ', kind: 'tex', col: 6, row: 4 },
-    { id: 'wireRoundFull', kind: 'tex', col: 6, row: 5 },
-    { id: 'wireRoundZFull', kind: 'tex', col: 6, row: 6 },
     { id: 'wirePoly', kind: 'tex', col: 6, row: 7 },
     { id: 'wirePolyZ', kind: 'tex', col: 6, row: 8 },
-    { id: 'wirePolyFull', kind: 'tex', col: 6, row: 9 },
-    { id: 'wirePolyZFull', kind: 'tex', col: 6, row: 10 },
     { id: 'wireBox', kind: 'tex', col: 6, row: 11 },
     { id: 'wireBoxZ', kind: 'tex', col: 6, row: 12 },
-    { id: 'wireBoxFull', kind: 'tex', col: 6, row: 13 },
-    { id: 'wireBoxZFull', kind: 'tex', col: 6, row: 14 },
     // столбец 7: сборка рёбер (wire_merge.wgsl) — соединяет выходы трёх компонентов
     { id: 'wireMergeP', kind: 'pass', col: 7, row: 8, label: 'wire_merge.wgsl',
       bake: 'wireMerge', stage: 'wireMerge',
@@ -161,11 +160,9 @@
         { key: 'edges', label: 'game-engine.edgesOn', fb: 'edges', main: true },
         { key: 'wireNoDepth', label: 'game-engine.wireNoDepth', fb: 'edges through bodies' }
       ] },
-    // столбец 8: итоговые текстуры рёбер — кадр движения и полные (пауза, плитки)
+    // столбец 8: итоговые текстуры рёбер (кадр движения)
     { id: 'wire', kind: 'tex', col: 8, row: 3 },
     { id: 'wireZ', kind: 'tex', col: 8, row: 4 },
-    { id: 'wireFull', kind: 'tex', col: 8, row: 5 },
-    { id: 'wireZFull', kind: 'tex', col: 8, row: 6 },
     // столбец 9: blit.wgsl (сборка), ниже него — буфер шкалы расстояний view
     { id: 'presentP', kind: 'pass', col: 9, row: 15, label: 'blit.wgsl', bake: null, stage: 'present',
       role: 'game-engine.tfPresentPass', roleFb: 'assembly: faces + edges + sky by z and masks' },
@@ -181,38 +178,42 @@
   // storage-буферы сцены читают оба прохода тел, params — все, view — сборка.
   var LINKS = {
     skyP: { in: ['params'], out: ['sky'] },
-    sceneP: {
-      in: ['sky', 'params', 'prim', 'csg', 'models', 'wires', 'nodes', 'nodeAux'],
-      out: ['faces', 'facesZ', 'facesFull', 'facesZFull']
+    gbufP: {
+      in: ['params', 'prim', 'csg', 'models', 'wires', 'nodes', 'nodeAux'],
+      out: ['albedo', 'normal', 'facesZ']
+    },
+    shadowP: {
+      in: ['params', 'prim', 'csg', 'models', 'nodes', 'nodeAux', 'normal', 'facesZ'],
+      out: ['shadow']
+    },
+    lightP: {
+      in: ['params', 'albedo', 'normal', 'facesZ', 'shadow', 'sky'],
+      out: ['faces']
     },
     wireRoundP: {
-      in: ['params', 'prim', 'wires', 'facesZ', 'facesZFull'],
-      out: ['wireRound', 'wireRoundZ', 'wireRoundFull', 'wireRoundZFull']
+      in: ['params', 'prim', 'wires', 'facesZ'],
+      out: ['wireRound', 'wireRoundZ']
     },
     wirePolyP: {
-      in: ['params', 'wires', 'models', 'facesZ', 'facesZFull'],
-      out: ['wirePoly', 'wirePolyZ', 'wirePolyFull', 'wirePolyZFull']
+      in: ['params', 'wires', 'models', 'facesZ'],
+      out: ['wirePoly', 'wirePolyZ']
     },
     wireBoxP: {
-      in: ['params', 'wires', 'models', 'nodes', 'nodeAux', 'facesZ', 'facesZFull'],
-      out: ['wireBox', 'wireBoxZ', 'wireBoxFull', 'wireBoxZFull']
+      in: ['params', 'wires', 'models', 'nodes', 'nodeAux', 'facesZ'],
+      out: ['wireBox', 'wireBoxZ']
     },
     wireMergeP: {
-      in: ['wireRound', 'wireRoundZ', 'wirePoly', 'wirePolyZ', 'wireBox', 'wireBoxZ',
-        'wireRoundFull', 'wireRoundZFull', 'wirePolyFull', 'wirePolyZFull',
-        'wireBoxFull', 'wireBoxZFull'],
-      out: ['wire', 'wireZ', 'wireFull', 'wireZFull']
+      in: ['wireRound', 'wireRoundZ', 'wirePoly', 'wirePolyZ', 'wireBox', 'wireBoxZ'],
+      out: ['wire', 'wireZ']
     },
     presentP: {
-      in: ['sky', 'faces', 'facesZ', 'wire', 'wireZ',
-        'facesFull', 'facesZFull', 'wireFull', 'wireZFull', 'params', 'view'],
+      in: ['sky', 'faces', 'facesZ', 'wire', 'wireZ', 'params', 'view'],
       out: ['screen']
     }
   };
 
-  var UPD_KEYS = { frame: 'game-engine.tfUpdFrame', ondemand: 'game-engine.tfUpdOnDemand',
-    tiles: 'game-engine.tfUpdTiles' };
-  var UPD_FB = { frame: 'every frame', ondemand: 'on demand', tiles: 'tiles, between frames' };
+  var UPD_KEYS = { frame: 'game-engine.tfUpdFrame', ondemand: 'game-engine.tfUpdOnDemand' };
+  var UPD_FB = { frame: 'every frame', ondemand: 'on demand' };
 
   // размер в удобных единицах: байты → КБ → МБ → ГБ (единицы — через GE.t)
   function numFixed(v, d) {
@@ -620,7 +621,7 @@
       if (g) {
         var on = function (v) { return v === undefined || v > 0.5; };
         if (which === 'sky') en = g.sky > 0.5;
-        else if (which === 'scene') en = g.faces > 0.5;
+        else if (which === 'gbuf' || which === 'shadow' || which === 'light') en = g.faces > 0.5;
         else if (which === 'wireRound') en = g.edges > 0.5 && on(g.wireRound) && on(g.wirePrims);
         else if (which === 'wirePoly') en = g.edges > 0.5 && on(g.wirePoly) &&
           (on(g.wirePrims) || on(g.wireMesh));

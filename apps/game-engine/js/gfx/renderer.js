@@ -3,20 +3,21 @@
    Масштаб кадра и время GPU — настройки рендера, общие для всех сцен.
 
    Слои кадра живут в своих текстурах (экран между кадрами ничего не помнит):
-     грани  — texDyn/texTDyn — цвет+маска неба и расстояния (r32float), размер
-              = полотно × масштаб (кадр движения);
+     грани  — три прохода (шаг 1 разделения):
+              gbuf.wgsl   — геометрия: albedo (rgba8unorm), нормаль (rgba16float),
+                            расстояние (r32float) — это же z-буфер граней;
+              shadow.wgsl — тень: нормаль + расстояние → маска (r8unorm);
+              light.wgsl  — свет и дымка: albedo + нормаль + расстояние + тень +
+                            небо → faces (texDyn: цвет+маска неба);
      рёбра  — проход разделён на три компонента (shaders/wire_round.wgsl,
               wire_poly.wgsl, wire_box.wgsl) и сборку (wire_merge.wgsl):
               у каждого компонента свои текстуры (texRoundDyn/texPolyDyn/texBoxDyn
-              и их z-буферы; полные — *Full/*ZFull), сборка пишет итоговый слой
-              texWireDyn/texTWireDyn (цвет+маска неба и свой z-буфер);
-     полные — texFull/texTFull/texWireFull/texTWireFull и полные текстуры
-              компонентов: те же слои в полном разрешении. Их наполняют те же
-              проходы на паузе, плитками (setScissorRect): одна плитка за кадр,
-              кадр за кадром — текстура накапливает результат МЕЖДУ КАДРАМИ.
-              Сначала в полные текстуры растягивается кадр движения (подложка);
+              и их z-буферы), сборка пишет итоговый слой texWireDyn/texTWireDyn;
      небо   — skyTex — готовая картинка, обновляется по требованию
               (камера / солнце / размер слоя).
+
+   Полного кадра (плиток на паузе) больше нет: кадр один — движения, размер
+   = полотно × масштаб. Содержимое не меняется — проходы не запускаются вовсе.
 
    Сборка на экран — shaders/blit.wgsl → fs_present: грани + рёбра (z-буфер рёбер
    против z-буфера граней) + небо по двум маскам неба. */
@@ -25,9 +26,20 @@
 
   var PARAMS_FLOATS = 64;   // 64 × f32 = 256 Б, см. shaders/params.wgsl
   // стадии кадра для меток времени GPU: у каждой свой проход (и узел схемы):
-  // sky.wgsl, scene.wgsl, wire_round.wgsl, wire_poly.wgsl, wire_box.wgsl,
-  // wire_merge.wgsl, blit.wgsl (сборка на экран)
-  var TIMING_STAGES = ['sky', 'scene', 'wireRound', 'wirePoly', 'wireBox', 'wireMerge', 'present'];
+  // sky.wgsl, gbuf.wgsl, shadow.wgsl, light.wgsl, wire_round.wgsl, wire_poly.wgsl,
+  // wire_box.wgsl, wire_merge.wgsl, blit.wgsl (сборка на экран)
+  var TIMING_STAGES = ['sky', 'gbuf', 'shadow', 'light', 'wireRound', 'wirePoly',
+    'wireBox', 'wireMerge', 'present'];
+  // шейдеры граней шага 1: геометрия, тени, свет
+  var FACE_URLS = {
+    gbuf: './shaders/gbuf.wgsl',
+    shadow: './shaders/shadow.wgsl',
+    light: './shaders/light.wgsl'
+  };
+  // форматы целей граней: albedo (цвет+маска неба), нормаль, тень
+  var ALBEDO_FORMAT = 'rgba8unorm';
+  var NORMAL_FORMAT = 'rgba16float';
+  var SHADOW_FORMAT = 'r8unorm';
   var PARAMS_TIME = 3;      // индекс игрового времени в значениях кадра (см. pack.js)
   var PARAMS_MASK = 48;     // .x шаг решётки (1 — весь кадр), .y и .z — смещение
   var PRIM_FLOATS = 32;     // примитив = 8 vec4f = 128 Б, см. shaders/primitives.wgsl
@@ -62,6 +74,9 @@
     merge: './shaders/wire_merge.wgsl'
   };
   var WIRE_CAP = { round: 'Round', poly: 'Poly', box: 'Box' };
+  // имена стадий запекания граней: по ним значок на узлах схемы
+  var FACE_PARTS = ['gbuf', 'shadow', 'light'];
+  var FACE_BAKE = { gbuf: 'gbuf', shadow: 'shadow', light: 'light' };
   // дерево коробок: узел = 4 vec4 (см. shaders/primitives.wgsl → traceScene):
   //   [(начало.xyz относительно корня сцены), глубина], [(размер.xyz), вид],
   //   [детейBase, детей, программаBase, программа], [объектовBase, объектов, цвет, 0]
@@ -168,21 +183,19 @@
     this.cssH = 0;
     this.lastDpr = 0;
 
-    this.dynW = 1; this.dynH = 1;         // кадр движения
-    this.fullW = 1; this.fullH = 1;       // полный кадр
-    this.fillStep = 1;                    // число плиток полного кадра в сторону (1 — весь кадр)
+    this.dynW = 1; this.dynH = 1;         // кадр движения (единственный слой кадра)
+    this.fullW = 1; this.fullH = 1;       // размер полотна в пикселях (потолок масштаба)
 
-    // кадр движения: четыре текстуры (грани: цвет+маска, расстояния; рёбра: цвет+маска, расстояния)
-    this.texDyn = null; this.viewDyn = null;
-    this.texTDyn = null; this.viewTDyn = null;
+    // геометрический буфер граней (проходы gbuf/shadow/light):
+    // albedo (цвет+маска неба), нормаль, расстояние (= z-буфер граней), маска теней
+    this.texAlbedo = null; this.viewAlbedo = null;
+    this.texNormal = null; this.viewNormal = null;
+    this.texShadow = null; this.viewShadow = null;
+    this.texDyn = null; this.viewDyn = null;       // faces: освещённый цвет + маска неба (light.wgsl)
+    this.texTDyn = null; this.viewTDyn = null;     // расстояние до поверхности (gbuf.wgsl)
+    // рёбра: итоговый слой и текстуры компонентов
     this.texWireDyn = null; this.viewWireDyn = null;
     this.texTWireDyn = null; this.viewTWireDyn = null;
-
-    // полный кадр (пауза, высокое разрешение): те же четыре текстуры
-    this.texFull = null; this.viewFull = null;
-    this.texTFull = null; this.viewTFull = null;
-    this.texWireFull = null; this.viewWireFull = null;
-    this.texTWireFull = null; this.viewTWireFull = null;
     this.distFormat = 'r32float';
 
     // небо отдельным проходом (shaders/sky.wgsl): своя текстура того же размера,
@@ -192,12 +205,12 @@
     this.bgSky = null;
     this.skyBaking = false;
 
-    // группы привязок: сборка кадра — для малого набора и для полного
-    this.bgPresentDyn = null; this.bgPresentFull = null;
-    // проход тел — один пайплайн без вариантов (каркас сфер теперь в проходе рёбер)
-    this.scenePipe = null;
-    this.sceneFailed = false;
-    this.sceneBaking = false;
+    // группы привязок: сборка кадра
+    this.bgPresentDyn = null;
+    // проходы граней — три пайплайна (gbuf/shadow/light), собираются вместе
+    this.facePipes = null;         // { gbuf, shadow, light } или null
+    this.faceFailed = false;
+    this.faceBaking = false;
 
     // Рубильники проходов (их ставит js/scene/pack.js из настроек рендера):
     // facesOn — собирается ли шейдер граней и идёт ли его проход;
@@ -208,33 +221,38 @@
     this.wireOn = true;
     this.objectsOn = true;
     this.skyOn = true;
-    // какой набор на экране: 'dyn' | 'full' | 'sky' (последний составной кадр)
+    // какой набор на экране: 'dyn' | 'sky' (последний составной кадр)
     this.screenSet = 'dyn';
-    // какой набор на экране: 'dyn' | 'full' | 'sky' | 'view' (показ выбранной текстуры)
+    // какой набор на экране: 'dyn' | 'sky' | 'view' (показ выбранной текстуры)
     this.shown = 'dyn';
     // показ промежуточной текстуры вместо финального кадра: id из previewSources
     this.viewId = null;
     this.viewRanges = {};         // id буфера расстояний -> [lmin, lspan] (из последнего чтения)
 
-    // Запекание шейдеров: у неба, тел и рёбер своё состояние — 'idle' | 'baking' | 'ok' | 'fail'.
-    // По нему узел схемы рисует значок: печётся / готов / провал.
-    this.bake = { sky: { state: 'idle', ms: 0 }, scene: { state: 'idle', ms: 0 },
+    // Запекание шейдеров: у неба, проходов граней и рёбер своё состояние —
+    // 'idle' | 'baking' | 'ok' | 'fail'. По нему узел схемы рисует значок.
+    this.bake = { sky: { state: 'idle', ms: 0 },
+                  gbuf: { state: 'idle', ms: 0 }, shadow: { state: 'idle', ms: 0 },
+                  light: { state: 'idle', ms: 0 },
                   wireRound: { state: 'idle', ms: 0 }, wirePoly: { state: 'idle', ms: 0 },
                   wireBox: { state: 'idle', ms: 0 }, wireMerge: { state: 'idle', ms: 0 } };
     this.onBake = null;
-    this.sceneUrl = './shaders/scene.wgsl';
     // проходы рёбер: три компонента + сборка, у каждого свой пайплайн и своё состояние
     this.wirePipe = {};          // 'round' | 'poly' | 'box' | 'merge' -> пайплайн
     this.wireFailed = {};        // который не собрался (пробуем ещё раз через retryScene)
     this.wireBaking = {};        // который собирается прямо сейчас
     this.wireCompGroupDyn = {};  // группы компонентов: буферы сцены + z-буфер граней
-    this.wireCompGroupFull = {};
-    this.wireMergeGroupDyn = null;   // группы сборки: текстуры трёх компонентов
-    this.wireMergeGroupFull = null;
+    this.wireMergeGroupDyn = null;   // группа сборки: текстуры трёх компонентов
+    this.gbufGroup = null;       // проход геометрии: только буферы сцены
+    this.shadowGroup = null;     // проход теней: буферы сцены + нормаль + расстояние
+    this.lightGroup = null;      // проход света: gbuf + маска теней + небо
     this.wireBGL = null;
     this.wireLayout = null;
     this.wireMergeBGL = null;
     this.wireMergeLayout = null;
+    this.gbufBGL = null; this.gbufLayout = null;
+    this.shadowBGL = null; this.shadowLayout = null;
+    this.lightBGL = null; this.lightLayout = null;
 
     this.viewParams = new Float32Array(4);   // показ буфера расстояний: lmin, lspan (shaders/blit.wgsl → View)
 
@@ -276,33 +294,60 @@
   Renderer.prototype.build = async function (shaderUrl) {
     var device = this.device;
 
-    this.sceneUrl = shaderUrl || './shaders/scene.wgsl';
-    this.scenePipe = null;
-    this.sceneFailed = false;
-    this.sceneBaking = false;
+    this.facePipes = null;
+    this.faceFailed = false;
+    this.faceBaking = false;
 
-    // Раскладка привязок прохода тел ОДНА на все варианты: набор буферов у них
-    // одинаковый, а какой из них кто читает — дело шейдера. С раскладкой «auto»
-    // каждый вариант получал бы свой набор привязок (без wires в варианте без
-    // каркасов), и переключение галочки тянуло бы за собой пересборку группы.
-    this.sceneBGL = device.createBindGroupLayout({
-      label: 'scene',
+    // Раскладка привязок прохода ГЕОМЕТРИИ (shaders/gbuf.wgsl): только буферы сцены.
+    // Ни неба, ни расстояний он не читает — он их сам пишет.
+    var storageEntries = [
+      { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+      { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+      { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+      { binding: 5, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+      { binding: 6, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } }
+    ];
+    function texUnfiltered(binding) {
+      return { binding: binding, visibility: GPUShaderStage.FRAGMENT,
+        texture: { sampleType: 'unfilterable-float' } };
+    }
+    this.gbufBGL = device.createBindGroupLayout({
+      label: 'gbuf',
+      entries: storageEntries.map(function (e) { return e; })
+    });
+    this.gbufLayout = device.createPipelineLayout({
+      label: 'gbuf',
+      bindGroupLayouts: [this.gbufBGL]
+    });
+
+    // Раскладка прохода ТЕНЕЙ (shaders/shadow.wgsl): буферы сцены + нормаль и расстояние
+    this.shadowBGL = device.createBindGroupLayout({
+      label: 'shadow',
+      entries: storageEntries.map(function (e) { return e; }).concat([
+        texUnfiltered(7), texUnfiltered(8)
+      ])
+    });
+    this.shadowLayout = device.createPipelineLayout({
+      label: 'shadow',
+      bindGroupLayouts: [this.shadowBGL]
+    });
+
+    // Раскладка прохода СВЕТА (shaders/light.wgsl): albedo, нормаль, расстояние,
+    // маска теней и небо (с сэмплером) — параметры кадра + пять текстур
+    this.lightBGL = device.createBindGroupLayout({
+      label: 'light',
       entries: [
         { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
-        { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
-        { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
-        { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
-        { binding: 5, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
-        { binding: 6, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
-        // готовая картинка неба: по ней проход тел считает дымку
-        { binding: 8, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-        { binding: 9, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } }
+        texUnfiltered(1), texUnfiltered(2), texUnfiltered(3), texUnfiltered(4),
+        { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 6, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } }
       ]
     });
-    this.sceneLayout = device.createPipelineLayout({
-      label: 'scene',
-      bindGroupLayouts: [this.sceneBGL]
+    this.lightLayout = device.createPipelineLayout({
+      label: 'light',
+      bindGroupLayouts: [this.lightBGL]
     });
 
     // Раскладка компонентов рёбер (shaders/wire_round.wgsl, wire_poly.wgsl,
@@ -372,10 +417,6 @@
       label: 'copy',
       entries: [texEntry(0), { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } }]
     });
-    this.copyDepthBGL = device.createBindGroupLayout({
-      label: 'copy depth',
-      entries: [texEntry(4, 'unfilterable-float')]
-    });
     this.viewDepthBGL = device.createBindGroupLayout({
       label: 'view depth',
       entries: [texEntry(4, 'unfilterable-float'), uniEntry(7)]
@@ -397,11 +438,10 @@
     });
     this.presentLayout = device.createPipelineLayout({ label: 'present', bindGroupLayouts: [this.presentBGL] });
     this.copyLayout = device.createPipelineLayout({ label: 'copy', bindGroupLayouts: [this.copyBGL] });
-    this.copyDepthLayout = device.createPipelineLayout({ label: 'copy depth', bindGroupLayouts: [this.copyDepthBGL] });
     this.viewDepthLayout = device.createPipelineLayout({ label: 'view depth', bindGroupLayouts: [this.viewDepthBGL] });
 
-    // пять пайплайнов из одного маленького шейдера: копия цвета, копия расстояний,
-    // сборка кадра, экран без тел (только небо) и показ буфера расстояний.
+    // четыре пайплайна из одного маленького шейдера: копия цвета, сборка кадра,
+    // экран без тел (только небо) и показ буфера расстояний.
     // createRenderPipelineAsync не блокирует поток страницы, пока драйвер собирает программы.
     var vs = { module: blitModule, entryPoint: 'vs_main' };
     var blitPipes = await Promise.all([
@@ -410,13 +450,6 @@
         layout: this.copyLayout,
         vertex: vs,
         fragment: { module: blitModule, entryPoint: 'fs_copy', targets: [{ format: this.format }] },
-        primitive: { topology: 'triangle-list' }
-      }),
-      this.createPipeline({
-        label: 'copy depth',
-        layout: this.copyDepthLayout,
-        vertex: vs,
-        fragment: { module: blitModule, entryPoint: 'fs_copy_depth', targets: [{ format: this.distFormat }] },
         primitive: { topology: 'triangle-list' }
       }),
       // Экран: грани + рёбра + небо по двум маскам неба (fs_present).
@@ -445,10 +478,9 @@
       })
     ]);
     this.blitPipeline = blitPipes[0];
-    this.copyDepthPipeline = blitPipes[1];
-    this.presentPipeline = blitPipes[2];
-    this.presentSkyPipeline = blitPipes[3];
-    this.viewDepthPipeline = blitPipes[4];
+    this.presentPipeline = blitPipes[1];
+    this.presentSkyPipeline = blitPipes[2];
+    this.viewDepthPipeline = blitPipes[3];
 
     // Небо отдельным проходом (shaders/sky.wgsl): собирается, только если включено.
     // Считается редко — только когда меняются камера или солнце (drawSky/skyKey).
@@ -654,11 +686,11 @@
   };
 
   // Экран без тел: тела выключены — ни граней, ни рёбер, ни маски. Небо (оно
-  // в кеше) в полном размере — одним проходом.
+  // в кеше) в размере кадра движения — одним проходом.
   Renderer.prototype.renderSkyOnly = function () {
     this.ensureTextures();
-    this.ensureSky(this.fullW, this.fullH);
-    this.setParams(this.fullW, this.fullH);
+    this.ensureSky(this.dynW, this.dynH);
+    this.setParams(this.dynW, this.dynH);
     var encoder = this.device.createCommandEncoder({ label: 'sky frame' });
     this.timingBegin(encoder);
     if (this.skyKey !== this.skyKeyNow()) this.drawSky(encoder);
@@ -674,45 +706,84 @@
     this.drawScreen(encoder, this.presentSkyPipeline, this.bgPresentDyn);
   };
 
-  // ---- проход граней (shaders/scene.wgsl) ----------------------------------
-
-  // Один пайплайн без вариантов: каркасы (в том числе сфер) перенесены в проход
-  // рёбер. Собирается по требованию: если грани выключены на схеме, его никто
-  // не попросит и шейдер не компилируется, пока грани не включат.
-  Renderer.prototype.addScenePipe = function () {
-    if (this.scenePipe || this.sceneFailed || this.sceneBaking) return;
+  // ---- проходы граней (shaders/gbuf.wgsl, shadow.wgsl, light.wgsl) ---------
+  //
+  // Шаг 1 разделения: геометрия → тени → свет. Три шейдера собираются ВМЕСТЕ
+  // (один набор пайплайнов): без любого из них граней нет. По требованию: если
+  // грани выключены, шейдеры не компилируются, пока их не включат.
+  Renderer.prototype.addFacePipes = function () {
+    if (this.facePipes || this.faceFailed || this.faceBaking) return;
     var self = this;
     var device = this.device;
-    this.sceneBaking = true;
+    this.faceBaking = true;
     var t0 = nowMs();
-    this.setBake('scene', 'baking');
+    for (var bi = 0; bi < FACE_PARTS.length; bi++) this.setBake(FACE_BAKE[FACE_PARTS[bi]], 'baking');
     (async function () {
       try {
-        var code = await GE.loadShader(self.sceneUrl, {});
-        var module = await GE.shaderModule(device, code, 'scene.wgsl');
-        await GE.assertCompiles(module, 'scene.wgsl', true);
-
-        // две цели: rgb — цвет поверхности (предумноженный на маску), a — маска неба,
-        // и r32float — расстояние до поверхности для прохода рёбер
-        var pipe = await self.createPipeline({
-          label: 'scene',
-          layout: self.sceneLayout,
-          vertex: { module: module, entryPoint: 'vs_main' },
+        var codes = await Promise.all(FACE_PARTS.map(function (k) {
+          return GE.loadShader(FACE_URLS[k], {});
+        }));
+        var mods = [];
+        for (var i = 0; i < FACE_PARTS.length; i++) {
+          var name = FACE_PARTS[i] + '.wgsl';
+          var mod = await GE.shaderModule(device, codes[i], name);
+          await GE.assertCompiles(mod, name, true);
+          mods.push(mod);
+        }
+        var vsOf = function (mod) { return { module: mod, entryPoint: 'vs_main' }; };
+        // gbuf: три цели — albedo (цвет + маска неба), нормаль, расстояние (= z-буфер граней)
+        var gbuf = await self.createPipeline({
+          label: 'gbuf',
+          layout: self.gbufLayout,
+          vertex: vsOf(mods[0]),
           fragment: {
-            module: module, entryPoint: 'fs_main',
-            targets: [{ format: self.format }, { format: self.distFormat }]
+            module: mods[0], entryPoint: 'fs_main',
+            targets: [
+              { format: ALBEDO_FORMAT },
+              { format: NORMAL_FORMAT },
+              { format: self.distFormat }
+            ]
           },
           primitive: { topology: 'triangle-list' }
         });
-        self.scenePipe = pipe;
-        self.sceneBaking = false;
-        self.setBake('scene', 'ok', nowMs() - t0);
-        self.forceDraw();            // пайплайн готов позже кадра — перерисовать
+        // shadow: одна цель — маска теней (r8unorm)
+        var shadow = await self.createPipeline({
+          label: 'shadow',
+          layout: self.shadowLayout,
+          vertex: vsOf(mods[1]),
+          fragment: {
+            module: mods[1], entryPoint: 'fs_main',
+            targets: [{ format: SHADOW_FORMAT }]
+          },
+          primitive: { topology: 'triangle-list' }
+        });
+        // light: одна цель — слой граней (освещённый цвет + маска неба)
+        var light = await self.createPipeline({
+          label: 'light',
+          layout: self.lightLayout,
+          vertex: vsOf(mods[2]),
+          fragment: {
+            module: mods[2], entryPoint: 'fs_main',
+            targets: [{ format: self.format }]
+          },
+          primitive: { topology: 'triangle-list' }
+        });
+        self.facePipes = { gbuf: gbuf, shadow: shadow, light: light };
+        self.faceBaking = false;
+        var dt = nowMs() - t0;
+        self.setBake('gbuf', 'ok', dt);
+        self.setBake('shadow', 'ok', dt);
+        self.setBake('light', 'ok', dt);
+        self.forceDraw();            // пайплайны готовы позже кадра — перерисовать
       } catch (err) {
-        self.sceneBaking = false;
-        self.sceneFailed = true;
-        self.setBake('scene', 'fail', nowMs() - t0);
-        console.error('[scene] шейдер не собрался', err);
+        self.faceBaking = false;
+        self.faceFailed = true;
+        self.facePipes = null;
+        var dtf = nowMs() - t0;
+        self.setBake('gbuf', 'fail', dtf);
+        self.setBake('shadow', 'fail', dtf);
+        self.setBake('light', 'fail', dtf);
+        console.error('[faces] шейдер не собрался', err);
         GE.gpuFail('shader', err, { soft: true });
       }
     })();
@@ -720,12 +791,17 @@
 
   // Включили грани (или рёбра) после отказа — пробуем собрать заново.
   Renderer.prototype.retryScene = function () {
-    if (this.sceneFailed) {
-      this.sceneFailed = false;
-      this.scenePipe = null;
-      this.setBake('scene', 'idle');
+    if (this.faceFailed) {
+      this.faceFailed = false;
+      this.facePipes = null;
+      for (var fi = 0; fi < FACE_PARTS.length; fi++) this.setBake(FACE_BAKE[FACE_PARTS[fi]], 'idle');
     }
-    if (this.scenePipe) this.setBake('scene', 'ok', this.bake.scene.ms);
+    if (this.facePipes) {
+      for (var fj = 0; fj < FACE_PARTS.length; fj++) {
+        var fk = FACE_BAKE[FACE_PARTS[fj]];
+        this.setBake(fk, 'ok', this.bake[fk].ms);
+      }
+    }
     var wparts = WIRE_PARTS.concat(['merge']);
     for (var wi = 0; wi < wparts.length; wi++) {
       var which = wparts[wi];
@@ -749,11 +825,11 @@
     if (this.onBake) { try { this.onBake(which, state, b.ms); } catch (e) {} }
   };
 
-  // Готовый шейдер граней для текущих галочек. Точного варианта больше нет —
-  // один пайплайн; пока он печётся, кадр собирается без граней (небо + рёбра).
+  // Готовые пайплайны граней. Точного варианта нет — один набор; пока он печётся,
+  // кадр собирается без граней (небо + рёбра).
   Renderer.prototype.pipelineFor = function () {
-    if (this.scenePipe) return this.scenePipe;
-    if (!this.sceneFailed) this.addScenePipe();
+    if (this.facePipes) return this.facePipes;
+    if (!this.faceFailed) this.addFacePipes();
     return null;
   };
 
@@ -821,52 +897,85 @@
     });
   };
 
-  // Группа сборки рёбер: шесть текстур трёх компонентов нужного набора (dyn/full).
-  Renderer.prototype.createWireMergeGroup = function (set) {
+  // Группа сборки рёбер: шесть текстур трёх компонентов (слой один — кадр движения).
+  Renderer.prototype.createWireMergeGroup = function () {
     if (!this.wireMergeBGL || !this.viewRoundDyn) return null;
-    var suf = set === 'full' ? 'Full' : 'Dyn';
     return this.device.createBindGroup({
       label: 'wire merge bindings',
       layout: this.wireMergeBGL,
       entries: [
-        { binding: 0, resource: this['viewRound' + suf] },
-        { binding: 1, resource: this['viewRoundZ' + suf] },
-        { binding: 2, resource: this['viewPoly' + suf] },
-        { binding: 3, resource: this['viewPolyZ' + suf] },
-        { binding: 4, resource: this['viewBox' + suf] },
-        { binding: 5, resource: this['viewBoxZ' + suf] }
+        { binding: 0, resource: this.viewRoundDyn },
+        { binding: 1, resource: this.viewRoundZDyn },
+        { binding: 2, resource: this.viewPolyDyn },
+        { binding: 3, resource: this.viewPolyZDyn },
+        { binding: 4, resource: this.viewBoxDyn },
+        { binding: 5, resource: this.viewBoxZDyn }
       ]
     });
   };
 
-  // Группы по размеру набора: кадр движения и полный кадр. Компоненты читают
-  // z-буфер граней того же размера, в который пишут; сборка — текстуры компонентов.
+  // Группы компонентов рёбер: читают z-буфер граней (расстояния из gbuf.wgsl);
+  // сборка читает текстуры компонентов.
   Renderer.prototype.refreshWireGroups = function () {
     for (var i = 0; i < WIRE_PARTS.length; i++) {
       var which = WIRE_PARTS[i];
       this.wireCompGroupDyn[which] = this.createWireGroup(this.viewTDyn);
-      this.wireCompGroupFull[which] = this.createWireGroup(this.viewTFull);
     }
-    this.wireMergeGroupDyn = this.createWireMergeGroup('dyn');
-    this.wireMergeGroupFull = this.createWireMergeGroup('full');
+    this.wireMergeGroupDyn = this.createWireMergeGroup();
   };
 
-  Renderer.prototype.createSceneGroup = function () {
-    // без картинки неба (ещё не создана) группу не собрать — соберём её позже
-    if (!this.skyView || !this.uniformBuffer) return null;
+  // ---- группы привязок граней -----------------------------------------------
+
+  // общие буферы сцены для всех трёх проходов граней
+  Renderer.prototype.faceBufferEntries = function () {
+    return [
+      { binding: 0, resource: { buffer: this.uniformBuffer } },
+      { binding: 1, resource: { buffer: this.primBuffer } },
+      { binding: 2, resource: { buffer: this.csgBuffer } },
+      { binding: 3, resource: { buffer: this.modelsBuffer } },
+      { binding: 4, resource: { buffer: this.wireBuffer } },
+      { binding: 5, resource: { buffer: this.nodeBuffer } },
+      { binding: 6, resource: { buffer: this.nodeAuxBuffer } }
+    ];
+  };
+
+  Renderer.prototype.createGbufGroup = function () {
+    if (!this.gbufBGL || !this.uniformBuffer) return null;
     return this.device.createBindGroup({
-      label: 'scene bindings',
-      layout: this.sceneBGL,
+      label: 'gbuf bindings',
+      layout: this.gbufBGL,
+      entries: this.faceBufferEntries()
+    });
+  };
+
+  // тени: буферы сцены + нормаль и расстояние геометрического буфера
+  Renderer.prototype.createShadowGroup = function () {
+    if (!this.shadowBGL || !this.uniformBuffer || !this.viewNormal || !this.viewTDyn) return null;
+    var e = this.faceBufferEntries();
+    e.push({ binding: 7, resource: this.viewNormal });
+    e.push({ binding: 8, resource: this.viewTDyn });
+    return this.device.createBindGroup({
+      label: 'shadow bindings',
+      layout: this.shadowBGL,
+      entries: e
+    });
+  };
+
+  // свет: albedo, нормаль, расстояние, тень и небо (с сэмплером)
+  Renderer.prototype.createLightGroup = function () {
+    if (!this.lightBGL || !this.uniformBuffer || !this.skyView) return null;
+    if (!this.viewAlbedo || !this.viewNormal || !this.viewTDyn || !this.viewShadow) return null;
+    return this.device.createBindGroup({
+      label: 'light bindings',
+      layout: this.lightBGL,
       entries: [
         { binding: 0, resource: { buffer: this.uniformBuffer } },
-        { binding: 1, resource: { buffer: this.primBuffer } },
-        { binding: 2, resource: { buffer: this.csgBuffer } },
-        { binding: 3, resource: { buffer: this.modelsBuffer } },
-        { binding: 4, resource: { buffer: this.wireBuffer } },
-        { binding: 5, resource: { buffer: this.nodeBuffer } },
-        { binding: 6, resource: { buffer: this.nodeAuxBuffer } },
-        { binding: 8, resource: this.skyView },
-        { binding: 9, resource: this.sampler }
+        { binding: 1, resource: this.viewAlbedo },
+        { binding: 2, resource: this.viewNormal },
+        { binding: 3, resource: this.viewTDyn },
+        { binding: 4, resource: this.viewShadow },
+        { binding: 5, resource: this.skyView },
+        { binding: 6, resource: this.sampler }
       ]
     });
   };
@@ -874,26 +983,24 @@
   // Перед перезапуском: отпустить текстуры и ссылки. Само устройство гасит app.js —
   // оно владеет всем, что здесь нарисовано.
   Renderer.prototype.dispose = function () {
-    var tex = [this.texDyn, this.texTDyn, this.texWireDyn, this.texTWireDyn,
-      this.texFull, this.texTFull, this.texWireFull, this.texTWireFull];
+    var tex = [this.texAlbedo, this.texNormal, this.texShadow,
+      this.texDyn, this.texTDyn, this.texWireDyn, this.texTWireDyn];
     for (var i = 0; i < tex.length; i++) {
       try { if (tex[i]) tex[i].destroy(); } catch (e) {}
     }
+    this.texAlbedo = null; this.viewAlbedo = null;
+    this.texNormal = null; this.viewNormal = null;
+    this.texShadow = null; this.viewShadow = null;
     this.texDyn = null; this.viewDyn = null;
     this.texTDyn = null; this.viewTDyn = null;
     this.texWireDyn = null; this.viewWireDyn = null;
     this.texTWireDyn = null; this.viewTWireDyn = null;
-    this.texFull = null; this.viewFull = null;
-    this.texTFull = null; this.viewTFull = null;
-    this.texWireFull = null; this.viewWireFull = null;
-    this.texTWireFull = null; this.viewTWireFull = null;
     // текстуры рёбер: компоненты (round/poly/box) и итоговый слой одинаково —
-    // цвет+маска и расстояния, кадр движения и полный
+    // цвет+маска и расстояния
     var extra = [];
     for (var wc = 0; wc < WIRE_PARTS.length; wc++) {
       var capd = WIRE_CAP[WIRE_PARTS[wc]];
-      extra.push(this['tex' + capd + 'Dyn'], this['tex' + capd + 'ZDyn'],
-        this['tex' + capd + 'Full'], this['tex' + capd + 'ZFull']);
+      extra.push(this['tex' + capd + 'Dyn'], this['tex' + capd + 'ZDyn']);
     }
     for (var we = 0; we < extra.length; we++) {
       try { if (extra[we]) extra[we].destroy(); } catch (e) {}
@@ -902,23 +1009,24 @@
       var capv = WIRE_CAP[WIRE_PARTS[wv]];
       this['tex' + capv + 'Dyn'] = null; this['view' + capv + 'Dyn'] = null;
       this['tex' + capv + 'ZDyn'] = null; this['view' + capv + 'ZDyn'] = null;
-      this['tex' + capv + 'Full'] = null; this['view' + capv + 'Full'] = null;
-      this['tex' + capv + 'ZFull'] = null; this['view' + capv + 'ZFull'] = null;
     }
     if (this.pvBuf) { try { this.pvBuf.destroy(); } catch (e) {} }
     this.pvBuf = null; this.pvSize = 0;
     if (this.skyTex) { try { this.skyTex.destroy(); } catch (e) {} }
     this.skyTex = null; this.skyView = null; this.bgSky = null;
-    this.bgPresentDyn = null; this.bgPresentFull = null;
-    this.scenePipe = null; this.sceneFailed = false; this.sceneBaking = false;
-    this.blitPipeline = null; this.copyDepthPipeline = null;
+    this.bgPresentDyn = null;
+    this.facePipes = null; this.faceFailed = false; this.faceBaking = false;
+    this.gbufGroup = null; this.shadowGroup = null; this.lightGroup = null;
+    this.blitPipeline = null;
     this.presentPipeline = null; this.presentSkyPipeline = null;
     this.viewDepthPipeline = null; this.skyPipeline = null; this.skyBaking = false;
     this.timing = null;
     this.wirePipe = {}; this.wireFailed = {}; this.wireBaking = {};
-    this.wireCompGroupDyn = {}; this.wireCompGroupFull = {};
-    this.wireMergeGroupDyn = null; this.wireMergeGroupFull = null;
-    this.bake = { sky: { state: 'idle', ms: 0 }, scene: { state: 'idle', ms: 0 },
+    this.wireCompGroupDyn = {};
+    this.wireMergeGroupDyn = null;
+    this.bake = { sky: { state: 'idle', ms: 0 },
+                  gbuf: { state: 'idle', ms: 0 }, shadow: { state: 'idle', ms: 0 },
+                  light: { state: 'idle', ms: 0 },
                   wireRound: { state: 'idle', ms: 0 }, wirePoly: { state: 'idle', ms: 0 },
                   wireBox: { state: 'idle', ms: 0 }, wireMerge: { state: 'idle', ms: 0 } };
   };
@@ -1206,70 +1314,50 @@
     });
   }
 
-  // текстуры кадров: пересоздаются, только когда действительно поменялся размер.
-  // На слой — пара текстур (цвет+маска неба и расстояния); у рёбер та же пара есть
-  // у каждого компонента (round/poly/box) и у итогового слоя (merge).
+  // Текстуры кадра: один набор (кадр движения), пересоздаются, только когда
+  // действительно поменялся размер. Грани: albedo, нормаль, расстояние (= z-буфер
+  // граней), маска теней и слой faces (освещённый цвет + маска неба). Рёбра:
+  // итоговый слой и по паре текстур у каждого компонента (round/poly/box).
   Renderer.prototype.ensureTextures = function () {
     var d = this.device, f = this.format;
 
     var dynNew = !this.texDyn || this.texDyn.width !== this.dynW || this.texDyn.height !== this.dynH;
-    var fullNew = !this.texFull || this.texFull.width !== this.fullW || this.texFull.height !== this.fullH;
 
     if (dynNew) {
-      var oldD = [this.texDyn, this.texTDyn, this.texWireDyn, this.texTWireDyn];
+      var oldD = [this.texAlbedo, this.texNormal, this.texShadow,
+        this.texDyn, this.texTDyn, this.texWireDyn, this.texTWireDyn];
       for (var a = 0; a < oldD.length; a++) { try { if (oldD[a]) oldD[a].destroy(); } catch (e) {} }
       for (var wa = 0; wa < WIRE_PARTS.length; wa++) {
         var capa = WIRE_CAP[WIRE_PARTS[wa]];
         var oldA = [this['tex' + capa + 'Dyn'], this['tex' + capa + 'ZDyn']];
         for (var ab = 0; ab < oldA.length; ab++) { try { if (oldA[ab]) oldA[ab].destroy(); } catch (e) {} }
       }
-      this.texDyn = tex(d, 'faces (dynamic): colour + mask', this.dynW, this.dynH, f);
+      // геометрический буфер граней (gbuf.wgsl) и маска теней (shadow.wgsl)
+      this.texAlbedo = tex(d, 'gbuf: albedo + sky mask', this.dynW, this.dynH, ALBEDO_FORMAT);
+      this.viewAlbedo = this.texAlbedo.createView();
+      this.texNormal = tex(d, 'gbuf: normal', this.dynW, this.dynH, NORMAL_FORMAT);
+      this.viewNormal = this.texNormal.createView();
+      this.texShadow = tex(d, 'shadow mask', this.dynW, this.dynH, SHADOW_FORMAT);
+      this.viewShadow = this.texShadow.createView();
+      this.texDyn = tex(d, 'faces: colour + sky mask', this.dynW, this.dynH, f);
       this.viewDyn = this.texDyn.createView();
-      this.texTDyn = tex(d, 'faces (dynamic): distances', this.dynW, this.dynH, this.distFormat);
+      this.texTDyn = tex(d, 'gbuf: distances', this.dynW, this.dynH, this.distFormat);
       this.viewTDyn = this.texTDyn.createView();
-      this.texWireDyn = tex(d, 'edges (dynamic): colour + mask', this.dynW, this.dynH, f);
+      this.texWireDyn = tex(d, 'edges: colour + mask', this.dynW, this.dynH, f);
       this.viewWireDyn = this.texWireDyn.createView();
-      this.texTWireDyn = tex(d, 'edges (dynamic): distances', this.dynW, this.dynH, this.distFormat);
+      this.texTWireDyn = tex(d, 'edges: distances', this.dynW, this.dynH, this.distFormat);
       this.viewTWireDyn = this.texTWireDyn.createView();
       for (var wi = 0; wi < WIRE_PARTS.length; wi++) {
         var parti = WIRE_PARTS[wi];
         var capi = WIRE_CAP[parti];
-        this['tex' + capi + 'Dyn'] = tex(d, 'wire ' + parti + ' (dynamic): colour + mask', this.dynW, this.dynH, f);
+        this['tex' + capi + 'Dyn'] = tex(d, 'wire ' + parti + ': colour + mask', this.dynW, this.dynH, f);
         this['view' + capi + 'Dyn'] = this['tex' + capi + 'Dyn'].createView();
-        this['tex' + capi + 'ZDyn'] = tex(d, 'wire ' + parti + ' (dynamic): distances', this.dynW, this.dynH, this.distFormat);
+        this['tex' + capi + 'ZDyn'] = tex(d, 'wire ' + parti + ': distances', this.dynW, this.dynH, this.distFormat);
         this['view' + capi + 'ZDyn'] = this['tex' + capi + 'ZDyn'].createView();
       }
     }
 
-    if (fullNew) {
-      var oldF = [this.texFull, this.texTFull, this.texWireFull, this.texTWireFull];
-      for (var b = 0; b < oldF.length; b++) { try { if (oldF[b]) oldF[b].destroy(); } catch (e) {} }
-      for (var wb = 0; wb < WIRE_PARTS.length; wb++) {
-        var capb = WIRE_CAP[WIRE_PARTS[wb]];
-        var oldB = [this['tex' + capb + 'Full'], this['tex' + capb + 'ZFull']];
-        for (var bb = 0; bb < oldB.length; bb++) { try { if (oldB[bb]) oldB[bb].destroy(); } catch (e) {} }
-      }
-      this.texFull = tex(d, 'faces (full): colour + mask', this.fullW, this.fullH, f);
-      this.viewFull = this.texFull.createView();
-      this.texTFull = tex(d, 'faces (full): distances', this.fullW, this.fullH, this.distFormat);
-      this.viewTFull = this.texTFull.createView();
-      this.texWireFull = tex(d, 'edges (full): colour + mask', this.fullW, this.fullH, f);
-      this.viewWireFull = this.texWireFull.createView();
-      this.texTWireFull = tex(d, 'edges (full): distances', this.fullW, this.fullH, this.distFormat);
-      this.viewTWireFull = this.texTWireFull.createView();
-      for (var wf = 0; wf < WIRE_PARTS.length; wf++) {
-        var partf = WIRE_PARTS[wf];
-        var capf = WIRE_CAP[partf];
-        this['tex' + capf + 'Full'] = tex(d, 'wire ' + partf + ' (full): colour + mask', this.fullW, this.fullH, f);
-        this['view' + capf + 'Full'] = this['tex' + capf + 'Full'].createView();
-        this['tex' + capf + 'ZFull'] = tex(d, 'wire ' + partf + ' (full): distances', this.fullW, this.fullH, this.distFormat);
-        this['view' + capf + 'ZFull'] = this['tex' + capf + 'ZFull'].createView();
-      }
-    }
-
-    // небо живёт в своей текстуре (см. render / renderFill): его размер зависит
-    // от того, что сейчас рисуется — кадр движения или полный кадр
-    if (dynNew || fullNew) this.rebuildGroups();
+    if (dynNew) this.rebuildGroups();
   };
 
   Renderer.prototype.rebuildGroups = function () {
@@ -1278,37 +1366,35 @@
     // на getBindGroupLayout у пустого пайплайна. Вернёмся сюда сами: как только
     // пайплайны есть, размер полотна ещё раз попросит сборку — init кончает uploadAll.
     if (!this.blitPipeline || !this.presentPipeline) return;
-    // текстуры кадров ещё не созданы (первый кадр жизни, resize не дошёл) —
+    // текстуры ещё не созданы (первый кадр жизни, resize не дошёл) —
     // тогда привязывать нечего и незачем: ensureTextures позовёт нас снова
-    if (!this.viewDyn || !this.viewFull || !this.viewWireDyn || !this.viewWireFull) return;
+    if (!this.viewDyn || !this.viewWireDyn || !this.viewAlbedo ||
+      !this.viewNormal || !this.viewShadow) return;
     if (!this.sampler || !this.uniformBuffer || !this.viewBuffer || !this.skyView) return;
     var d = this.device;
     var self = this;
 
-    // Сборка кадра: на каждый набор (малый/полный) своя группа — цвет граней,
-    // их z-буфер, цвет рёбер, их z-буфер, небо, значения кадра и параметры показа.
-    function presentGroup(fv, fzv, wv, wzv) {
-      return d.createBindGroup({
-        label: 'present',
-        layout: self.presentBGL,
-        entries: [
-          { binding: 0, resource: fv },
-          { binding: 1, resource: self.sampler },
-          { binding: 2, resource: self.skyView },
-          { binding: 3, resource: { buffer: self.uniformBuffer } },
-          { binding: 4, resource: fzv },
-          { binding: 5, resource: wv },
-          { binding: 6, resource: wzv },
-          { binding: 7, resource: { buffer: self.viewBuffer } }
-        ]
-      });
-    }
-    this.bgPresentDyn = presentGroup(this.viewDyn, this.viewTDyn, this.viewWireDyn, this.viewTWireDyn);
-    this.bgPresentFull = presentGroup(this.viewFull, this.viewTFull, this.viewWireFull, this.viewTWireFull);
+    // Сборка кадра: цвет граней, их z-буфер, цвет рёбер, их z-буфер, небо,
+    // значения кадра и параметры показа.
+    this.bgPresentDyn = d.createBindGroup({
+      label: 'present',
+      layout: self.presentBGL,
+      entries: [
+        { binding: 0, resource: self.viewDyn },
+        { binding: 1, resource: self.sampler },
+        { binding: 2, resource: self.skyView },
+        { binding: 3, resource: { buffer: self.uniformBuffer } },
+        { binding: 4, resource: self.viewTDyn },
+        { binding: 5, resource: self.viewWireDyn },
+        { binding: 6, resource: self.viewTWireDyn },
+        { binding: 7, resource: { buffer: self.viewBuffer } }
+      ]
+    });
 
-    // привязки прохода граней: в них входит картинка неба (дымка)
-    var sceneGroup = this.createSceneGroup();
-    if (sceneGroup) this.bindGroup = sceneGroup;
+    // привязки трёх проходов граней
+    this.gbufGroup = this.createGbufGroup();
+    this.shadowGroup = this.createShadowGroup();
+    this.lightGroup = this.createLightGroup();
     // привязки проходов рёбер: z-буфер граней у компонентов, текстуры компонентов у сборки
     this.refreshWireGroups();
   };
@@ -1321,13 +1407,14 @@
 
   // ---- модели ----------------------------------------------------------------
 
-  // Пересобрать группу привязок прохода тел: буфер может быть новым (вырос буфер моделей).
-  // Группа одна на все варианты — раскладка у них общая (sceneBGL).
+  // Пересобрать группы привязок проходов граней и рёбер: буфер модели мог
+  // вырасти (новый GPUBuffer) — старые группы смотрели бы на старый.
   Renderer.prototype.rebuildBindGroups = function () {
-    if (!this.sceneBGL) return;
-    var g = this.createSceneGroup();
-    if (g) this.bindGroup = g;
-    // группа линий держит тот же буфер моделей — он мог вырасти
+    if (!this.gbufBGL || !this.uniformBuffer) return;
+    this.gbufGroup = this.createGbufGroup();
+    this.shadowGroup = this.createShadowGroup();
+    this.lightGroup = this.createLightGroup();
+    // группы линий держат тот же буфер моделей — он мог вырасти
     if (this.viewTDyn) this.refreshWireGroups();
   };
 
@@ -1583,90 +1670,28 @@
 
   // ---- проходы ------------------------------------------------------------
 
-  // Проход граней (shaders/scene.wgsl) в заданные цели. resW/resH — размер слоя,
-  // по которому считаются лучи (кадр движения или полный). clear — чистить ли цели
-  // (первый кадр / первая плитка); scissor — прямоугольник плитки [x, y, w, h] или null.
-  // Пока шейдер печётся (pipelineFor → null), проход всё равно идёт: он чистит
-  // цели, а сборка кадра остаётся без граней (небо + рёбра) до готовности.
-  Renderer.prototype.drawScene = function (encoder, view, tView, resW, resH, clear, scissor) {
+  // Проходы граней: геометрия (gbuf) → тени (shadow) → свет (light).
+  // Пока пайплайны печутся (pipelineFor → null), слои граней чистятся:
+  // сборка видит пустой слой (небо + рёбра) до готовности.
+  Renderer.prototype.drawFaces = function (encoder) {
     if (!this.facesOn) return;
-    var pipe = this.pipelineFor();    // просит собрать шейдер, если его ещё нет
-
-    this.stampStage('scene', 0, encoder, null);
-    var sceneDesc = {
-      label: clear ? 'scene' : 'scene (tile)',
-      colorAttachments: [
-        {
-          view: view,
-          clearValue: FACE_CLEAR,
-          loadOp: clear ? 'clear' : 'load',
-          storeOp: 'store'
-        },
-        {
-          view: tView,
-          clearValue: { r: -1, g: 0, b: 0, a: 0 },
-          loadOp: clear ? 'clear' : 'load',
-          storeOp: 'store'
-        }
-      ]
-    };
-    var twScene = this.timingWrites('scene');
-    if (twScene) sceneDesc.timestampWrites = twScene;
-    var pass = encoder.beginRenderPass(sceneDesc);
-    this.stampStage('scene', 0, encoder, pass);
-    if (scissor) pass.setScissorRect(scissor[0], scissor[1], scissor[2], scissor[3]);
-    if (pipe && this.bindGroup) {
-      pass.setPipeline(pipe);
-      pass.setBindGroup(0, this.bindGroup);
-      pass.draw(3);
-    }
-    this.stampStage('scene', 1, encoder, pass);
-    pass.end();
-    this.stampStage('scene', 1, encoder, null);
+    var pipes = this.pipelineFor();    // просит собрать шейдеры, если их ещё нет
+    if (!pipes) { this.clearFaceLayers(encoder); return; }
+    this.drawGbuf(encoder, pipes);
+    this.drawShadow(encoder, pipes);
+    this.drawLight(encoder, pipes);
   };
 
-  // Проход одного компонента рёбер (shaders/wire_round.wgsl, wire_poly.wgsl,
-  // wire_box.wgsl) в СВОИ текстуры: свой кадр и свой z-буфер, читает z-буфер граней
-  // того же размера. set — 'dyn' | 'full'; scissor — плитка полного кадра (тогда
-  // цели не чистятся: плитка ложится на подложку). Выключенный компонент или ещё
-  // не собранный пайплайн дают пустые цели (кроме плиток: там остаётся подложка).
-  Renderer.prototype.drawWireComp = function (encoder, which, set, scissor) {
-    var cap = WIRE_CAP[which];
-    var suf = set === 'full' ? 'Full' : 'Dyn';
-    var colorView = this['view' + cap + suf];
-    var distView = this['view' + cap + 'Z' + suf];
-    if (!colorView || !distView) return;
-    if (!this.wireCompWanted(which)) {
-      if (!scissor) this.clearPair(encoder, colorView, distView, 'wire ' + which + ' (off)');
-      return;
-    }
-    if (!this.wirePipe[which]) {
-      this.addWirePass(which);             // собирается — этот кадр без этой компоненты
-      if (!scissor) this.clearPair(encoder, colorView, distView, 'wire ' + which + ' (waiting)');
-      return;
-    }
-    var full = set === 'full';
-    var groups = full ? this.wireCompGroupFull : this.wireCompGroupDyn;
-    var group = groups[which];
-    if (!group) { this.refreshWireGroups(); group = groups[which]; }
-    if (!group) return;
-    var stage = 'wire' + cap;
+  // один полноэкранный проход (общий код всех проходов): метки времени,
+  // описание целей, один вызов draw(3)
+  Renderer.prototype.fullPass = function (encoder, stage, label, pipe, group, attachments) {
     this.stampStage(stage, 0, encoder, null);
-    var desc = {
-      label: scissor ? 'wire ' + which + ' (tile)' : 'wire ' + which,
-      colorAttachments: [
-        { view: colorView, clearValue: WIRE_CLEAR,
-          loadOp: scissor ? 'load' : 'clear', storeOp: 'store' },
-        { view: distView, clearValue: { r: -1, g: 0, b: 0, a: 0 },
-          loadOp: scissor ? 'load' : 'clear', storeOp: 'store' }
-      ]
-    };
+    var desc = { label: label, colorAttachments: attachments };
     var tw = this.timingWrites(stage);
     if (tw) desc.timestampWrites = tw;
     var pass = encoder.beginRenderPass(desc);
     this.stampStage(stage, 0, encoder, pass);
-    if (scissor) pass.setScissorRect(scissor[0], scissor[1], scissor[2], scissor[3]);
-    pass.setPipeline(this.wirePipe[which]);
+    pass.setPipeline(pipe);
     pass.setBindGroup(0, group);
     pass.draw(3);
     this.stampStage(stage, 1, encoder, pass);
@@ -1674,48 +1699,97 @@
     this.stampStage(stage, 1, encoder, null);
   };
 
-  // Проход рёбер: три компонента (каждый в свои текстуры), затем сборка
-  // (shaders/wire_merge.wgsl) — она выбирает компонент с лучшим покрытием и пишет
-  // итоговый слой в СВОИ текстуры (wire/wireZ). set — 'dyn' | 'full';
-  // scissor — плитка полного кадра (цели не чистятся: плитка ложится на подложку).
-  Renderer.prototype.drawWire = function (encoder, set, scissor) {
-    if (!this.wantWires()) return;
-    var full = set === 'full';
-    var colorView = full ? this.viewWireFull : this.viewWireDyn;
-    var distView = full ? this.viewTWireFull : this.viewTWireDyn;
-    var i;
-    for (i = 0; i < WIRE_PARTS.length; i++) {
-      this.drawWireComp(encoder, WIRE_PARTS[i], set, scissor);
-    }
-    if (!this.wirePipe.merge) {
-      this.addWirePass('merge');           // собирается — итоговый слой пуст
-      if (!scissor) this.clearWire(encoder, colorView, distView);
+  // gbuf: три цели — albedo (цвет + маска неба), нормаль, расстояние (= z-буфер граней)
+  Renderer.prototype.drawGbuf = function (encoder, pipes) {
+    if (!this.gbufGroup) this.rebuildGroups();
+    if (!this.gbufGroup || !this.viewAlbedo || !this.viewNormal || !this.viewTDyn) return;
+    this.fullPass(encoder, 'gbuf', 'gbuf', pipes.gbuf, this.gbufGroup, [
+      { view: this.viewAlbedo, clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: 'clear', storeOp: 'store' },
+      { view: this.viewNormal, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' },
+      { view: this.viewTDyn, clearValue: { r: -1, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' }
+    ]);
+  };
+
+  // shadow: маска теней по нормали и расстоянию (1 — свет проходит, 0 — тень)
+  Renderer.prototype.drawShadow = function (encoder, pipes) {
+    if (!this.shadowGroup) this.rebuildGroups();
+    if (!this.shadowGroup || !this.viewShadow) return;
+    this.fullPass(encoder, 'shadow', 'shadow', pipes.shadow, this.shadowGroup, [
+      { view: this.viewShadow, clearValue: { r: 1, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' }
+    ]);
+  };
+
+  // light: свет и дымка в слой граней (faces: освещённый цвет + маска неба)
+  Renderer.prototype.drawLight = function (encoder, pipes) {
+    if (!this.lightGroup) this.rebuildGroups();
+    if (!this.lightGroup || !this.viewDyn) return;
+    this.fullPass(encoder, 'light', 'light', pipes.light, this.lightGroup, [
+      { view: this.viewDyn, clearValue: FACE_CLEAR, loadOp: 'clear', storeOp: 'store' }
+    ]);
+  };
+
+  // пустые слои граней (пока шейдеры печутся или не собрались): сборка видит
+  // «здесь небо», а проход рёбер не берёт расстояния от прошлого кадра
+  Renderer.prototype.clearFaceLayers = function (encoder) {
+    if (!this.viewDyn || !this.viewTDyn) return;
+    var att = [
+      { view: this.viewDyn, clearValue: FACE_CLEAR, loadOp: 'clear', storeOp: 'store' },
+      { view: this.viewTDyn, clearValue: { r: -1, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' }
+    ];
+    if (this.viewAlbedo) att.push({ view: this.viewAlbedo, clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: 'clear', storeOp: 'store' });
+    if (this.viewNormal) att.push({ view: this.viewNormal, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' });
+    if (this.viewShadow) att.push({ view: this.viewShadow, clearValue: { r: 1, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' });
+    var pass = encoder.beginRenderPass({ label: 'faces (empty)', colorAttachments: att });
+    pass.end();
+  };
+
+  // Проход одного компонента рёбер (shaders/wire_round.wgsl, wire_poly.wgsl,
+  // wire_box.wgsl) в СВОИ текстуры: свой кадр и свой z-буфер, читает z-буфер граней.
+  // Выключенный компонент или ещё не собранный пайплайн дают пустые цели.
+  Renderer.prototype.drawWireComp = function (encoder, which) {
+    var cap = WIRE_CAP[which];
+    var colorView = this['view' + cap + 'Dyn'];
+    var distView = this['view' + cap + 'ZDyn'];
+    if (!colorView || !distView) return;
+    if (!this.wireCompWanted(which)) {
+      this.clearPair(encoder, colorView, distView, 'wire ' + which + ' (off)');
       return;
     }
-    var group = full ? this.wireMergeGroupFull : this.wireMergeGroupDyn;
-    if (!group) { this.refreshWireGroups(); group = full ? this.wireMergeGroupFull : this.wireMergeGroupDyn; }
+    if (!this.wirePipe[which]) {
+      this.addWirePass(which);             // собирается — этот кадр без этой компоненты
+      this.clearPair(encoder, colorView, distView, 'wire ' + which + ' (waiting)');
+      return;
+    }
+    var group = this.wireCompGroupDyn[which];
+    if (!group) { this.refreshWireGroups(); group = this.wireCompGroupDyn[which]; }
     if (!group) return;
-    this.stampStage('wireMerge', 0, encoder, null);
-    var desc = {
-      label: scissor ? 'wire merge (tile)' : 'wire merge',
-      colorAttachments: [
-        { view: colorView, clearValue: WIRE_CLEAR,
-          loadOp: scissor ? 'load' : 'clear', storeOp: 'store' },
-        { view: distView, clearValue: { r: -1, g: 0, b: 0, a: 0 },
-          loadOp: scissor ? 'load' : 'clear', storeOp: 'store' }
-      ]
-    };
-    var twMerge = this.timingWrites('wireMerge');
-    if (twMerge) desc.timestampWrites = twMerge;
-    var pass = encoder.beginRenderPass(desc);
-    this.stampStage('wireMerge', 0, encoder, pass);
-    if (scissor) pass.setScissorRect(scissor[0], scissor[1], scissor[2], scissor[3]);
-    pass.setPipeline(this.wirePipe.merge);
-    pass.setBindGroup(0, group);
-    pass.draw(3);
-    this.stampStage('wireMerge', 1, encoder, pass);
-    pass.end();
-    this.stampStage('wireMerge', 1, encoder, null);
+    this.fullPass(encoder, 'wire' + cap, 'wire ' + which, this.wirePipe[which], group, [
+      { view: colorView, clearValue: WIRE_CLEAR, loadOp: 'clear', storeOp: 'store' },
+      { view: distView, clearValue: { r: -1, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' }
+    ]);
+  };
+
+  // Проход рёбер: три компонента (каждый в свои текстуры), затем сборка
+  // (shaders/wire_merge.wgsl) — она выбирает компонент с лучшим покрытием и пишет
+  // итоговый слой в СВОИ текстуры (wire/wireZ).
+  Renderer.prototype.drawWire = function (encoder) {
+    if (!this.wantWires()) return;
+    var colorView = this.viewWireDyn;
+    var distView = this.viewTWireDyn;
+    var i;
+    for (i = 0; i < WIRE_PARTS.length; i++) this.drawWireComp(encoder, WIRE_PARTS[i]);
+    if (!this.wirePipe.merge) {
+      this.addWirePass('merge');           // собирается — итоговый слой пуст
+      this.clearWire(encoder, colorView, distView);
+      return;
+    }
+    var group = this.wireMergeGroupDyn;
+    if (!group) { this.refreshWireGroups(); group = this.wireMergeGroupDyn; }
+    if (!group) return;
+    this.fullPass(encoder, 'wireMerge', 'wire merge', this.wirePipe.merge, group, [
+      { view: colorView, clearValue: WIRE_CLEAR, loadOp: 'clear', storeOp: 'store' },
+      { view: distView, clearValue: { r: -1, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' }
+    ]);
   };
 
   // пустые цели слоя (пара «цвет+маска, расстояния»): пока шейдер собирается,
@@ -1753,44 +1827,6 @@
   Renderer.prototype.wantWires = function () {
     return this.wireCompWanted('round') || this.wireCompWanted('poly') ||
       this.wireCompWanted('box');
-  };
-
-  // копия цветной текстуры в другую (подложка полного кадра на паузе)
-  Renderer.prototype.copyColor = function (encoder, srcView, dstView) {
-    var bg = this.device.createBindGroup({
-      label: 'copy colour', layout: this.copyBGL,
-      entries: [
-        { binding: 0, resource: srcView },
-        { binding: 1, resource: this.sampler }
-      ]
-    });
-    var pass = encoder.beginRenderPass({
-      label: 'copy colour',
-      colorAttachments: [{ view: dstView, clearValue: CLEAR, loadOp: 'clear', storeOp: 'store' }]
-    });
-    pass.setPipeline(this.blitPipeline);
-    pass.setBindGroup(0, bg);
-    pass.draw(3);
-    pass.end();
-  };
-
-  // копия буфера расстояний (r32float → r32float, ближайший пиксель)
-  Renderer.prototype.copyDepth = function (encoder, srcView, dstView) {
-    var bg = this.device.createBindGroup({
-      label: 'copy depth', layout: this.copyDepthBGL,
-      entries: [{ binding: 4, resource: srcView }]
-    });
-    var pass = encoder.beginRenderPass({
-      label: 'copy depth',
-      colorAttachments: [{
-        view: dstView, clearValue: { r: -1, g: 0, b: 0, a: 0 },
-        loadOp: 'clear', storeOp: 'store'
-      }]
-    });
-    pass.setPipeline(this.copyDepthPipeline);
-    pass.setBindGroup(0, bg);
-    pass.draw(3);
-    pass.end();
   };
 
   // Экран: сборка кадра (или только небо) на полотно страницы.
@@ -1873,7 +1909,6 @@
   };
 
   // Экран: составной кадр (грани + рёбра + небо) в полотно страницы.
-  // which — какой набор слоёв на экране: 'dyn' (кадр движения) или 'full' (пауза).
   Renderer.prototype.present = function (encoder, group, which) {
     this.shown = which || 'dyn';
     this.screenSet = which || 'dyn';
@@ -1905,8 +1940,8 @@
     this.frameNo += 1;
   };
 
-  // кадр движения: грани — в малый набор текстур (свой цвет и свой z-буфер),
-  // рёбра — в свой малый набор по z-буферу граней, небо — если устарело,
+  // кадр движения: грани — в свой набор текстур (gbuf → shadow → light),
+  // рёбра — в свой набор по z-буферу граней, небо — если устарело,
   // затем сборка слоёв на экран.
   Renderer.prototype.render = function () {
     this.ensureTextures();
@@ -1915,76 +1950,16 @@
     var encoder = this.device.createCommandEncoder({ label: 'frame' });
     this.timingBegin(encoder);
     if (this.skyKey !== this.skyKeyNow()) this.drawSky(encoder);
-    this.drawScene(encoder, this.viewDyn, this.viewTDyn, this.dynW, this.dynH, true, null);
-    this.drawWire(encoder, 'dyn', null);
+    this.drawFaces(encoder);
+    this.drawWire(encoder);
     this.present(encoder, this.bgPresentDyn, 'dyn');
     this.submit(encoder);
   };
 
-  // Наполнение полного кадра (пауза): полный кадр рисуется ПЛИТКАМИ прямо в полном
-  // разрешении — одна плитка за кадр (setScissorRect). Плитки идут по кадру регион
-  // за регионом, и текстура копит результат МЕЖДУ КАДРАМИ: к последней плитке кадр
-  // собран целиком в полном разрешении, без слияний и без вторых копий.
-  // step — число плиток в сторону (1 — весь кадр одним проходом), k — номер плитки.
-  Renderer.prototype.renderFill = function (step, k) {
-    this.ensureTextures();
-    this.ensureSky(this.fullW, this.fullH);
-    this.setParams(this.fullW, this.fullH);
-    var n = Math.max(1, Math.round(step || 1));
-    var encoder = this.device.createCommandEncoder({ label: 'fill' });
-    this.timingBegin(encoder);
-    if (this.skyKey !== this.skyKeyNow()) this.drawSky(encoder);
-
-    if (n === 1) {
-      // весь кадр за один проход — плитки не нужны
-      this.drawScene(encoder, this.viewFull, this.viewTFull, this.fullW, this.fullH, true, null);
-      this.drawWire(encoder, 'full', null);
-      this.present(encoder, this.bgPresentFull, 'full');
-      this.submit(encoder);
-      return;
-    }
-
-    if (k === 0) {
-      // подложка: кадр движения растягивается в полные текстуры. Пока плитки
-      // дорисовывают кадр, на экране полная (но мягкая) картинка, а не прошлый кадр.
-      if (this.facesOn) {
-        this.copyColor(encoder, this.viewDyn, this.viewFull);
-        this.copyDepth(encoder, this.viewTDyn, this.viewTFull);
-      }
-      if (this.wantWires()) {
-        this.copyColor(encoder, this.viewWireDyn, this.viewWireFull);
-        this.copyDepth(encoder, this.viewTWireDyn, this.viewTWireFull);
-        for (var wc = 0; wc < WIRE_PARTS.length; wc++) {
-          var cap = WIRE_CAP[WIRE_PARTS[wc]];
-          this.copyColor(encoder, this['view' + cap + 'Dyn'], this['view' + cap + 'Full']);
-          this.copyDepth(encoder, this['view' + cap + 'ZDyn'], this['view' + cap + 'ZFull']);
-        }
-      }
-    }
-
-    var tx = k % n;
-    var ty = Math.floor(k / n);
-    var x0 = Math.floor(tx * this.fullW / n);
-    var x1 = Math.floor((tx + 1) * this.fullW / n);
-    var y0 = Math.floor(ty * this.fullH / n);
-    var y1 = Math.floor((ty + 1) * this.fullH / n);
-    var rect = [x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0)];
-
-    this.drawScene(encoder, this.viewFull, this.viewTFull, this.fullW, this.fullH, false, rect);
-    this.drawWire(encoder, 'full', rect);
-    this.present(encoder, this.bgPresentFull, 'full');
-    this.submit(encoder);
-  };
-
-  // сколько плиток в сторону: шаг известен заранее — под него ничего не пересоздаётся
-  Renderer.prototype.beginFill = function (step) {
-    this.fillStep = Math.max(1, Math.round(step || 1));
-    this.ensureTextures();
-  };
-
   // ---- промежуточные текстуры: показать, ничего не перерисовывая -------------
   // У каждого прохода своя текстура (см. шапку файла): небо, кадр движения,
-  // два полных кадра, проход наполнения и три буфера расстояний.
+  // геометрический буфер (albedo, нормаль, расстояние), маска теней и буферы
+  // расстояний рёбер.
   //
   // Сцена НЕ считается заново: текстуры копируются в буфер (copyTextureToBuffer)
   // и раскладываются по пикселям на процессоре — это чтение уже нарисованного,
@@ -2001,7 +1976,8 @@
   //
   // kind:
   //   color — цвет кадра (rgb, предумноженный на маску неба);
-  //   mask  — маска неба из того же кадра (альфа-канал, серым);
+  //   mask  — маска (r8unorm, серым): тень или маска неба;
+  //   normal — нормаль (rgba16float): показ картой нормалей 0.5 + 0.5·n;
   //   depth — расстояние в метрах (r32float): цвета у числа нет, панель
   //           раскрашивает его градиентом «близко — жёлтое, далеко — синее»,
   //           а небо (−1) — ровным серым.
@@ -2029,6 +2005,16 @@
     out[o + 3] = 255;
   }
 
+  // полуточность (float16, формат rgba16float) → число: карта нормалей в узле схемы
+  function halfVal(h) {
+    var s = (h & 0x8000) ? -1 : 1;
+    var e = (h >> 10) & 0x1f;
+    var f = h & 0x3ff;
+    if (e === 0) return s * Math.pow(2, -14) * (f / 1024);
+    if (e === 31) return f ? NaN : s * Infinity;
+    return s * Math.pow(2, e - 15) * (1 + f / 1024);
+  }
+
   // что вообще есть в текстурах: id, надпись, откуда брать, как читать.
   // by — файл шейдера, который сюда пишет: по нему видно, чья это картинка.
   // Список НЕЗАВИСИМ от схемы в панели (js/ui/textures.js → NODES): схема его
@@ -2037,10 +2023,21 @@
     return [
       { id: 'sky', label: 'game-engine.texSky', fb: 'sky texture', by: 'sky.wgsl',
         tex: 'skyTex', kind: 'color', upd: 'ondemand' },
-      { id: 'faces', label: 'game-engine.texFaces', fb: 'faces: colour + sky mask (moving frame)', by: 'scene.wgsl',
-        tex: 'texDyn', kind: 'color', upd: 'frame' },
-      { id: 'facesZ', label: 'game-engine.texFacesZ', fb: 'faces: distance, z-buffer (moving frame)', by: 'scene.wgsl',
+      { id: 'albedo', label: 'game-engine.texAlbedo',
+        fb: 'gbuf: albedo + sky mask (moving frame)', by: 'gbuf.wgsl',
+        tex: 'texAlbedo', kind: 'color', upd: 'frame' },
+      { id: 'normal', label: 'game-engine.texNormal',
+        fb: 'gbuf: world normal (moving frame)', by: 'gbuf.wgsl',
+        tex: 'texNormal', kind: 'normal', upd: 'frame' },
+      { id: 'facesZ', label: 'game-engine.texFacesZ',
+        fb: 'gbuf: distance, z-buffer (moving frame)', by: 'gbuf.wgsl',
         tex: 'texTDyn', kind: 'depth', upd: 'frame' },
+      { id: 'shadow', label: 'game-engine.texShadow',
+        fb: 'shadow mask: 1 lit, 0 in shadow (moving frame)', by: 'shadow.wgsl',
+        tex: 'texShadow', kind: 'mask', upd: 'frame' },
+      { id: 'faces', label: 'game-engine.texFaces',
+        fb: 'faces: lit colour + sky mask (moving frame)', by: 'light.wgsl',
+        tex: 'texDyn', kind: 'color', upd: 'frame' },
       { id: 'wireRound', label: 'game-engine.texWireRound',
         fb: 'curved lines: colour x cover + sky mask (moving frame)', by: 'wire_round.wgsl',
         tex: 'texRoundDyn', kind: 'color', upd: 'frame' },
@@ -2062,33 +2059,7 @@
       { id: 'wire', label: 'game-engine.texWire', fb: 'edges: colour x cover + sky mask (moving frame)', by: 'wire_merge.wgsl',
         tex: 'texWireDyn', kind: 'color', upd: 'frame' },
       { id: 'wireZ', label: 'game-engine.texWireZ', fb: 'edges: distance, z-buffer (moving frame)', by: 'wire_merge.wgsl',
-        tex: 'texTWireDyn', kind: 'depth', upd: 'frame' },
-      { id: 'facesFull', label: 'game-engine.texFacesFull', fb: 'faces: colour + sky mask (full frame, pause)', by: 'scene.wgsl',
-        tex: 'texFull', kind: 'color', upd: 'tiles' },
-      { id: 'facesZFull', label: 'game-engine.texFacesZFull', fb: 'faces: distance, z-buffer (full frame)', by: 'scene.wgsl',
-        tex: 'texTFull', kind: 'depth', upd: 'tiles' },
-      { id: 'wireRoundFull', label: 'game-engine.texWireRoundFull',
-        fb: 'curved lines: colour x cover + sky mask (full frame)', by: 'wire_round.wgsl',
-        tex: 'texRoundFull', kind: 'color', upd: 'tiles' },
-      { id: 'wireRoundZFull', label: 'game-engine.texWireRoundZFull',
-        fb: 'curved lines: distance, z-buffer (full frame)', by: 'wire_round.wgsl',
-        tex: 'texRoundZFull', kind: 'depth', upd: 'tiles' },
-      { id: 'wirePolyFull', label: 'game-engine.texWirePolyFull',
-        fb: 'polygons: colour x cover + sky mask (full frame)', by: 'wire_poly.wgsl',
-        tex: 'texPolyFull', kind: 'color', upd: 'tiles' },
-      { id: 'wirePolyZFull', label: 'game-engine.texWirePolyZFull',
-        fb: 'polygons: distance, z-buffer (full frame)', by: 'wire_poly.wgsl',
-        tex: 'texPolyZFull', kind: 'depth', upd: 'tiles' },
-      { id: 'wireBoxFull', label: 'game-engine.texWireBoxFull',
-        fb: 'boxes: colour x cover + sky mask (full frame)', by: 'wire_box.wgsl',
-        tex: 'texBoxFull', kind: 'color', upd: 'tiles' },
-      { id: 'wireBoxZFull', label: 'game-engine.texWireBoxZFull',
-        fb: 'boxes: distance, z-buffer (full frame)', by: 'wire_box.wgsl',
-        tex: 'texBoxZFull', kind: 'depth', upd: 'tiles' },
-      { id: 'wireFull', label: 'game-engine.texWireFull', fb: 'edges: colour x cover + sky mask (full frame)', by: 'wire_merge.wgsl',
-        tex: 'texWireFull', kind: 'color', upd: 'tiles' },
-      { id: 'wireZFull', label: 'game-engine.texWireZFull', fb: 'edges: distance, z-buffer (full frame)', by: 'wire_merge.wgsl',
-        tex: 'texTWireFull', kind: 'depth', upd: 'tiles' }
+        tex: 'texTWireDyn', kind: 'depth', upd: 'frame' }
     ];
   };
 
@@ -2158,7 +2129,7 @@
     var list = [
       { id: 'prim', buffer: 'primBuffer', bytes: size(this.primBuffer),
         label: 'game-engine.bufPrim', fb: 'primitives · storage',
-        role: 'game-engine.bufPrimRole', roleFb: 'binding 1 · read by scene.wgsl and wire_*.wgsl',
+        role: 'game-engine.bufPrimRole', roleFb: 'binding 1 · read by gbuf.wgsl, shadow.wgsl and wire_*.wgsl',
         items: [
           { key: 'game-engine.bufPrim1', fb: 'one primitive = 8 vec4 (128 B)' },
           { key: 'game-engine.bufPrim2', fb: 'kind: sphere, box, cone, cylinder, plane, rect, model' },
@@ -2167,7 +2138,7 @@
         ] },
       { id: 'csg', buffer: 'csgBuffer', bytes: size(this.csgBuffer),
         label: 'game-engine.bufCsg', fb: 'csg · storage',
-        role: 'game-engine.bufCsgRole', roleFb: 'binding 2 · read by scene.wgsl',
+        role: 'game-engine.bufCsgRole', roleFb: 'binding 2 · read by gbuf.wgsl and shadow.wgsl',
         items: [
           { key: 'game-engine.bufCsg1', fb: 'flat postfix boolean program' },
           { key: 'game-engine.bufCsg2', fb: 'instruction = 2 u32 (8 B): op and argument' },
@@ -2175,7 +2146,7 @@
         ] },
       { id: 'models', buffer: 'modelsBuffer', bytes: size(this.modelsBuffer),
         label: 'game-engine.bufModels', fb: 'models · storage',
-        role: 'game-engine.bufModelsRole', roleFb: 'binding 3 · read by scene.wgsl and wire_*.wgsl',
+        role: 'game-engine.bufModelsRole', roleFb: 'binding 3 · read by gbuf.wgsl, shadow.wgsl and wire_*.wgsl',
         items: [
           { key: 'game-engine.bufModels1', fb: 'headers of 255 models: 2 vec4 each' },
           { key: 'game-engine.bufModels2', fb: 'vertices (pos, normal), triangle indices, BVH nodes' },
@@ -2183,7 +2154,7 @@
         ] },
       { id: 'wires', buffer: 'wireBuffer', bytes: size(this.wireBuffer),
         label: 'game-engine.bufWires', fb: 'wires · storage',
-        role: 'game-engine.bufWiresRole', roleFb: 'binding 4 · read by scene.wgsl and wire_*.wgsl',
+        role: 'game-engine.bufWiresRole', roleFb: 'binding 4 · read by wire_*.wgsl',
         items: [
           { key: 'game-engine.bufWires1', fb: 'debug wireframe overlays: 1024 records × 96 B' },
           { key: 'game-engine.bufWires2', fb: 'kind and width in px, centre and radius' },
@@ -2191,7 +2162,7 @@
         ] },
       { id: 'nodes', buffer: 'nodeBuffer', bytes: size(this.nodeBuffer),
         label: 'game-engine.bufNodes', fb: 'tree nodes · storage',
-        role: 'game-engine.bufNodesRole', roleFb: 'binding 5 · read by scene.wgsl and wire_*.wgsl',
+        role: 'game-engine.bufNodesRole', roleFb: 'binding 5 · read by gbuf.wgsl and shadow.wgsl',
         items: [
           { key: 'game-engine.bufNodes1', fb: 'box tree: 2 vec4 per node' },
           { key: 'game-engine.bufNodes2', fb: 'node origin (relative to scene start) + depth' },
@@ -2199,7 +2170,7 @@
         ] },
       { id: 'nodeAux', buffer: 'nodeAuxBuffer', bytes: size(this.nodeAuxBuffer),
         label: 'game-engine.bufNodeAux', fb: 'tree aux · storage',
-        role: 'game-engine.bufNodeAuxRole', roleFb: 'binding 6 · read by scene.wgsl and wire_*.wgsl',
+        role: 'game-engine.bufNodeAuxRole', roleFb: 'binding 6 · read by gbuf.wgsl and shadow.wgsl',
         items: [
           { key: 'game-engine.bufNodeAux1', fb: 'children: base and count' },
           { key: 'game-engine.bufNodeAux2', fb: 'CSG program: base and length' },
@@ -2224,7 +2195,7 @@
         label: 'game-engine.bufService', fb: 'service · staging',
         role: 'game-engine.bufServiceRole', roleFb: 'no bindings: timestamps and preview readback',
         items: [
-          { key: 'game-engine.bufService1', fb: 'timestamps: 10 marks, resolve + read (80 B each)' },
+          { key: 'game-engine.bufService1', fb: 'timestamps: 20 marks, resolve + read (168 B each)' },
           { key: 'game-engine.bufService2', fb: 'preview readback (only while this panel is open)' }
         ] }
     ];
@@ -2276,10 +2247,11 @@
       var t = this[s.tex];
       if (!t) continue;
       var step = Math.max(1, Math.ceil(t.width / PREVIEW_W));
-      var bpr = Math.ceil(t.width * 4 / 256) * 256;   // строки выравниваются на 256 Б
+      var bpp = TEX_BPP[t.format] || 4;                  // байт на пиксель формата текстуры
+      var bpr = Math.ceil(t.width * bpp / 256) * 256;   // строки выравниваются на 256 Б
       var rows = Math.max(1, Math.ceil(t.height / step));
       var e = { tex: t, w: t.width, h: t.height, step: step, bpr: bpr, rows: rows,
-        fmt: t.format, base: 0, bytes: bpr * rows };
+        bpp: bpp, fmt: t.format, base: 0, bytes: bpr * rows };
       s._e = e;
       texs.push(e);
     }
@@ -2388,6 +2360,38 @@
             }
           }
         }
+      } else if (src.kind === 'normal') {
+        // нормаль хранится в rgba16float (четыре полуточности на пиксель): в узел
+        // схемы она идёт обычной картой нормалей 0.5 + 0.5·n
+        var rawU16 = new Uint16Array(raw.buffer, raw.byteOffset, raw.byteLength >> 1);
+        var anyN = false;
+        for (var y3 = 0; y3 < oh; y3++) {
+          var off3 = (base + y3 * bpr) >> 1;
+          for (var x3 = 0; x3 < ow; x3++) {
+            var o3 = off3 + Math.min(w - 1, x3 * step) * 4;
+            var nx = halfVal(rawU16[o3]), ny = halfVal(rawU16[o3 + 1]), nz = halfVal(rawU16[o3 + 2]);
+            var q3 = (y3 * ow + x3) * 4;
+            if (!anyN && (nx !== 0 || ny !== 0 || nz !== 0)) anyN = true;
+            pix[q3] = (nx * 0.5 + 0.5) * 255;
+            pix[q3 + 1] = (ny * 0.5 + 0.5) * 255;
+            pix[q3 + 2] = (nz * 0.5 + 0.5) * 255;
+            pix[q3 + 3] = 255;
+          }
+        }
+        empty = !anyN;
+      } else if (src.kind === 'mask') {
+        // маска r8unorm (тень): один байт на пиксель, серым
+        var anyM = false;
+        for (var y4 = 0; y4 < oh; y4++) {
+          var off4 = base + y4 * bpr;
+          for (var x4 = 0; x4 < ow; x4++) {
+            var c4 = raw[off4 + Math.min(w - 1, x4 * step)];
+            var q4 = (y4 * ow + x4) * 4;
+            if (c4 !== 0) anyM = true;
+            pix[q4] = c4; pix[q4 + 1] = c4; pix[q4 + 2] = c4; pix[q4 + 3] = 255;
+          }
+        }
+        empty = !anyM;
       } else {
         // Цветные кадры. Пустая (только что созданная) текстура — сплошные нули:
         // проход сюда ещё не писал, и это видно в подписи, а не чёрным узлом без слов.
@@ -2403,11 +2407,7 @@
             var bb = bgra ? c0 : c2;
             if (!any && (c0 | c1 | c2 | c3) !== 0) any = true;
             mask[y2 * ow + x2] = c3;
-            if (src.kind === 'mask') {
-              pix[q] = c3; pix[q + 1] = c3; pix[q + 2] = c3; pix[q + 3] = 255;
-            } else {
-              pix[q] = rr; pix[q + 1] = c1; pix[q + 2] = bb; pix[q + 3] = 255;
-            }
+            pix[q] = rr; pix[q + 1] = c1; pix[q + 2] = bb; pix[q + 3] = 255;
           }
         }
         empty = !any;
@@ -2425,8 +2425,7 @@
 
     // Экран: сборка по той же формуле, что в shaders/blit.wgsl → fs_present:
     // грани поверх неба по своей маске, рёбра поверх них — по своему z-буферу
-    // против z-буфера граней, мягкий край линии — по её маске. Набор слоёв —
-    // тот, что сейчас на экране (кадр движения или полный кадр на паузе).
+    // против z-буфера граней, мягкий край линии — по её маске.
     var flags = this.paramsU32[35] | 0;
     var through = (flags & 64) !== 0;
     var shown = this.screenSet || 'dyn';
@@ -2437,15 +2436,10 @@
       ((flags & 512) !== 0 && (flags & 20) !== 0));
     var gain = Math.max(this.params[36] || 1, 0.05);
     var fovTan = this.params[40] || 0.7;
-    var full = shown === 'full';
-    var fKey = full ? 'facesFull' : 'faces';
-    var fzKey = full ? 'facesZFull' : 'facesZ';
-    var wKey = full ? 'wireFull' : 'wire';
-    var wzKey = full ? 'wireZFull' : 'wireZ';
-    var gf = facesOn ? got[fKey] : null;
-    var gfz = facesOn ? got[fzKey] : null;
-    var gw = wireOn ? got[wKey] : null;
-    var gwz = wireOn ? got[wzKey] : null;
+    var gf = facesOn ? got.faces : null;
+    var gfz = facesOn ? got.facesZ : null;
+    var gw = wireOn ? got.wire : null;
+    var gwz = wireOn ? got.wireZ : null;
     var sky = got.sky;
     if (sky) {
       function idxOf(g, u, v) {
