@@ -48,7 +48,7 @@
   // Версия ЭТОГО файла. Поднимается вместе с app.json: страница сравнивает её
   // с версией на сервере и, если они разные, значит в браузере остался старый
   // код из кеша — тогда кеш чистится и страница перезагружается сама (syncBuild).
-  var BUILD = '1.51.0';
+  var BUILD = '1.52.0';
 
   // какие старые ползунки переехали в сцену-стенд при миграции
   var LEGACY_SCENE_KEYS = ['sunHeight', 'speed', 'exposure'];
@@ -258,6 +258,12 @@
           if (gd) gparts.push(gnames[gi][1] + ' ' + Math.round(gd.share) + '%');
         }
         if (gparts.length) gsText = ' · gpu stages ' + gparts.join(' · ');
+        // счётчики растеризатора: сколько вызовов draw, треугольников и линий за кадр
+        var rs = renderer.rasterStats;
+        if (rs && rs.models) {
+          gsText += ' · rast ' + rs.calls + ' calls · ' + short(rs.tris) + ' tri · ' +
+            short(rs.edges) + ' line';
+        }
       }
       var occ = s.occ > 0 ? Math.round(s.occ) + '%' : '—';
       var state = mode === 'static' ? ' · idle' : '';

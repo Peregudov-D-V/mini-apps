@@ -181,6 +181,13 @@ game-engine.tfRasterWirePass	rasterizer: model edges as screen quads into own co
 game-engine.facesRasterOn	faces: rasterizer	грани: растеризатор
 game-engine.facesRayOn	faces: ray cast	грани: рейкаст
 game-engine.edgesRasterOn	model edges: rasterizer	рёбра моделей: растеризатор
+game-engine.tfRasterStat	rasterizer per frame	растеризатор за кадр
+game-engine.stRastModels	models	моделей
+game-engine.stRastInst	instances	экземпляров
+game-engine.stRastCalls	draw calls	draw-вызовов
+game-engine.stRastTris	triangles	треугольников
+game-engine.stRastEdges	edge lines	рёбер-линий
+game-engine.stRastVerts	vertices	вершин
 game-engine.tfWireRoundPass	curved lines: rings and silhouettes of spheres and bodies of revolution	закруглённые линии: кольца и силуэты сфер и тел вращения
 game-engine.tfWirePolyPass	polygons: cubes, rectangles, mesh edges	полигоны: кубы, прямоугольники, рёбра сеток
 game-engine.tfWireBoxPass	boxes: scene tree boxes and model BVH boxes	коробки: коробки дерева сцены и сетка BVH модели

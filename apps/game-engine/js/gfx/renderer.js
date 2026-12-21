@@ -223,6 +223,9 @@
     this.rasterBaking = false;
     this.rasterBGL = null; this.rasterLayout = null; this.rasterGroup = null;
     this.modelInfo = {};           // id модели -> { tris, edges, size }
+    // счётчики растеризатора за кадр (что уходит в draw): модельки, экземпляры,
+    // вызовы draw (треугольники + рёбра), треугольники, рёбра-линии, вершины
+    this.rasterStats = { models: 0, instances: 0, calls: 0, tris: 0, edges: 0, verts: 0 };
     this.distFormat = 'r32float';
 
     // небо отдельным проходом (shaders/sky.wgsl): своя текстура того же размера,
@@ -1867,6 +1870,17 @@
     if (k > list.length) k = list.length;        // буфер списка — WIRE_MAX записей
     this.rasterListCount = k;
     this.rasterGroups = groups;
+    // счётчики для схемы и отладочной строки: что реально уходит в draw за кадр
+    var st = { models: groups.length, instances: 0, calls: 0, tris: 0, edges: 0, verts: 0 };
+    for (var si = 0; si < groups.length; si++) {
+      var sg = groups[si];
+      st.instances += sg.count;
+      st.calls += 2;                             // один draw на треугольники, один на рёбра
+      st.tris += (sg.tris | 0) * sg.count;
+      st.edges += (sg.edges | 0) * sg.count;
+    }
+    st.verts = st.tris * 3 + st.edges * 6;       // 3 вершины на треугольник, 6 на ребро-квад
+    this.rasterStats = st;
   };
 
   // значения и примитивы уходят на GPU вместе: сцена меняется между кадрами

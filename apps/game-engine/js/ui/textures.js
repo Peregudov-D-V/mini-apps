@@ -83,6 +83,9 @@
   //   tex  — текстура (id совпадает с id в renderer.previewSources);
   //   buf  — буфер GPU (id совпадает с id в renderer.bufferSources): список
   //          данных и размер вместо картинки;
+  //   stat — блок-счётчик растеризатора: сколько моделей, экземпляров, вызовов draw,
+  //          треугольников, рёбер-линий и вершин уходит в draw за кадр
+  //          (renderer.rasterStats); картинки и связей у него нет;
   //   screen — экран, финальный рендер.
   // col/row — место в сетке; связей здесь нет, они выводятся из LINKS.
   var NODES = [
@@ -112,6 +115,7 @@
       ] },
     { id: 'rasterWireP', kind: 'pass', col: 2, row: 2, label: 'wire_raster.wgsl', bake: 'raster', stage: 'rasterEdge',
       role: 'game-engine.tfRasterWirePass', roleFb: 'rasterizer: model edges as screen quads into own colour and distance' },
+    { id: 'rasterStat', kind: 'stat', col: 2, row: 3 },
     // столбец 3: проходы граней шага 1 — геометрия, тени, свет
     { id: 'gbufP', kind: 'pass', col: 3, row: 0, label: 'gbuf.wgsl', bake: 'gbuf', stage: 'gbuf',
       role: 'game-engine.tfGbufPass', roleFb: 'geometry: albedo, world normal, distance (z-buffer)',
@@ -803,6 +807,60 @@
     return el;
   };
 
+  // узел-счётчик растеризатора: строки «что — сколько» за кадр. Цифры берутся
+  // из renderer.rasterStats (js/gfx/renderer.js → buildRasterList): одна модель —
+  // один вызов draw, поэтому «100 тысяч раз по одному полигону» видно как
+  // треугольники/линии/вершины и число вызовов draw.
+  var STAT_ROWS = [
+    ['models', 'game-engine.stRastModels', 'models'],
+    ['instances', 'game-engine.stRastInst', 'instances'],
+    ['calls', 'game-engine.stRastCalls', 'draw calls'],
+    ['tris', 'game-engine.stRastTris', 'triangles'],
+    ['edges', 'game-engine.stRastEdges', 'edge lines'],
+    ['verts', 'game-engine.stRastVerts', 'vertices']
+  ];
+
+  TexPanel.prototype.statNode = function (n) {
+    var el = document.createElement('div');
+    el.className = 'dg-node stat';
+    el.dataset.id = n.id;
+    var head = document.createElement('div');
+    head.className = 'dg-head';
+    var name = document.createElement('span');
+    name.className = 'dg-name';
+    name.setAttribute('data-i18n', 'game-engine.tfRasterStat');
+    name.textContent = GE.t('game-engine.tfRasterStat', 'rasterizer per frame');
+    head.appendChild(name);
+    el.appendChild(head);
+    var grid = document.createElement('div');
+    grid.className = 'dg-stat';
+    if (!this.statVals) this.statVals = {};
+    STAT_ROWS.forEach(function (r) {
+      var k = document.createElement('span');
+      k.setAttribute('data-i18n', r[1]);
+      k.textContent = GE.t(r[1], r[2]);
+      var v = document.createElement('b');
+      v.textContent = '—';
+      grid.appendChild(k);
+      grid.appendChild(v);
+      this.statVals[r[0]] = v;
+    }, this);
+    el.appendChild(grid);
+    return el;
+  };
+
+  // цифры счётчика растеризатора (renderer.rasterStats); коротко — GE.fmtShort
+  TexPanel.prototype.paintRaster = function (r) {
+    if (!this.statVals || !r) return;
+    var st = r.rasterStats || {};
+    var sh = GE.fmtShort || function (v) { return String(Math.round(v || 0)); };
+    for (var k in this.statVals) {
+      var v = st[k] || 0;
+      this.statVals[k].textContent = k === 'models' || k === 'instances' || k === 'calls'
+        ? String(v) : sh(v);
+    }
+  };
+
   // узел-буфер: картинки нет — вместо неё список данных, в шапке размер
   TexPanel.prototype.bufNode = function (n, src) {
     var self = this;
@@ -1086,6 +1144,7 @@
     this.bufSizes = {};
     this.bufWhens = {};
     this.shares = {};
+    this.statVals = {};
     this.map.textContent = '';
 
     var W = PAD * 2 + COLS * CELL_W + (COLS - 1) * COL_GAP;
@@ -1099,6 +1158,7 @@
       var el = null;
       if (n.kind === 'pass') el = self.passNode(n);
       else if (n.kind === 'buf') el = self.bufNode(n, bufById[n.id]);
+      else if (n.kind === 'stat') el = self.statNode(n);
       else el = self.texNode(n.id, n.kind === 'tex' ? byId[n.id] : null);
       el.style.width = CELL_W + 'px';
       el.style.left = '0px';
@@ -1283,6 +1343,7 @@
     this.texMem = tex;
     var rr = this.renderer();
     this.paintStages(rr && rr.gpuStages ? rr.gpuStages() : null);
+    this.paintRaster(rr);
     for (var id in this.cells) {
       var tm = tex[id];
       if (!tm) continue;
