@@ -1,16 +1,16 @@
 {
-  "updated": "2026-11-30",
+  "updated": "2026-12-22",
   "apps": [
     {
-      "id": "p2p",
-      "name": "Direct room",
-      "nameRu": "Прямая комната",
-      "description": "Browsers connect straight to each other: when the server is on — by a short 6-character room code, otherwise with a handshake code. Chat, files of any size, turns, network games",
-      "descriptionRu": "Браузеры соединяются напрямую: при включённом сервере — по короткому 6-значному коду комнаты, иначе по коду рукопожатия. Чат, файлы любого размера, ходы, игры по сети",
-      "path": "apps/p2p/",
-      "icon": "apps/p2p/icon.png",
-      "tags": ["network", "webrtc", "p2p", "chat", "games"],
-      "created": "2026-11-30"
+      "id": "game-engine",
+      "name": "Game engine",
+      "nameRu": "Игровой движок",
+      "description": "A browser graphics engine written from scratch on WebGPU: real-time ray tracing in WGSL shaders, analytic shapes and polygonal models with a BVH tree, a frame-cost model that decides how to split the scene, and four render passes that make one picture. Runs on a phone and on a monitor — no install, one click",
+      "descriptionRu": "Графический движок для браузера, написанный с нуля на WebGPU: трассировка лучей в реальном времени в шейдерах WGSL, аналитические формы и полигональные модели с деревом BVH, модель цены кадра, которая сама решает, как делить сцену, и четыре прохода отрисовки, собираемые в одну картинку. Работает и на телефоне, и на мониторе — без установки, в один щелчок",
+      "path": "apps/game-engine/",
+      "icon": "apps/game-engine/icon.png",
+      "tags": ["engine", "webgpu", "shader", "graphics", "benchmark", "3d", "portfolio"],
+      "created": "2026-11-26"
     },
     {
       "id": "dnd",
@@ -24,6 +24,17 @@
       "created": "2026-11-30"
     },
     {
+      "id": "p2p",
+      "name": "Direct room",
+      "nameRu": "Прямая комната",
+      "description": "Browsers connect straight to each other: when the server is on — by a short 6-character room code, otherwise with a handshake code. Chat, files of any size, turns, network games",
+      "descriptionRu": "Браузеры соединяются напрямую: при включённом сервере — по короткому 6-значному коду комнаты, иначе по коду рукопожатия. Чат, файлы любого размера, ходы, игры по сети",
+      "path": "apps/p2p/",
+      "icon": "apps/p2p/icon.png",
+      "tags": ["network", "webrtc", "p2p", "chat", "games"],
+      "created": "2026-11-30"
+    },
+    {
       "id": "journal",
       "name": "Change journal",
       "nameRu": "Журнал изменений",
@@ -33,17 +44,6 @@
       "icon": "apps/journal/icon.png",
       "tags": ["tool", "history", "journal"],
       "created": "2026-11-29"
-    },
-    {
-      "id": "game-engine",
-      "name": "Game engine",
-      "nameRu": "Игровой движок",
-      "description": "WebGPU engine skeleton: analytic ray tracing, switchable CPU scenes, a sphere-cube benchmark and frame-time tools",
-      "descriptionRu": "Каркас движка на WebGPU: аналитическая трассировка лучей, переключаемые сцены на процессоре, бенчмарк из куба сфер и инструменты времени кадра",
-      "path": "apps/game-engine/",
-      "icon": "apps/game-engine/icon.png",
-      "tags": ["engine", "webgpu", "shader", "graphics", "benchmark"],
-      "created": "2026-11-26"
     },
     {
       "id": "viewer",
