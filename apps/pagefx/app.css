@@ -1,0 +1,66 @@
+/* pagefx — фон страницы: палитра, раскладка, отладка.
+   Цвета — только через переменные; светлая тема — ниже. */
+:root{
+  color-scheme:dark;
+  --bg:#101317; --card:rgba(24,28,34,.76); --area:#1f242c; --tile:#1f242c;
+  --line:rgba(38,44,53,.9); --line2:#2b323c; --line3:#3a5a7d;
+  --tx:#e3e7ec; --tx2:#8c96a3; --tx3:#69737f;
+  --ghost:#2b323c; --ghost2:#333b47; --ghostTx:#fff;
+  --shadow:rgba(0,0,0,.22);
+  --mtc:#101317;
+}
+html[data-theme="light"]{
+  color-scheme:light;
+  --bg:#f4f6fa; --card:rgba(255,255,255,.80); --area:#f3f6fa; --tile:#f5f8fc;
+  --line:rgba(227,232,240,.92); --line2:#d9e0ea; --line3:#9dc0e2;
+  --tx:#171d25; --tx2:#55606d; --tx3:#5f6b78;
+  --ghost:#e8edf4; --ghost2:#dfe5ee; --ghostTx:#1b2330;
+  --shadow:rgba(20,35,60,.14);
+  --mtc:#f4f6fa;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--tx);min-height:100vh;
+  font:15px/1.6 -apple-system,'Segoe UI',Roboto,system-ui,sans-serif;-webkit-text-size-adjust:100%}
+/* фоновый холст: под содержимым, не ловит указатель */
+.pfx{position:fixed;left:0;top:0;width:100%;height:100%;z-index:0;display:block;pointer-events:none}
+html[data-theme="light"] .pfx{opacity:.24}
+.wrap{position:relative;z-index:1;max-width:720px;margin:0 auto;
+  padding:calc(26px + env(safe-area-inset-top)) 18px calc(48px + env(safe-area-inset-bottom))}
+.bar{display:flex;align-items:flex-start;gap:12px;margin-bottom:16px}
+.bar h1{flex:1 1 auto;min-width:0;margin:0;font-size:24px;font-weight:600;letter-spacing:-.3px;line-height:1.25}
+.bar .uibar{flex:0 0 auto;display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;max-width:100%}
+.lead{margin:0 0 16px;color:var(--tx);font-size:15.5px;text-shadow:0 1px 10px var(--shadow)}
+.card{background:var(--card);border:1px solid var(--line2);border-radius:16px;
+  padding:16px 18px 14px;margin:0 0 12px;box-shadow:0 8px 26px var(--shadow)}
+.card h2{margin:0 0 6px;font-size:16px;font-weight:600;letter-spacing:-.2px}
+.card p{margin:0;color:var(--tx2);font-size:13.5px}
+.card p + p{margin-top:8px}
+.card .hint{margin-top:10px;color:var(--tx3);font-size:12.5px}
+/* отладка в углу: круглая кнопка и список под ней */
+.dbgbtn{position:fixed;right:14px;bottom:14px;z-index:30;width:36px;height:36px;padding:0;border-radius:50%;
+  display:flex;align-items:center;justify-content:center;background:var(--tile);color:var(--tx2);
+  border:1px solid var(--line2);cursor:pointer;opacity:.72;box-shadow:0 2px 10px var(--shadow);
+  -webkit-tap-highlight-color:transparent}
+.dbgbtn:hover,.dbgbtn:focus-visible,.dbgbtn[aria-expanded="true"]{opacity:1;color:var(--tx);border-color:var(--line3);outline:none}
+.dbglist{position:fixed;right:14px;bottom:58px;z-index:30;min-width:188px;max-height:calc(100vh - 80px);overflow:auto;
+  padding:9px 12px;border-radius:12px;background:var(--tile);border:1px solid var(--line2);
+  box-shadow:0 8px 24px var(--shadow);font-size:13px;color:var(--tx2)}
+.dbglist[hidden]{display:none}
+.dbglist .row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:3px 0}
+.dbglist b{color:var(--tx);font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+.dbglist label{color:inherit;cursor:pointer}
+.dbglist .dbgnum{width:66px;padding:2px 6px;border-radius:6px;border:1px solid var(--line2);background:var(--area);
+  color:var(--tx);font:inherit;font-size:12.5px;text-align:right;font-variant-numeric:tabular-nums}
+.dbglist .dbgnum:focus{outline:none;border-color:var(--line3)}
+.dbglist .dbgtwo{display:flex;align-items:center;gap:4px}
+.dbglist .dbgtwo .dbgnum{width:50px}
+.dbglist .dbgsep{height:1px;background:var(--line);margin:7px 0 5px}
+.dbglist .dbgreset{width:100%;margin-top:7px;padding:5px 8px;border-radius:8px;border:1px solid var(--line2);
+  background:var(--ghost);color:var(--ghostTx);font:inherit;font-size:12.5px;cursor:pointer}
+.dbglist .dbgreset:hover{background:var(--ghost2)}
+@media (max-width:560px){
+  .bar{flex-wrap:wrap}
+  .bar h1{flex:1 1 100%}
+  .bar .uibar{width:100%;justify-content:flex-start}
+}
