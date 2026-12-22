@@ -37,10 +37,14 @@
   var cv = document.getElementById('pagefx');
   if (!cv || !cv.getContext) return;
 
-  function grey() { try { cv.style.display = 'none'; } catch (e) {} }
+  function grey(why) {
+    try { cv.style.display = 'none'; } catch (e) {}
+    PageFx.off = why || 'off';
+  }
 
-  // На телефоне фон-шейдер выключается только там, где он делит видеоядро с движком
-  // (главная страница помечает холст data-phone-off): в мини-приложении фон работает везде.
+  // На телефоне фон-шейдер выключается только там, где он делит видеоядро с движком:
+  // на главной странице в карточке живёт движок (есть #enginescene). В мини-приложении
+  // движка нет — фон работает и на телефоне.
   var phone = false;
   try {
     var coarse = !!(window.matchMedia && matchMedia('(pointer: coarse)').matches);
@@ -48,7 +52,7 @@
     phone = (coarse && shortSide > 0 && shortSide <= 900) ||
       /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
   } catch (e) {}
-  if (phone && cv.hasAttribute('data-phone-off')) { grey(); return; }
+  if (phone && document.getElementById('enginescene')) { grey('phone'); return; }
 
   var gl = null;
   try {
@@ -58,7 +62,7 @@
       preserveDrawingBuffer: /[?&]fxdbg=1/.test(location.search)
     });
   } catch (e) { gl = null; }
-  if (!gl) { grey(); return; }
+  if (!gl) { grey('no-webgl2'); return; }
 
   var reduced = false;
   try { reduced = !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (e) {}
@@ -1372,14 +1376,14 @@ void main(){
 })();
 
 // ---------------------------------------------------------------- отладка в углу: fps фона и параметры взрыва
-// Кнопка-значок есть только на странице мини-приложения (на главной её нет — там файл
-// работает просто фоном). Поля пишут в PageFx.params, «По умолчанию» возвращает
-// значения PageFx.defaults.
+  // Кнопка-значок и поля есть только на странице мини-приложения (на главной кнопка
+  // отладки своя — только fps движка, полей фона там нет). Поля пишут в PageFx.params,
+  // «По умолчанию» возвращает значения PageFx.defaults.
 (function () {
   'use strict';
   function $(id) { return document.getElementById(id); }
   var dbgBtn = $('dbgbtn'), dbgList = $('dbglist');
-  if (!dbgBtn || !dbgList) return;
+  if (!dbgBtn || !dbgList || !$('fxR')) return;
   var dbgB = $('dbgfpsB'), dbgTimer = 0;
   function fpsText(v) {
     if (!(v > 0) || !isFinite(v)) return '—';
