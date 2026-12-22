@@ -150,12 +150,12 @@
     { id: 'v2lightP', kind: 'pass', label: 'v2_light.wgsl', bake: 'v2light', stage: 'light',
       role: 'game-engine.tfV2LightPass',
       roleFb: 'light: surface + normal + shadow + reflections + sky → faces' },
-    // сглаживание граней перед сборкой: цвет + маска неба + расстояние → ровные края
+    // сглаживание краёв фигур перед сборкой: нормаль + расстояние → доля площади края
     { id: 'v2aaP', kind: 'pass', label: 'v2_aa.wgsl', bake: 'v2aa', stage: 'v2aa',
       role: 'game-engine.tfV2AAPass',
-      roleFb: 'anti-aliasing of faces before composition: colour + sky mask + depth → smooth edges',
+      roleFb: 'anti-aliasing of figure edges: silhouette and crease area fraction from normal and depth',
       toggles: [
-        { key: 'v2AA', label: 'game-engine.v2AA', fb: 'anti-aliasing of faces (depth-aware FXAA)' }
+        { key: 'v2AA', label: 'game-engine.v2AA', fb: 'anti-aliasing of figure edges (normal + depth)' }
       ] },
     // текстуры граней (кадр движения) — геометрический буфер, id, поверхность, тень, свет
     { id: 'albedo', kind: 'tex' },

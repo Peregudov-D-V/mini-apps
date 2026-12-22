@@ -3252,12 +3252,14 @@
       var code = await GE.loadShader('./shaders/v2_aa.wgsl');
       var aaModule = await GE.shaderModule(device, code, 'v2_aa.wgsl');
       await GE.assertCompiles(aaModule, 'v2_aa.wgsl', true);
-      // раскладка: грани (фильтруемые), их расстояния, линейный сэмплер
+      // раскладка: грани (цвет+маска неба), их расстояния, нормали и параметры
+      // кадра (лучи через центры пикселей)
       var FR = GPUShaderStage.FRAGMENT;
       this.aaBGL = device.createBindGroupLayout({ label: 'v2_aa', entries: [
         { binding: 0, visibility: FR, texture: { sampleType: 'float' } },
         { binding: 1, visibility: FR, texture: { sampleType: 'unfilterable-float' } },
-        { binding: 2, visibility: FR, sampler: { type: 'filtering' } }
+        { binding: 2, visibility: FR, texture: { sampleType: 'float' } },
+        { binding: 3, visibility: FR, buffer: { type: 'uniform' } }
       ] });
       this.aaLayout = device.createPipelineLayout({ label: 'v2_aa', bindGroupLayouts: [this.aaBGL] });
       this.aaPipeline = await this.createPipeline({
@@ -3288,7 +3290,7 @@
   Renderer.prototype.runAA = function (encoder) {
     this.aaDone = false;
     if (!this.v2AA || !this.facesFresh) return;
-    if (!this.viewDyn || !this.viewTDyn || !this.viewAA) return;
+    if (!this.viewDyn || !this.viewTDyn || !this.viewAA || !this.viewNormal) return;
     if (!this.aaPipeline || !this.aaBGL) {
       // первый заход после включения: собираем пайплайн; пока его нет,
       // кадр идёт без сглаживания (следующий — со сглаживанием)
@@ -3298,7 +3300,8 @@
     var g = this.device.createBindGroup({ label: 'v2_aa', layout: this.aaBGL, entries: [
       { binding: 0, resource: this.viewDyn },
       { binding: 1, resource: this.viewTDyn },
-      { binding: 2, resource: this.sampler }
+      { binding: 2, resource: this.viewNormal },
+      { binding: 3, resource: { buffer: this.uniformBuffer } }
     ] });
     this.fullPass(encoder, 'v2aa', 'v2_aa', this.aaPipeline, g, [
       { view: this.viewAA, clearValue: FACE_CLEAR, loadOp: 'clear', storeOp: 'store' }
