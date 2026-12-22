@@ -488,3 +488,16 @@ button#btn-pause.on{color:var(--cyan);border-color:var(--cyan)}
 @media (max-width:720px){
   .viewport{min-height:180px}
 }
+
+/* ---------- вид для вставки на другую страницу (?embed=1): только кадр ---------- */
+/* страница прозрачна — за кадром видна подложка той страницы, куда движок вставили */
+html.embed, html.embed body{background:transparent}
+html.embed body{padding:0}
+html.embed .wrap{max-width:none;margin:0;gap:0}
+html.embed .bar, html.embed .frame-top, html.embed .gpu-line, html.embed .scene-line,
+html.embed .panel, html.embed .tex-panel, html.embed .touch, html.embed .dbg,
+html.embed .corner, html.embed .overlay, html.embed .uibar, html.embed .uifoot,
+html.embed [data-ui="foot"]{display:none!important}
+html.embed .frame{border:0;border-radius:0;background:transparent;box-shadow:none;overflow:visible}
+html.embed .viewport{position:fixed;inset:0;width:100vw;height:100vh;min-height:0;aspect-ratio:auto;background:transparent}
+html.embed .viewport canvas{cursor:default}

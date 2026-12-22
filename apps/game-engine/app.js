@@ -11,6 +11,16 @@
   // (небо, кадр тел, маску, буферы расстояний) — без повторного рендера сцены
   var texPanel = new GE.TexPanel();
 
+  // Вставка на другую страницу: ?embed=1 — только кадр, без обвязки; сцена и
+  // настройки рендера берутся из адреса (?scene=demo&scale=0.5&auto=0), в память
+  // браузера ничего не пишется (Store.lock) — у одного домена настройки общие,
+  // и вставленный кадр не должен затирать настройки самого движка.
+  var EMBED = /[?&]embed=1/.test(location.search);
+  if (EMBED) {
+    try { document.documentElement.classList.add('embed'); } catch (e) {}
+    if (GE.Store) GE.Store.lock = true;
+  }
+
   var renderer = null;
   var camera = null;
   var perf = null;
@@ -48,7 +58,7 @@
   // Версия ЭТОГО файла. Поднимается вместе с app.json: страница сравнивает её
   // с версией на сервере и, если они разные, значит в браузере остался старый
   // код из кеша — тогда кеш чистится и страница перезагружается сама (syncBuild).
-  var BUILD = '2.0.2';
+  var BUILD = '2.1.0';
 
   // какие старые ползунки переехали в сцену-стенд при миграции
   var LEGACY_SCENE_KEYS = ['sunHeight', 'speed', 'exposure'];
@@ -295,14 +305,14 @@
   // ---- открыть сцену: свой набор объектов, своё окружение, своё положение камеры ----
   function switchScene(id) {
     var def = GE.Scenes.get(id) || GE.Scenes.all()[0];
-    var settings = panels.readScene(def);
+    var settings = EMBED ? GE.Scenes.defaults(def) : panels.readScene(def);
     var inst = def.create();
 
     active = { def: def, settings: settings, inst: inst };
     // другая сцена — другой набор тел: статичная часть могла не сдвинуться ни на метр,
     // и по ключам этого не видно, поэтому просим полную перекладку явно
     GE.repackAll = true;
-    GE.Store.setText('activeScene', def.id);
+    if (!EMBED) GE.Store.setText('activeScene', def.id);
     hud.setScene(def);
     GE.failCtx.scene = def.id;   // сбой запишет, какая сцена была открыта
 
@@ -494,6 +504,7 @@
   async function syncBuild() {
     if (window.GEDesk) return false;
     if (location.protocol === 'file:') return false;   // без http файлы не скачать
+    if (EMBED) return false;                            // вставленный кадр сам себя не перезагружает
     var fresh = '';
     try {
       var res = await fetch('./app.json', { cache: 'no-store' });
@@ -513,6 +524,24 @@
     }
     GE.Store.setText('buildTry', fresh);
     return true;
+  }
+
+  // ---- настройки из адреса для вставки (?embed=1) ------------------------------
+  // ?scene=demo — какую сцену показать, ?scale=0.5 — разрешение кадра,
+  // ?auto=0 — без авто-масштаба. Работают только вместе с ?embed=1.
+  function embedSceneId() {
+    var m = /[?&]scene=([a-z0-9_-]+)/i.exec(location.search);
+    return m ? m[1] : '';
+  }
+  function embedGfx(g) {
+    var m = /[?&]scale=([0-9]*\.?[0-9]+)/.exec(location.search);
+    if (m) {
+      var v = parseFloat(m[1]);
+      if (isFinite(v) && v > 0) g.scale = clampScale(v);
+    }
+    if (/[?&]auto=0/.test(location.search)) g.auto = 0;
+    if (/[?&]auto=1/.test(location.search)) g.auto = 1;
+    return g;
   }
 
   // ---- нарочная поломка шейдера (только по адресу) ---------------------------
@@ -618,8 +647,8 @@
       return;
     }
 
-    migrate();
-    gfx = panels.readGfx();
+    if (!EMBED) migrate();
+    gfx = EMBED ? embedGfx(panels.defaultGfx()) : panels.readGfx();
 
     // тексты шейдеров — сразу и параллельно, пока страница ещё собирается
     GE.preloadShaders(['./shaders/blit.wgsl', './shaders/sky.wgsl',
@@ -633,7 +662,7 @@
     var defs = GE.Scenes.all();
     if (!defs.length) throw new Error('no scenes registered');
 
-    var saved = GE.Store.text('activeScene', '');
+    var saved = EMBED ? embedSceneId() : GE.Store.text('activeScene', '');
     startSceneId = GE.Scenes.get(saved) ? saved : defs[0].id;
 
     perf = new GE.Perf(document.getElementById('perf-graph'));

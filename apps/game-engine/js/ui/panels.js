@@ -129,6 +129,13 @@
     return GE.Store.read('gfx', GFX_DEFAULTS);
   };
 
+  // настройки рендера как в первый заход, без сохранённых: для вставки (?embed=1)
+  Panels.prototype.defaultGfx = function () {
+    var o = {};
+    for (var k in GFX_DEFAULTS) o[k] = GFX_DEFAULTS[k];
+    return o;
+  };
+
   Panels.prototype.saveGfx = function (gfx) {
     GE.Store.write('gfx', gfx);
   };

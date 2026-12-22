@@ -12,6 +12,9 @@
   }
 
   GE.Store = {
+    // true — только чтение: вставленный на другую страницу кадр (?embed=1)
+    // не должен затирать настройки самого движка (домен и память общие)
+    lock: false,
     key: function (name) { return PREFIX + name; },
 
     // объект чисел: всё, чего нет в памяти или что не число, берётся из defaults
@@ -27,6 +30,7 @@
     },
 
     write: function (name, obj) {
+      if (GE.Store.lock) return;
       try { localStorage.setItem(PREFIX + name, JSON.stringify(obj)); } catch (e) { /* приватный режим */ }
     },
 
@@ -38,6 +42,7 @@
     },
 
     setText: function (name, value) {
+      if (GE.Store.lock) return;
       try { localStorage.setItem(PREFIX + name, String(value)); } catch (e) { /* приватный режим */ }
     },
 
@@ -47,6 +52,7 @@
     },
 
     drop: function (name) {
+      if (GE.Store.lock) return;
       try { localStorage.removeItem(PREFIX + name); } catch (e) { /* приватный режим */ }
     }
   };
