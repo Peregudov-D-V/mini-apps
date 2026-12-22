@@ -1,6 +1,7 @@
 /* Журнал изменений как мини-приложение.
  *
- * Данные — те же, что у страницы /changes/: changes.json в репозитории главной.
+ * Данные — те же, что у страницы /changes/: changes.json в репозитории главной
+ * и его части из поля parts (например, apps/game-engine.json — события движка).
  * Адрес абсолютный (/changes/changes.json), потому что приложение живёт на том же
  * домене, что и сайт: в репозитории мини-приложений этих данных нет.
  *
@@ -327,12 +328,27 @@ if (window.UI) {
 }
 
 /* ---------- загрузка данных ---------- */
+/* части журнала (parts основного файла; пути от /changes/) */
+function loadParts(data) {
+  var parts = (data && data.parts) || [];
+  if (!parts.length) return data;
+  return Promise.all(parts.map(function (p) {
+    return fetch('/changes/' + p, { cache: 'no-cache' })
+      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      .then(function (x) { return (x && x.events) || []; });
+  })).then(function (lists) {
+    data.events = (data.events || []).concat.apply(data.events || [], lists);
+    return data;
+  });
+}
+
 if (!window.fetch) {
   $('sum').textContent = T('jn.failed', 'the journal did not load');
 } else {
   $('sum').textContent = T('jn.loading', 'loading events…');
   fetch('/changes/changes.json', { cache: 'no-cache' })
     .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+    .then(loadParts)
     .then(function (data) { init(data); })
     .catch(function () {
       $('sum').innerHTML = esc(T('jn.failed', 'the journal did not load')) + ' · ' +
