@@ -59,7 +59,7 @@
   // Версия ЭТОГО файла. Поднимается вместе с app.json: страница сравнивает её
   // с версией на сервере и, если они разные, значит в браузере остался старый
   // код из кеша — тогда кеш чистится и страница перезагружается сама (syncBuild).
-  var BUILD = '2.2.0';
+  var BUILD = '2.2.1';
 
   // какие старые ползунки переехали в сцену-стенд при миграции
   var LEGACY_SCENE_KEYS = ['sunHeight', 'speed', 'exposure'];
@@ -407,6 +407,8 @@
     gyro: function () {
       return { want: gyro.want, on: gyroOn(), listening: gyro.listening, ready: gyro.ready };
     },
+    // fps и времена кадра самого движка: их читает отладка страницы-хозяина
+    stats: function () { return perf ? perf.stats : null; },
     // вернуть как было: настройки рендера, открытую сцену, паузу
     restore: function (sceneId, snapshot) {
       for (var k in snapshot) {
@@ -547,11 +549,53 @@
     var m = /[?&]scene=([a-z0-9_-]+)/i.exec(location.search);
     return m ? m[1] : '';
   }
+
+  // адрес внешней сцены (?sceneSrc=): сцена и её настройки лежат на странице-хозяине
+  // (главной), движок только подключает её скрипт. Только тот же источник:
+  // исполнять чужой скрипт внутри движка нельзя.
+  function embedSceneSrc() {
+    var m = /[?&]sceneSrc=([^&#]+)/i.exec(location.search);
+    if (!m) return '';
+    var s = '';
+    try { s = decodeURIComponent(m[1]); } catch (e) { return ''; }
+    if (!s) return '';
+    try {
+      var u = new URL(s, location.href);
+      if (u.origin !== location.origin) return '';
+      return u.href;
+    } catch (e) { return ''; }
+  }
+
+  // Подключить скрипт внешней сцены (он сам зовёт GE.Scenes.define) и
+  // дождаться, пока он выполнится; ошибка — просто false, останется своя сцена.
+  function loadSceneScript(href) {
+    return new Promise(function (resolve) {
+      var done = false;
+      function fin(ok) { if (done) return; done = true; resolve(ok); }
+      try {
+        var el = document.createElement('script');
+        el.src = href;
+        el.onload = function () { fin(true); };
+        el.onerror = function () { fin(false); };
+        (document.head || document.documentElement).appendChild(el);
+        setTimeout(function () { fin(false); }, 5000);
+      } catch (e) { fin(false); }
+    });
+  }
+
   function embedGfx(g) {
     // вставка по умолчанию: половина разрешения, без авто-масштаба, 75% времени ядра
     g.scale = 0.5;
     g.auto = 0;
     g.duty = 0.75;
+    // настройки вставки, объявленные самой сценой (def.gfx): они лежат у неё,
+    // на странице-хозяине, а не в движке; параметры адреса их перекрывают
+    var def = GE.Scenes.get(embedSceneId());
+    if (def && def.gfx) {
+      for (var k in def.gfx) {
+        if (Object.prototype.hasOwnProperty.call(def.gfx, k)) g[k] = def.gfx[k];
+      }
+    }
     var m = /[?&]scale=([0-9]*\.?[0-9]+)/.exec(location.search);
     if (m) {
       var v = parseFloat(m[1]);
@@ -566,7 +610,6 @@
     }
     // сцена без каркасов (def.plain): линии и растеризатор не собираются вовсе —
     // ни шейдеров, ни проходов, ни записей каркасов в буфере
-    var def = GE.Scenes.get(embedSceneId());
     if (def && def.plain) {
       g.edges = 0; g.wirePrims = 0; g.wireMesh = 0; g.wireBoxes = 0;
       g.wireRound = 0; g.wirePoly = 0; g.wireBox = 0; g.edgesRaster = 0;
@@ -612,12 +655,13 @@
     if (!gyro.ready) { gyro.h0 = h; gyro.v0 = v; gyro.ready = true; return; }
     var dh = h - gyro.h0, dv = v - gyro.v0;
     // мёртвая зона: мелкое дрожание руки камеру не двигает
-    if (dh > 2) dh -= 2; else if (dh < -2) dh += 2;
-    if (dv > 2) dv -= 2; else if (dv < -2) dv += 2;
-    if (dh > 40) dh = 40; else if (dh < -40) dh = -40;
-    if (dv > 35) dv = 35; else if (dv < -35) dv = -35;
-    camera.yaw = gyro.baseYaw - dh * (1.25 / 40);
-    camera.pitch = Math.min(1.40, Math.max(0.02, gyro.basePitch + dv * (0.60 / 35)));
+    if (dh > 1.5) dh -= 1.5; else if (dh < -1.5) dh += 1.5;
+    if (dv > 1.5) dv -= 1.5; else if (dv < -1.5) dv += 1.5;
+    // чувствительность усилена: 30° наклона — почти пол-оборота вокруг сцены
+    if (dh > 30) dh = 30; else if (dh < -30) dh = -30;
+    if (dv > 25) dv = 25; else if (dv < -25) dv = -25;
+    camera.yaw = gyro.baseYaw - dh * (1.6 / 30);
+    camera.pitch = Math.min(1.40, Math.max(0.02, gyro.basePitch + dv * (0.75 / 25)));
   }
 
   function gyroListen() {
@@ -759,6 +803,15 @@
     }
 
     if (!EMBED) migrate();
+    // вставка на главной: сцена может лежать на странице-хозяине (?sceneSrc=...);
+    // её скрипт подключается до выбора сцены и до чтения её настроек (def.gfx)
+    if (EMBED) {
+      var sceneSrc = embedSceneSrc();
+      if (sceneSrc) {
+        var okScene = await loadSceneScript(sceneSrc);
+        if (!okScene) console.warn('[scene] external scene did not load:', sceneSrc);
+      }
+    }
     gfx = EMBED ? embedGfx(panels.defaultGfx()) : panels.readGfx();
 
     // тексты шейдеров — сразу и параллельно, пока страница ещё собирается.
