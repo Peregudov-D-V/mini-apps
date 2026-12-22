@@ -279,6 +279,7 @@
     // objectsOn — есть ли вообще тела (грани или рёбра) — для отладки и app.js.
     this.facesOn = true;
     this.wireOn = true;
+    this.wirePacking = true;   // собирать ли записи каркасов (выкл — рёбер нет, не копим)
     this.objectsOn = true;
     this.skyOn = true;
     // какой набор на экране: 'dyn' | 'sky' (последний составной кадр)
@@ -1831,6 +1832,7 @@
   // переключатель «видимость граней» прячет поверхности, и тогда каркас нужен всем.
   // Попросило ли тело рёбра — в w0.w (шейдер по нему решает, рисовать ли линии).
   Renderer.prototype.addWire = function (obj, primIndex, ox, oy, oz) {
+    if (!this.wirePacking && obj.kind !== 'model') return -1;   // каркасы не нужны — и не собираем
     if (this.wireCount >= WIRE_MAX) { this.wireOverflow += 1; return -1; }
     // у плоскости каркаса нет: её граница — не ребра (см. README)
     if (obj.kind === 'plane') return -1;

@@ -5,6 +5,8 @@ game-engine.scene	Scene	Сцена
 game-engine.sceneNote	a scene brings its own objects, environment and camera	сцена приносит свои объекты, окружение и камеру
 game-engine.sceneDemo	test bench	стенд
 game-engine.sceneDemoNote	pedestal, steps, obelisks and orbiting spheres over a 200 m floor slab	пьедестал, ступени, обелиски и сферы на орбитах над плитой пола 200 м
+game-engine.sceneHome	home stage	сцена для главной
+game-engine.sceneHomeNote	front page card: still bodies are frozen, no wireframes, three orbiting spheres and a floating cube move	карточка главной: неподвижные тела заморожены, каркасов нет, движутся три сферы на орбитах и парящий куб
 game-engine.sceneBench	sphere cube	куб сфер
 game-engine.sceneBenchNote	a cube of spheres: the edge length sets the load — from 4³ to 128³ (2 097 152 leaves)	куб сфер: число сфер по ребру задаёт нагрузку — от 4³ до 128³ (2 097 152 листа)
 game-engine.benchEdge	spheres per edge	сфер по ребру

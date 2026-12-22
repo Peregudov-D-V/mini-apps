@@ -29,6 +29,7 @@
   var active = null;         // { def, settings, inst } — открытая сцена
   var paused = false;
   var uiAt = 0;              // когда последний раз обновляли строку состояния и отладку
+  var embedOn = true;        // вставка на главной: кадры идут, только пока карточка на экране
 
   // Ход кадра. dynamic — содержимое меняется: рисуем кадр движения, авто-масштаб
   // держит частоту в полосе 30…45; static — содержимое застыло, рисовать нечего:
@@ -58,7 +59,7 @@
   // Версия ЭТОГО файла. Поднимается вместе с app.json: страница сравнивает её
   // с версией на сервере и, если они разные, значит в браузере остался старый
   // код из кеша — тогда кеш чистится и страница перезагружается сама (syncBuild).
-  var BUILD = '2.1.0';
+  var BUILD = '2.2.0';
 
   // какие старые ползунки переехали в сцену-стенд при миграции
   var LEGACY_SCENE_KEYS = ['sunHeight', 'speed', 'exposure'];
@@ -163,6 +164,7 @@
     renderer.v2AutoDown = gfx.v2AutoDown === undefined ? true : gfx.v2AutoDown > 0.5;
     if (GE.Tree) GE.Tree.keepLevel = !renderer.v2AutoDown;
     renderer.wireOn = wireWanted();
+    renderer.wirePacking = renderer.wireOn;   // без рёбер и записи каркасов не собираются
     renderer.objectsOn = renderer.facesOn || renderer.wireOn;
     if (renderer.skyOn) renderer.ensureSkyShader();
     if (renderer.facesOn || renderer.wireOn) renderer.retryScene();
@@ -317,6 +319,7 @@
     GE.failCtx.scene = def.id;   // сбой запишет, какая сцена была открыта
 
     camera.reset(def.camera);
+    gyroSetup(def);            // сцена с гироскопом: нейтраль от её камеры, датчик заново
     if (touch) touch.reset();   // джойстик и кнопки высоты начинают с нуля
     perf.reset();
     uiAt = 0;
@@ -348,6 +351,7 @@
     active.inst.reset();
     active.inst.update(0, active.settings);
     camera.reset(def.camera);
+    gyroSetup(def);
     if (touch) touch.reset();
 
     perf.reset();
@@ -399,6 +403,10 @@
     reuseSlot: function (i, obj) { return renderer ? renderer.reuseSlot(i, obj) : false; },
     requestUpload: function (what) { return renderer ? renderer.requestUpload(what) : false; },
     freeSpace: function () { return renderer ? renderer.treeFreeSpace() : null; },
+    // гироскоп: нужно ли сцене, стоит ли подписка, поймано ли нейтральное положение
+    gyro: function () {
+      return { want: gyro.want, on: gyroOn(), listening: gyro.listening, ready: gyro.ready };
+    },
     // вернуть как было: настройки рендера, открытую сцену, паузу
     restore: function (sceneId, snapshot) {
       for (var k in snapshot) {
@@ -504,7 +512,6 @@
   async function syncBuild() {
     if (window.GEDesk) return false;
     if (location.protocol === 'file:') return false;   // без http файлы не скачать
-    if (EMBED) return false;                            // вставленный кадр сам себя не перезагружает
     var fresh = '';
     try {
       var res = await fetch('./app.json', { cache: 'no-store' });
@@ -512,6 +519,13 @@
       fresh = String((await res.json()).version || '');
     } catch (e) { return false; }
     if (!fresh) return false;
+    if (EMBED) {
+      // вставка на главной: движок обновили — чистим свой кеш и перезагружаемся
+      // по новому адресу; метка v не даёт зациклиться, если сервер отдаёт старое
+      if (fresh === BUILD) return false;
+      if (/[?&]v=/.test(location.search)) return false;
+      return true;
+    }
     var tried = GE.Store.text('buildTry', '');
     if (fresh === BUILD) {
       GE.Store.setText('build', fresh);        // страница на актуальной версии
@@ -534,6 +548,10 @@
     return m ? m[1] : '';
   }
   function embedGfx(g) {
+    // вставка по умолчанию: половина разрешения, без авто-масштаба, 75% времени ядра
+    g.scale = 0.5;
+    g.auto = 0;
+    g.duty = 0.75;
     var m = /[?&]scale=([0-9]*\.?[0-9]+)/.exec(location.search);
     if (m) {
       var v = parseFloat(m[1]);
@@ -541,7 +559,100 @@
     }
     if (/[?&]auto=0/.test(location.search)) g.auto = 0;
     if (/[?&]auto=1/.test(location.search)) g.auto = 1;
+    var dm = /[?&]duty=([0-9]*\.?[0-9]+)/.exec(location.search);
+    if (dm) {
+      var dv = parseFloat(dm[1]);
+      if (isFinite(dv) && dv > 0 && dv <= 1) g.duty = dv;
+    }
+    // сцена без каркасов (def.plain): линии и растеризатор не собираются вовсе —
+    // ни шейдеров, ни проходов, ни записей каркасов в буфере
+    var def = GE.Scenes.get(embedSceneId());
+    if (def && def.plain) {
+      g.edges = 0; g.wirePrims = 0; g.wireMesh = 0; g.wireBoxes = 0;
+      g.wireRound = 0; g.wirePoly = 0; g.wireBox = 0; g.edgesRaster = 0;
+      g.facesRaster = 0; g.facesRay = 0; g.faces = 1;
+    }
     return g;
+  }
+
+  // ---- гироскоп (сцена с def.gyro): наклон телефона вращает камеру вокруг сцены ------
+  // Датчик ориентации шлёт window.deviceorientation. На iOS он просит разрешение
+  // жестом (DeviceOrientationEvent.requestPermission), а у вставки pointer-events:
+  // none — своих касаний нет, поэтому разрешение спрашивает родительская страница
+  // через GE.gyroAsk(). Нейтраль запоминается при первом отсчёте: как телефон
+  // держат в начале, от того и считаются отклонения. Влево-вправо — камера едет
+  // по кругу (yaw), вперёд-назад — меняется подъём (pitch).
+  var gyro = {
+    want: false,       // текущей сцене нужен гироскоп (def.gyro)
+    listening: false,  // подписка на deviceorientation уже стоит
+    ready: false,      // нейтральное положение запомнено
+    baseYaw: 0.75, basePitch: 0.32, h0: 0, v0: 0
+  };
+
+  function gyroOn() {
+    return gyro.want && !/[?&]gyro=0/.test(location.search);
+  }
+
+  // экран мог быть повёрнут: в альбомной ориентации оси датчика меняются местами
+  function gyroTilt(beta, gamma) {
+    var a = 0;
+    try { a = (screen.orientation && screen.orientation.angle) || window.orientation || 0; } catch (e) {}
+    a = ((a % 360) + 360) % 360;
+    if (a === 90) return [-beta, gamma];
+    if (a === 180) return [-gamma, -beta];
+    if (a === 270) return [beta, -gamma];
+    return [gamma, beta];
+  }
+
+  function gyroEvent(e) {
+    if (!gyroOn() || !camera) return;
+    if (e.beta == null && e.gamma == null) return;
+    var t = gyroTilt(e.beta || 0, e.gamma || 0);
+    var h = t[0], v = t[1];
+    if (!gyro.ready) { gyro.h0 = h; gyro.v0 = v; gyro.ready = true; return; }
+    var dh = h - gyro.h0, dv = v - gyro.v0;
+    // мёртвая зона: мелкое дрожание руки камеру не двигает
+    if (dh > 2) dh -= 2; else if (dh < -2) dh += 2;
+    if (dv > 2) dv -= 2; else if (dv < -2) dv += 2;
+    if (dh > 40) dh = 40; else if (dh < -40) dh = -40;
+    if (dv > 35) dv = 35; else if (dv < -35) dv = -35;
+    camera.yaw = gyro.baseYaw - dh * (1.25 / 40);
+    camera.pitch = Math.min(1.40, Math.max(0.02, gyro.basePitch + dv * (0.60 / 35)));
+  }
+
+  function gyroListen() {
+    if (gyro.listening || !gyroOn()) return;
+    gyro.listening = true;
+    window.addEventListener('deviceorientation', gyroEvent, { passive: true });
+  }
+
+  GE.gyroAsk = function () {
+    if (!gyroOn()) return false;
+    if (gyro.listening) return true;
+    try {
+      if (typeof DeviceOrientationEvent !== 'undefined' &&
+          typeof DeviceOrientationEvent.requestPermission === 'function') {
+        DeviceOrientationEvent.requestPermission().then(function (res) {
+          if (res === 'granted') gyroListen();
+        }, function () {});
+        return true;
+      }
+      gyroListen();       // Android и остальные: разрешение не нужно
+      return true;
+    } catch (e) { return false; }
+  };
+
+  function gyroSetup(def) {
+    gyro.want = !!(def && def.gyro) && !/[?&]gyro=0/.test(location.search);
+    var view = (def && def.camera) || {};
+    gyro.baseYaw = isNum(view.yaw) ? view.yaw : 0.75;
+    gyro.basePitch = isNum(view.pitch) ? view.pitch : 0.32;
+    gyro.ready = false;
+    if (!gyro.want) return;
+    if (typeof DeviceOrientationEvent === 'undefined') return;
+    // Android и прочие, где разрешение не спрашивают: подписываемся сразу;
+    // iOS ждёт жеста — его даёт родительская страница через GE.gyroAsk()
+    if (typeof DeviceOrientationEvent.requestPermission !== 'function') gyroListen();
   }
 
   // ---- нарочная поломка шейдера (только по адресу) ---------------------------
@@ -650,14 +761,22 @@
     if (!EMBED) migrate();
     gfx = EMBED ? embedGfx(panels.defaultGfx()) : panels.readGfx();
 
-    // тексты шейдеров — сразу и параллельно, пока страница ещё собирается
-    GE.preloadShaders(['./shaders/blit.wgsl', './shaders/sky.wgsl',
+    // тексты шейдеров — сразу и параллельно, пока страница ещё собирается.
+    // Что этой сцене и этим рубильникам не нужно, то и не скачивается: у сцены
+    // без каркасов (def.plain, рёбра выключены) шейдеры линий не запрашиваются.
+    var pre = ['./shaders/blit.wgsl', './shaders/sky.wgsl',
       './shaders/gbuf.wgsl', './shaders/shadow.wgsl', './shaders/light.wgsl',
-      './shaders/raster.wgsl', './shaders/wire_raster.wgsl', './shaders/raster_common.wgsl',
-      './shaders/wire_round.wgsl', './shaders/wire_poly.wgsl',
-      './shaders/wire_box.wgsl', './shaders/wire_merge.wgsl', './shaders/primitives.wgsl',
-      './shaders/data.wgsl', './shaders/wires.wgsl',
-      './shaders/common.wgsl', './shaders/params.wgsl']);
+      './shaders/primitives.wgsl', './shaders/data.wgsl',
+      './shaders/common.wgsl', './shaders/params.wgsl'];
+    if (gfx.facesRaster > 0.5 || gfx.edgesRaster > 0.5) {
+      pre.push('./shaders/raster.wgsl', './shaders/raster_common.wgsl');
+    }
+    if (wireWanted()) {
+      pre.push('./shaders/wire_raster.wgsl', './shaders/wire_round.wgsl',
+        './shaders/wire_poly.wgsl', './shaders/wire_box.wgsl',
+        './shaders/wire_merge.wgsl', './shaders/wires.wgsl');
+    }
+    GE.preloadShaders(pre);
 
     var defs = GE.Scenes.all();
     if (!defs.length) throw new Error('no scenes registered');
@@ -708,6 +827,24 @@
       lastFailKind = rep.kind;
       hud.fail(errorOf(rep), rep.kind);
     });
+
+    // полная страница на телефоне: первое касание — повод спросить разрешение
+    // гироскопа (iOS); у вставки на главной это делает родительская страница
+    if (!EMBED) {
+      window.addEventListener('pointerdown', function () { GE.gyroAsk(); });
+    }
+    // вставка на главной: кадры идут, только пока карточка на экране
+    if (EMBED && window.IntersectionObserver) {
+      try {
+        new IntersectionObserver(function (list) {
+          var on = false;
+          for (var i = 0; i < list.length; i++) if (list[i].isIntersecting) on = true;
+          if (on === embedOn) return;
+          embedOn = on;
+          if (on && renderer) renderer.forceDraw();
+        }, { threshold: 0.01 }).observe(canvas);
+      } catch (e) {}
+    }
 
     wireCacheButton();
     wireFrameTest();
@@ -795,6 +932,7 @@
     if (GE.Tree) GE.Tree.keepLevel = !renderer.v2AutoDown;
     renderer.visOn = gfx.vis === undefined ? true : gfx.vis > 0.5;
     renderer.wireOn = wireWanted();
+    renderer.wirePacking = renderer.wireOn;   // без рёбер и записи каркасов не собираются
     renderer.objectsOn = renderer.facesOn || renderer.wireOn;
 
     // Запекание шейдеров — значки на узлах схемы. Отказ снимает только свою
@@ -1067,6 +1205,7 @@
     // Сбои шейдера приходят не сюда (их ловит gpu.js), а вот негодные данные кадра — сюда.
     function frame(now) {
       if (myRun !== engineRun || hung) return;   // движок перезапущен или кадр завис
+      if (EMBED && !embedOn) { nextFrame(); return; }   // карточка ушла с экрана — не рисуем
       if (busy) { nextFrame(); return; }
 
       var drew = false;
