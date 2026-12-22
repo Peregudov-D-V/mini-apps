@@ -30,6 +30,8 @@
   var paused = false;
   var uiAt = 0;              // когда последний раз обновляли строку состояния и отладку
   var embedOn = true;        // вставка на главной: кадры идут, только пока карточка на экране
+  var embedReady = false;    // вставка: первый кадр финальным путём уже нарисован (шейдеры готовы)
+  var embedFailed = false;   // вставка: сбой запуска или счёта — хозяин покажет свою надпись
 
   // Ход кадра. dynamic — содержимое меняется: рисуем кадр движения, авто-масштаб
   // держит частоту в полосе 30…45; static — содержимое застыло, рисовать нечего:
@@ -59,7 +61,7 @@
   // Версия ЭТОГО файла. Поднимается вместе с app.json: страница сравнивает её
   // с версией на сервере и, если они разные, значит в браузере остался старый
   // код из кеша — тогда кеш чистится и страница перезагружается сама (syncBuild).
-  var BUILD = '2.2.1';
+  var BUILD = '2.2.2';
 
   // какие старые ползунки переехали в сцену-стенд при миграции
   var LEGACY_SCENE_KEYS = ['sunHeight', 'speed', 'exposure'];
@@ -409,6 +411,11 @@
     },
     // fps и времена кадра самого движка: их читает отладка страницы-хозяина
     stats: function () { return perf ? perf.stats : null; },
+    // состояние для страницы-хозяина: готов ли кадр (шейдеры собраны) и не упал ли движок
+    status: function () {
+      return { ready: embedReady, failed: embedFailed, kind: lastFailKind || '',
+        scene: active ? active.def.id : '' };
+    },
     // вернуть как было: настройки рендера, открытую сцену, паузу
     restore: function (sceneId, snapshot) {
       for (var k in snapshot) {
@@ -648,11 +655,24 @@
   }
 
   function gyroEvent(e) {
-    if (!gyroOn() || !camera) return;
-    if (e.beta == null && e.gamma == null) return;
-    var t = gyroTilt(e.beta || 0, e.gamma || 0);
+    gyroApply(e.beta, e.gamma);
+  }
+
+  function gyroListen() {
+    if (gyro.listening || !gyroOn()) return;
+    gyro.listening = true;
+    window.addEventListener('deviceorientation', gyroEvent, { passive: true });
+  }
+
+  // Наклон → камера. Зовётся и своим датчиком (страница движка), и хозяином
+  // вставки через GE.gyroFeed(beta, gamma): в рамке верхняя страница надёжнее,
+  // у неё разрешение на датчик спрашивает сама iOS, а не дочерний документ.
+  function gyroApply(beta, gamma) {
+    if (!gyroOn() || !camera) return false;
+    if (beta == null && gamma == null) return false;
+    var t = gyroTilt(beta || 0, gamma || 0);
     var h = t[0], v = t[1];
-    if (!gyro.ready) { gyro.h0 = h; gyro.v0 = v; gyro.ready = true; return; }
+    if (!gyro.ready) { gyro.h0 = h; gyro.v0 = v; gyro.ready = true; return true; }
     var dh = h - gyro.h0, dv = v - gyro.v0;
     // мёртвая зона: мелкое дрожание руки камеру не двигает
     if (dh > 1.5) dh -= 1.5; else if (dh < -1.5) dh += 1.5;
@@ -662,13 +682,10 @@
     if (dv > 25) dv = 25; else if (dv < -25) dv = -25;
     camera.yaw = gyro.baseYaw - dh * (1.6 / 30);
     camera.pitch = Math.min(1.40, Math.max(0.02, gyro.basePitch + dv * (0.75 / 25)));
+    return true;
   }
 
-  function gyroListen() {
-    if (gyro.listening || !gyroOn()) return;
-    gyro.listening = true;
-    window.addEventListener('deviceorientation', gyroEvent, { passive: true });
-  }
+  GE.gyroFeed = function (beta, gamma) { return gyroApply(beta, gamma); };
 
   GE.gyroAsk = function () {
     if (!gyroOn()) return false;
@@ -694,9 +711,10 @@
     gyro.ready = false;
     if (!gyro.want) return;
     if (typeof DeviceOrientationEvent === 'undefined') return;
-    // Android и прочие, где разрешение не спрашивают: подписываемся сразу;
-    // iOS ждёт жеста — его даёт родительская страница через GE.gyroAsk()
-    if (typeof DeviceOrientationEvent.requestPermission !== 'function') gyroListen();
+    // Android и прочие, где разрешение не спрашивают: у своей страницы подписываемся
+    // сразу; iOS ждёт жеста — его даёт GE.gyroAsk(). Вставка на главной слушает
+    // датчик сама (верхний документ) и льёт отсчёты в GE.gyroFeed
+    if (!EMBED && typeof DeviceOrientationEvent.requestPermission !== 'function') gyroListen();
   }
 
   // ---- нарочная поломка шейдера (только по адресу) ---------------------------
@@ -735,6 +753,8 @@
     if (restarting) return;
     restarting = true;
     engineRun += 1;            // старый цикл кадров умолкает
+    embedFailed = false;
+    embedReady = false;        // пока движок поднимается снова, хозяин снова видит заглушку
     hud.clearFail();
     hud.setGpuStatus(GE.t('game-engine.gpuRestart', 'restarting the engine…'));
 
@@ -878,6 +898,7 @@
     // сбой GPU приходит записью из gpu.js: надпись на экране плюс кнопка перезапуска
     GE.onGpuFail(function (rep) {
       lastFailKind = rep.kind;
+      embedFailed = true;
       hud.fail(errorOf(rep), rep.kind);
     });
 
@@ -1144,6 +1165,14 @@
 
         renderer.uploadAll();
         renderer.render();
+        // вставка: шейдеры готовы, когда кадр пошёл финальным путём (v2) или
+        // запасным (v2 не собрался / выключен) — до этого хозяин показывает заглушку
+        if (EMBED && !embedReady) {
+          var v2s = renderer.v2;
+          if (v2s && (v2s.active || (v2s.failedKey && renderer.facePipes))) embedReady = true;
+          else if (!renderer.v2On && renderer.facePipes) embedReady = true;
+          else if (!renderer.facesOn) embedReady = true;
+        }
       } else if (mode === 'dynamic') {
         // содержимое застыло: запоминаем рабочий масштаб движения, дальше не рисуем
         dynScale = renderer.pixelScale;
@@ -1309,6 +1338,7 @@
 
   boot().catch(function (err) {
     console.error(err);
+    embedFailed = true;
     if (!err.__reported) GE.gpuFail('start', err);
     hud.fail(err, err.shader ? 'shader' : 'start');
   });
