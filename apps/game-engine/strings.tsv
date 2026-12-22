@@ -318,6 +318,9 @@ game-engine.tfV2ShadowPass	shadows: hard or soft (compile-time variant) -> shado
 game-engine.v2Soft	soft shadows (4 rays)	мягкие тени (4 луча)
 game-engine.tfV2ModPass	modifier: one texture in, another out (ping-pong), reusable on any mask	модификатор: одна текстура на вход, другая на выход (ping-pong), годится для любой маски
 game-engine.v2MaskBlur	blur shadow mask (ping-pong)	размыть маску теней (ping-pong)
+game-engine.v2AA	anti-aliasing of faces before composition (depth-aware FXAA)	сглаживание граней перед сборкой кадра (FXAA с учётом глубины)
+game-engine.tfV2AAPass	anti-aliasing of faces: colour + sky mask + depth -> smooth edges	сглаживание граней: цвет + маска неба + расстояние → ровные края
+game-engine.texFacesAA	faces: anti-aliased colour + sky mask (moving frame)	грани: сглаженный цвет + маска неба (кадр движения)
 game-engine.tfV2ReflPass	redirect ray from a surface: reflection -> refl texture (mask + colour)	перенаправление луча из поверхности: отражение → текстура refl (маска + цвет)
 game-engine.v2Refl	reflections everywhere	отражения везде
 game-engine.tfV2LightPass	light: surface + normal + shadow + reflections + sky -> faces	свет: поверхность + нормаль + тень + отражения + небо → грани

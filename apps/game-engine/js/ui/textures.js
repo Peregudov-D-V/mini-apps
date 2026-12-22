@@ -150,6 +150,13 @@
     { id: 'v2lightP', kind: 'pass', label: 'v2_light.wgsl', bake: 'v2light', stage: 'light',
       role: 'game-engine.tfV2LightPass',
       roleFb: 'light: surface + normal + shadow + reflections + sky → faces' },
+    // сглаживание граней перед сборкой: цвет + маска неба + расстояние → ровные края
+    { id: 'v2aaP', kind: 'pass', label: 'v2_aa.wgsl', bake: 'v2aa', stage: 'v2aa',
+      role: 'game-engine.tfV2AAPass',
+      roleFb: 'anti-aliasing of faces before composition: colour + sky mask + depth → smooth edges',
+      toggles: [
+        { key: 'v2AA', label: 'game-engine.v2AA', fb: 'anti-aliasing of faces (depth-aware FXAA)' }
+      ] },
     // текстуры граней (кадр движения) — геометрический буфер, id, поверхность, тень, свет
     { id: 'albedo', kind: 'tex' },
     { id: 'normal', kind: 'tex' },
@@ -158,6 +165,7 @@
     { id: 'shadow', kind: 'tex' },
     { id: 'refl', kind: 'tex' },
     { id: 'faces', kind: 'tex' },
+    { id: 'facesAA', kind: 'tex' },
     // карты растеризатора: сцена (albedo, нормаль, расстояние) и рёбра (цвет, расстояние)
     { id: 'rastAlbedo', kind: 'tex' },
     { id: 'rastNormal', kind: 'tex' },
@@ -259,6 +267,10 @@
       in: ['params', 'surface', 'normal', 'facesZ', 'shadow', 'refl', 'sky'],
       out: ['faces']
     },
+    v2aaP: {
+      in: ['faces', 'facesZ'],
+      out: ['facesAA']
+    },
     shadowP: {
       in: ['params', 'prim', 'csg', 'models', 'nodes', 'nodeAux', 'normal', 'facesZ'],
       out: ['shadow']
@@ -285,7 +297,7 @@
       out: ['wire', 'wireZ']
     },
     presentP: {
-      in: ['sky', 'faces', 'facesZ', 'wire', 'wireZ', 'params', 'view'],
+      in: ['sky', 'faces', 'facesAA', 'facesZ', 'wire', 'wireZ', 'params', 'view'],
       out: ['screen']
     }
   };
@@ -726,6 +738,8 @@
         else if (which === 'gbuf' || which === 'shadow' || which === 'light') en = g.faces > 0.5;
         else if (which === 'v2geom' || which === 'v2mat' || which === 'v2light' || which === 'v2mod' ||
           which === 'v2refl') en = g.faces > 0.5 && (g.v2 === undefined || g.v2 > 0.5);
+        else if (which === 'v2aa') en = g.faces > 0.5 && (g.v2 === undefined || g.v2 > 0.5) &&
+          g.v2AA > 0.5;
         else if (which === 'v2shadow') en = g.faces > 0.5 && (g.v2 === undefined || g.v2 > 0.5) &&
           g.shadows > 0.5;
         else if (which === 'wireRound') en = g.edges > 0.5 && on(g.wireRound) && on(g.wirePrims);

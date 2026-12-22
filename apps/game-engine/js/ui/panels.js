@@ -31,8 +31,9 @@
     vsync: 1, edgePx: 2, boxMax: 128, wireMax: 512, wireCull: 1, wireNoDepth: 0,
     // v2 (2.0): новый путь кадра; v2Refl — отражения/перенаправление луча,
     // v2Soft — мягкие тени (4 луча), v2MaskBlur — модификатор-размытие маски,
+    // v2AA — сглаживание граней перед сборкой кадра (shaders/v2_aa.wgsl),
     // v2AutoDown — автоматическое понижение тира (иначе тир только растёт)
-    v2: 1, v2Refl: 0, v2Soft: 0, v2MaskBlur: 0, v2AutoDown: 1,
+    v2: 1, v2Refl: 0, v2Soft: 0, v2MaskBlur: 0, v2AA: 0, v2AutoDown: 1,
     // vis (2.0.x): новая первичная видимость — растр в общие карты + depth-тест аналитики
     vis: 1,
     v: 6 };
