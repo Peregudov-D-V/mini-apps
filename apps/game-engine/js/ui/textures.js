@@ -114,25 +114,48 @@
     { id: 'rasterWireP', kind: 'pass', label: 'wire_raster.wgsl', bake: 'raster', stage: 'rasterEdge',
       role: 'game-engine.tfRasterWirePass', roleFb: 'rasterizer: model edges as screen quads into own colour and distance' },
     { id: 'rasterStat', kind: 'stat', near: 'rasterP' },
-    // проходы граней шага 1 — геометрия, тени, свет
-    { id: 'gbufP', kind: 'pass', label: 'gbuf.wgsl', bake: 'gbuf', stage: 'gbuf',
-      role: 'game-engine.tfGbufPass', roleFb: 'geometry: albedo, world normal, distance (z-buffer)',
+    // слой 2 (элементы BVH): движок v2 — геометрия с двумя картами id, материалы,
+    // тени (вариант сборки), модификатор маски (ping-pong), отражения, свет
+    { id: 'v2geomP', kind: 'pass', label: 'v2_geom.wgsl', bake: 'v2geom', stage: 'v2geom',
+      role: 'game-engine.tfV2GeomPass',
+      roleFb: 'layer 2: geometry → albedo, normal, distance, objectId, materialId',
       toggles: [
         { key: 'faces', label: 'game-engine.facesOn', fb: 'faces', main: true },
-        { key: 'facesRay', label: 'game-engine.facesRayOn', fb: 'faces: ray cast' }
+        { key: 'v2', label: 'game-engine.v2On', fb: 'v2 core (2.0)' }
       ] },
-    { id: 'shadowP', kind: 'pass', label: 'shadow.wgsl', bake: 'shadow', stage: 'shadow',
-      role: 'game-engine.tfShadowPass', roleFb: 'shadows: normal + distance -> shadow mask (ray cast)',
+    { id: 'v2var', kind: 'stat', varNode: true, near: 'v2geomP' },
+    { id: 'v2matP', kind: 'pass', label: 'v2_mat.wgsl', bake: 'v2mat', stage: 'v2mat',
+      role: 'game-engine.tfV2MatPass',
+      roleFb: 'materials: objectId + materialId → surface (colour + reflection strength)' },
+    { id: 'v2shadowP', kind: 'pass', label: 'v2_shadow.wgsl', bake: 'v2shadow', stage: 'shadow',
+      role: 'game-engine.tfV2ShadowPass',
+      roleFb: 'shadows: hard or soft (compile-time variant) → shadow mask',
       toggles: [
-        { key: 'shadows', label: 'game-engine.shadows', fb: 'shadows' }
+        { key: 'shadows', label: 'game-engine.shadows', fb: 'shadows' },
+        { key: 'v2Soft', label: 'game-engine.v2Soft', fb: 'soft shadows (4 rays)' }
       ] },
-    { id: 'lightP', kind: 'pass', label: 'light.wgsl', bake: 'light', stage: 'light',
-      role: 'game-engine.tfLightPass', roleFb: 'light: albedo + normal + shadow + sky -> lit faces' },
-    // текстуры граней (кадр движения) — геометрический буфер, тень, свет
+    { id: 'v2modP', kind: 'pass', label: 'v2_mod.wgsl', bake: 'v2mod', stage: 'v2mod',
+      role: 'game-engine.tfV2ModPass',
+      roleFb: 'modifier: one texture in, another out (ping-pong), reusable on any mask',
+      toggles: [
+        { key: 'v2MaskBlur', label: 'game-engine.v2MaskBlur', fb: 'blur shadow mask (ping-pong)' }
+      ] },
+    { id: 'v2reflP', kind: 'pass', label: 'v2_refl.wgsl', bake: 'v2refl', stage: 'v2refl',
+      role: 'game-engine.tfV2ReflPass',
+      roleFb: 'redirect ray from a surface: reflection → refl texture (mask + colour)',
+      toggles: [
+        { key: 'v2Refl', label: 'game-engine.v2Refl', fb: 'reflections everywhere' }
+      ] },
+    { id: 'v2lightP', kind: 'pass', label: 'v2_light.wgsl', bake: 'v2light', stage: 'light',
+      role: 'game-engine.tfV2LightPass',
+      roleFb: 'light: surface + normal + shadow + reflections + sky → faces' },
+    // текстуры граней (кадр движения) — геометрический буфер, id, поверхность, тень, свет
     { id: 'albedo', kind: 'tex' },
     { id: 'normal', kind: 'tex' },
     { id: 'facesZ', kind: 'tex' },
+    { id: 'surface', kind: 'tex' },
     { id: 'shadow', kind: 'tex' },
+    { id: 'refl', kind: 'tex' },
     { id: 'faces', kind: 'tex' },
     // карты растеризатора: сцена (albedo, нормаль, расстояние) и рёбра (цвет, расстояние)
     { id: 'rastAlbedo', kind: 'tex' },
@@ -185,6 +208,8 @@
     { id: 'presentP', kind: 'pass', label: 'blit.wgsl', bake: null, stage: 'present',
       role: 'game-engine.tfPresentPass', roleFb: 'assembly: faces + edges + sky by z and masks' },
     { id: 'view', kind: 'buf' },
+    // слой 3: интерфейс — место в графе после сборки кадра (пока не реализован)
+    { id: 'uiNote', kind: 'note', near: 'presentP' },
     // экран
     { id: 'screen', kind: 'screen' }
   ];
@@ -208,6 +233,31 @@
       in: ['params', 'prim', 'csg', 'models', 'wires', 'nodes', 'nodeAux',
         'rastAlbedo', 'rastNormal', 'rastZ'],
       out: ['albedo', 'normal', 'facesZ']
+    },
+    v2geomP: {
+      in: ['params', 'prim', 'csg', 'models', 'wires', 'nodes', 'nodeAux',
+        'rastAlbedo', 'rastNormal', 'rastZ'],
+      out: ['albedo', 'normal', 'facesZ']
+    },
+    v2matP: {
+      in: ['params', 'albedo'],
+      out: ['surface']
+    },
+    v2shadowP: {
+      in: ['params', 'prim', 'csg', 'models', 'nodes', 'nodeAux', 'normal', 'facesZ'],
+      out: ['shadow']
+    },
+    v2modP: {
+      in: ['params', 'shadow'],
+      out: []
+    },
+    v2reflP: {
+      in: ['params', 'prim', 'csg', 'models', 'nodes', 'nodeAux', 'surface', 'normal', 'facesZ', 'sky'],
+      out: ['refl']
+    },
+    v2lightP: {
+      in: ['params', 'surface', 'normal', 'facesZ', 'shadow', 'refl', 'sky'],
+      out: ['faces']
     },
     shadowP: {
       in: ['params', 'prim', 'csg', 'models', 'nodes', 'nodeAux', 'normal', 'facesZ'],
@@ -674,6 +724,10 @@
         else if (which === 'raster') en = (g.faces > 0.5 && on(g.facesRaster) && !(g.facesRay > 0.5)) ||
           (g.edges > 0.5 && on(g.edgesRaster));
         else if (which === 'gbuf' || which === 'shadow' || which === 'light') en = g.faces > 0.5;
+        else if (which === 'v2geom' || which === 'v2mat' || which === 'v2light' || which === 'v2mod' ||
+          which === 'v2refl') en = g.faces > 0.5 && (g.v2 === undefined || g.v2 > 0.5);
+        else if (which === 'v2shadow') en = g.faces > 0.5 && (g.v2 === undefined || g.v2 > 0.5) &&
+          g.shadows > 0.5;
         else if (which === 'wireRound') en = g.edges > 0.5 && on(g.wireRound) && on(g.wirePrims);
         else if (which === 'wirePoly') en = g.edges > 0.5 && on(g.wirePoly) &&
           (on(g.wirePrims) || on(g.wireMesh));
@@ -871,6 +925,90 @@
       this.statVals[k].textContent = k === 'models' || k === 'instances' || k === 'calls'
         ? String(v) : sh(v);
     }
+  };
+
+  // узел варианта v2: тир, шкала и пул собранных вариантов; клик — ручное
+  // переключение тира (2 → 3 → … → 8 → 2), даже если вариант ещё не собран
+  TexPanel.prototype.varNode = function (n) {
+    var self = this;
+    var el = document.createElement('div');
+    el.className = 'dg-node stat';
+    el.dataset.id = n.id;
+    var head = document.createElement('div');
+    head.className = 'dg-head';
+    var name = document.createElement('span');
+    name.className = 'dg-name';
+    name.setAttribute('data-i18n', 'game-engine.tfV2Var');
+    name.textContent = GE.t('game-engine.tfV2Var', 'v2 variant · click to switch tier');
+    head.appendChild(name);
+    el.appendChild(head);
+    var grid = document.createElement('div');
+    grid.className = 'dg-stat';
+    var rows = [
+      ['level', 'game-engine.v2rLevel', 'tier (k×k)' ],
+      ['scale', 'game-engine.v2rScale', 'k × k · leaves · steps · objects'],
+      ['used', 'game-engine.v2rUsed', 'leaves used / objects'],
+      ['key', 'game-engine.v2rKey', 'variant key'],
+      ['pool', 'game-engine.v2rPool', 'compiled variants in memory'],
+      ['state', 'game-engine.v2rState', 'state']
+    ];
+    if (!this.varVals) this.varVals = {};
+    rows.forEach(function (r) {
+      var k = document.createElement('span');
+      k.setAttribute('data-i18n', r[1]);
+      k.textContent = GE.t(r[1], r[2]);
+      var v = document.createElement('b');
+      v.textContent = '—';
+      grid.appendChild(k);
+      grid.appendChild(v);
+      this.varVals[r[0]] = v;
+    }, this);
+    el.appendChild(grid);
+    el.title = GE.t('game-engine.v2VarTitle',
+      'The tier is chosen before shader compilation from the number of objects: k branches and k levels give k^k leaves and k² box tests. Click cycles the tier by hand.');
+    el.addEventListener('click', function (e) {
+      if (nodeClickIgnored(e, el)) return;
+      var r = self.renderer();
+      if (r && r.v2CycleLevel) { r.v2CycleLevel(); self.paintVariant(r); }
+    });
+    return el;
+  };
+
+  // цифры варианта: renderer.v2Info()
+  TexPanel.prototype.paintVariant = function (r) {
+    if (!this.varVals || !r || !r.v2Info) return;
+    var i = r.v2Info();
+    var sh = GE.fmtShort || function (v) { return String(Math.round(v || 0)); };
+    var set = function (k, t) { if (this.varVals[k]) this.varVals[k].textContent = t; };
+    set.call(this, 'level', i.level + '×' + i.level + (i.override ? ' · manual' : ' · auto ' + i.autoLevel));
+    set.call(this, 'scale', (GE.V2Scale ? GE.V2Scale.describe(i.level).text : String(i.level)));
+    set.call(this, 'used', sh(i.leavesUsed) + ' / ' + sh(i.objects));
+    set.call(this, 'key', i.key);
+    set.call(this, 'pool', (i.variants.length ? i.variants.join(', ') : '—'));
+    set.call(this, 'state', i.compiling ? 'compiling ' + i.compiling :
+      (i.active === i.key ? 'ready' : 'waiting (' + (i.active || 'old v1') + ')'));
+  };
+
+  // карточка-заметка: слой интерфейса (3) в графе
+  TexPanel.prototype.noteNode = function (n) {
+    var el = document.createElement('div');
+    el.className = 'dg-node stat';
+    el.dataset.id = n.id;
+    var head = document.createElement('div');
+    head.className = 'dg-head';
+    var name = document.createElement('span');
+    name.className = 'dg-name';
+    name.setAttribute('data-i18n', 'game-engine.tfUiLayer');
+    name.textContent = GE.t('game-engine.tfUiLayer', 'layer 3 · interface (reserved)');
+    head.appendChild(name);
+    el.appendChild(head);
+    var info = document.createElement('div');
+    info.className = 'dg-role';
+    info.setAttribute('data-i18n', 'game-engine.tfUiLayerRole');
+    info.textContent = GE.t('game-engine.tfUiLayerRole',
+      'the third layer: drawn after the frame is assembled, no BVH, no g-buffer; contract reserved, not implemented yet');
+    el.appendChild(info);
+    return el;
   };
 
   // узел-буфер: картинки нет — вместо неё список данных, в шапке размер
@@ -1525,7 +1663,8 @@
       var el = null;
       if (n.kind === 'pass') el = self.passNode(n);
       else if (n.kind === 'buf') el = self.bufNode(n, bufById[n.id]);
-      else if (n.kind === 'stat') el = self.statNode(n);
+      else if (n.kind === 'stat') el = n.varNode ? self.varNode(n) : self.statNode(n);
+      else if (n.kind === 'note') el = self.noteNode(n);
       else el = self.texNode(n.id, n.kind === 'tex' ? byId[n.id] : null);
       el.style.width = CELL_W + 'px';
       el.style.left = '0px';
@@ -1680,6 +1819,7 @@
     var rr = this.renderer();
     this.paintStages(rr && rr.gpuStages ? rr.gpuStages() : null);
     this.paintRaster(rr);
+    this.paintVariant(rr);
     for (var id in this.cells) {
       var tm = tex[id];
       if (!tm) continue;

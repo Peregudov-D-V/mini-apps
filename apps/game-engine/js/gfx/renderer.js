@@ -30,7 +30,8 @@
   // shadow.wgsl, light.wgsl, wire_round.wgsl, wire_poly.wgsl, wire_box.wgsl,
   // wire_merge.wgsl, blit.wgsl (сборка на экран)
   var TIMING_STAGES = ['sky', 'raster', 'rasterEdge', 'gbuf', 'shadow', 'light',
-    'wireRound', 'wirePoly', 'wireBox', 'wireMerge', 'present'];
+    'wireRound', 'wirePoly', 'wireBox', 'wireMerge', 'present',
+    'v2geom', 'v2mat', 'v2refl', 'v2mod'];
   // шейдеры граней шага 1: геометрия, тени, свет
   var FACE_URLS = {
     gbuf: './shaders/gbuf.wgsl',
@@ -266,8 +267,24 @@
                   gbuf: { state: 'idle', ms: 0 }, shadow: { state: 'idle', ms: 0 },
                   light: { state: 'idle', ms: 0 },
                   wireRound: { state: 'idle', ms: 0 }, wirePoly: { state: 'idle', ms: 0 },
-                  wireBox: { state: 'idle', ms: 0 }, wireMerge: { state: 'idle', ms: 0 } };
+                  wireBox: { state: 'idle', ms: 0 }, wireMerge: { state: 'idle', ms: 0 },
+                  v2geom: { state: 'idle', ms: 0 }, v2mat: { state: 'idle', ms: 0 },
+                  v2shadow: { state: 'idle', ms: 0 }, v2refl: { state: 'idle', ms: 0 },
+                  v2light: { state: 'idle', ms: 0 }, v2mod: { state: 'idle', ms: 0 } };
     this.onBake = null;
+
+    // ---- движок v2 (2.0): варианты шейдеров по ёмкостям, пул, переключение ----
+    // variants[key] = { key, plan, pipes, bgl, ms } — собранные варианты живут
+    // в памяти: старый остаётся, пока не понадобится новый, и к нему можно вернуться.
+    this.v2 = { variants: {}, active: null, want: null, compiling: null,
+                failedKey: null, matDirty: true, log: [] };
+    this.v2On = true;           // путь v2 (иначе старый кадр 1.56 как запасной)
+    this.v2Refl = false;        // отражения/перенаправление луча
+    this.v2Soft = false;        // мягкие тени (четыре луча)
+    this.v2MaskBlur = false;    // модификатор-размытие маски теней (ping-pong)
+    this.v2AutoDown = true;     // автоматическое понижение тира
+    this.v2LevelOverride = 0;   // ручной выбор тира в схеме (0 — автоматически)
+    this.v2KindsBuild = -1;
     // проходы рёбер: три компонента + сборка, у каждого свой пайплайн и своё состояние
     this.wirePipe = {};          // 'round' | 'poly' | 'box' | 'merge' -> пайплайн
     this.wireFailed = {};        // который не собрался (пробуем ещё раз через retryScene)
@@ -592,6 +609,25 @@
       size: this.maxNodes * 8 * 4,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
     });
+
+    // v2 (2.0): таблица материалов (256 записей vec4f) и два uniform для
+    // модификатора (режим и радиус); ping-pong модификаторов — пара текстур v2Tex
+    this.v2MatBuf = device.createBuffer({
+      label: 'v2 materials (storage)',
+      size: 256 * 4 * 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+    });
+    this.v2ModUBA = device.createBuffer({
+      label: 'v2 modifier A (uniform)', size: 16,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+    });
+    this.v2ModUBB = device.createBuffer({
+      label: 'v2 modifier B (uniform)', size: 16,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+    });
+    var modP = new Float32Array([1, 1, 0, 0]);   // режим 1 — коробка, радиус 1 px
+    device.queue.writeBuffer(this.v2ModUBA, 0, modP);
+    device.queue.writeBuffer(this.v2ModUBB, 0, modP);
 
     // небо отдельным проходом: единственная привязка — значения кадра
     if (this.skyPipeline) this.makeSkyGroup();
@@ -1523,6 +1559,28 @@
       this.viewNormal = this.texNormal.createView();
       this.texShadow = tex(d, 'shadow mask', this.dynW, this.dynH, SHADOW_FORMAT);
       this.viewShadow = this.texShadow.createView();
+      // v2 (2.0): карты id, поверхность, отражения и пара текстур под модификаторы
+      if (this.v2Tex) {
+        var oldV = [this.v2Tex.objId, this.v2Tex.matId, this.v2Tex.surface, this.v2Tex.refl,
+          this.v2Tex.modA, this.v2Tex.modB];
+        for (var vi = 0; vi < oldV.length; vi++) { try { if (oldV[vi]) oldV[vi].destroy(); } catch (e) {} }
+      }
+      this.v2Tex = {};
+      this.v2Tex.objId = tex(d, 'v2: object id', this.dynW, this.dynH, 'r32uint');
+      this.v2Tex.viewObjId = this.v2Tex.objId.createView();
+      this.v2Tex.matId = tex(d, 'v2: material id', this.dynW, this.dynH, 'r32uint');
+      this.v2Tex.viewMatId = this.v2Tex.matId.createView();
+      this.v2Tex.surface = tex(d, 'v2: surface (albedo + spec)', this.dynW, this.dynH, ALBEDO_FORMAT);
+      this.v2Tex.viewSurface = this.v2Tex.surface.createView();
+      this.v2Tex.refl = tex(d, 'v2: reflection', this.dynW, this.dynH, 'rgba16float');
+      this.v2Tex.viewRefl = this.v2Tex.refl.createView();
+      this.v2Tex.modA = tex(d, 'v2: modifier A', this.dynW, this.dynH, SHADOW_FORMAT);
+      this.v2Tex.viewModA = this.v2Tex.modA.createView();
+      this.v2Tex.modB = tex(d, 'v2: modifier B', this.dynW, this.dynH, SHADOW_FORMAT);
+      this.v2Tex.viewModB = this.v2Tex.modB.createView();
+      // верхнеуровневые ссылки: по ним идут превью и учёт памяти
+      this.texV2Surface = this.v2Tex.surface;
+      this.texV2Refl = this.v2Tex.refl;
       this.texDyn = tex(d, 'faces: colour + sky mask', this.dynW, this.dynH, f);
       this.viewDyn = this.texDyn.createView();
       this.texTDyn = tex(d, 'gbuf: distances', this.dynW, this.dynH, this.distFormat);
@@ -1925,6 +1983,7 @@
       this.treeUploaded = this.treeBuilds;
       this.markBuffer('nodes');
       this.markBuffer('nodeAux');
+      if (this.v2) this.v2.matDirty = true;   // состав сцены новый — таблица материалов тоже
     }
   };
 
@@ -2057,12 +2116,399 @@
   // сборка видит пустой слой (небо + рёбра) до готовности.
   Renderer.prototype.drawFaces = function (encoder) {
     if (!this.facesOn) return;
+    if (this.v2On) {
+      if (this.drawFacesV2(encoder)) return;
+      // варианта ещё нет (первая сборка) — рисуем старым кадром, пока он не готов
+      var pipes0 = this.pipelineFor();
+      if (pipes0) {
+        this.drawGbuf(encoder, pipes0);
+        this.drawShadow(encoder, pipes0);
+        this.drawLight(encoder, pipes0);
+      } else {
+        this.clearFaceLayers(encoder);
+      }
+      return;
+    }
     var pipes = this.pipelineFor();    // просит собрать шейдеры, если их ещё нет
     if (!pipes) { this.clearFaceLayers(encoder); return; }
     this.drawGbuf(encoder, pipes);
     this.drawShadow(encoder, pipes);
     this.drawLight(encoder, pipes);
   };
+
+  // ---- v2: варианты, проходы, пул (2.0) ------------------------------------
+
+  // План варианта: всё, от чего зависит СОБРАННАЯ программа.
+  //   L — тир дерева k×k (k ветвей, k уровней, TREE_STACK_MAX = k+1);
+  //   s — тени: 0 нет, 1 жёсткие, 2 мягкие (V2_SOFT);
+  //   r — отражения/перенаправление луча (V2_REFL_ALL);
+  //   k — виды рендера сцены (1 аналитика, 2 модели);
+  //   m — ёмкость таблицы материалов.
+  Renderer.prototype.v2Plan = function () {
+    var st = this.treeStats || {};
+    var level = st.level || (GE.Tree && GE.Tree.LEVEL) || 4;
+    if (this.v2LevelOverride) level = this.v2LevelOverride;
+    var shadow = (this.params[36] > 0.5) ? (this.v2Soft ? 2 : 1) : 0;
+    var refl = this.v2Refl ? 1 : 0;
+    if (this.v2KindsBuild !== this.treeBuilds) {
+      this.v2KindsBuild = this.treeBuilds;
+      var k = 1;
+      for (var i = 0; i < this.primCount; i++) {
+        var w = this.primU32[i * 8 + 3];
+        if (((w >>> 16) & 255) === 2) { k |= 2; break; }
+      }
+      this.v2Kinds = k;
+      this.v2.matDirty = true;
+    }
+    var kinds = this.v2Kinds || 1;
+    var cap = 256;
+    return {
+      level: level, shadow: shadow, refl: refl, kinds: kinds, cap: cap, soft: shadow === 2,
+      key: 'L' + level + '.s' + shadow + '.r' + refl + '.k' + kinds + '.m' + cap
+    };
+  };
+
+  // Запросить сборку варианта, если его ещё нет (один в работе за раз;
+  // пока он собирается, рисует активный/старый).
+  Renderer.prototype.v2Ensure = function (plan) {
+    var v2 = this.v2;
+    if (v2.compiling) return;
+    if (v2.variants[plan.key]) return;
+    if (v2.failedKey === plan.key) return;
+    this.v2Compile(plan);
+  };
+
+  Renderer.prototype.v2SetBake = function (state, ms) {
+    var keys = ['v2geom', 'v2mat', 'v2shadow', 'v2refl', 'v2light', 'v2mod'];
+    for (var i = 0; i < keys.length; i++) this.setBake(keys[i], state, ms);
+  };
+
+  // Сборка одного варианта: WGSL-файлы с константами тира, свои раскладки
+  // привязок и пайплайны. Всё асинхронно; готовый вариант кладётся в пул.
+  Renderer.prototype.v2Compile = function (plan) {
+    var self = this, device = this.device, v2 = this.v2;
+    v2.compiling = plan.key;
+    var t0 = nowMs();
+    this.v2SetBake('baking', 0);
+    if (device.pushErrorScope) device.pushErrorScope('validation');
+    (async function () {
+      try {
+        var stack = Math.min(24, Math.max(3, plan.level + 1));
+        var base = { TREE_STACK_MAX: stack, TREE_LEVEL: plan.level, TREE_STEPS: plan.level * plan.level };
+        function defs(extra) {
+          var o = {};
+          for (var k in base) o[k] = base[k];
+          for (var k2 in extra) o[k2] = extra[k2];
+          return o;
+        }
+        var codes = await Promise.all([
+          GE.loadShader('./shaders/v2_geom.wgsl', defs({})),
+          GE.loadShader('./shaders/v2_mat.wgsl', defs({ V2_MAT_CAP: plan.cap })),
+          plan.shadow ? GE.loadShader('./shaders/v2_shadow.wgsl', defs(plan.soft ? { V2_SOFT: 1 } : {})) : null,
+          GE.loadShader('./shaders/v2_refl.wgsl', defs({ V2_REFL_ALL: plan.refl ? '0.35' : '0.0' })),
+          GE.loadShader('./shaders/v2_light.wgsl', defs({})),
+          GE.loadShader('./shaders/v2_mod.wgsl', defs({}))
+        ]);
+        var names = ['v2_geom.wgsl', 'v2_mat.wgsl', plan.shadow ? 'v2_shadow.wgsl' : '',
+          'v2_refl.wgsl', 'v2_light.wgsl', 'v2_mod.wgsl'];
+        var mods = [];
+        for (var i = 0; i < codes.length; i++) {
+          if (!codes[i]) { mods.push(null); continue; }
+          var md = await GE.shaderModule(device, codes[i], names[i]);
+          await GE.assertCompiles(md, names[i], true);
+          mods.push(md);
+        }
+
+        // раскладки привязок v2
+        var FR = GPUShaderStage.FRAGMENT;
+        function texF(b) { return { binding: b, visibility: FR, texture: { sampleType: 'float' } }; }
+        function texU(b) { return { binding: b, visibility: FR, texture: { sampleType: 'unfilterable-float' } }; }
+        function texI(b) { return { binding: b, visibility: FR, texture: { sampleType: 'uint' } }; }
+        function stR(b) { return { binding: b, visibility: FR, buffer: { type: 'read-only-storage' } }; }
+        function uni(b) { return { binding: b, visibility: FR, buffer: { type: 'uniform' } }; }
+        var matBGL = device.createBindGroupLayout({ label: 'v2_mat', entries: [
+          uni(0), texF(1), texI(2), texI(3), stR(4), stR(5)
+        ] });
+        var matLayout = device.createPipelineLayout({ label: 'v2_mat', bindGroupLayouts: [matBGL] });
+        var reflBGL = device.createBindGroupLayout({ label: 'v2_refl', entries: [
+          uni(0), stR(1), stR(2), stR(3), stR(4), stR(5), stR(6),
+          texF(7), texF(8), texU(9), texF(10),
+          { binding: 11, visibility: FR, sampler: { type: 'filtering' } }
+        ] });
+        var reflLayout = device.createPipelineLayout({ label: 'v2_refl', bindGroupLayouts: [reflBGL] });
+        var lightBGL = device.createBindGroupLayout({ label: 'v2_light', entries: [
+          uni(0), texF(1), texF(2), texU(3), texF(4), texF(5),
+          { binding: 6, visibility: FR, sampler: { type: 'filtering' } },
+          texF(7)
+        ] });
+        var lightLayout = device.createPipelineLayout({ label: 'v2_light', bindGroupLayouts: [lightBGL] });
+        var modBGL = device.createBindGroupLayout({ label: 'v2_mod', entries: [
+          texF(0), uni(1)
+        ] });
+        var modLayout = device.createPipelineLayout({ label: 'v2_mod', bindGroupLayouts: [modBGL] });
+
+        var vsOf = function (m) { return { module: m, entryPoint: 'vs_main' }; };
+        var pipes = {};
+        pipes.geom = await self.createPipeline({
+          label: 'v2_geom', layout: self.gbufLayout,
+          vertex: vsOf(mods[0]),
+          fragment: { module: mods[0], entryPoint: 'fs_main', targets: [
+            { format: ALBEDO_FORMAT }, { format: NORMAL_FORMAT }, { format: self.distFormat },
+            { format: 'r32uint' }, { format: 'r32uint' }] },
+          primitive: { topology: 'triangle-list' }
+        });
+        pipes.mat = await self.createPipeline({
+          label: 'v2_mat', layout: matLayout,
+          vertex: vsOf(mods[1]),
+          fragment: { module: mods[1], entryPoint: 'fs_main', targets: [{ format: ALBEDO_FORMAT }] },
+          primitive: { topology: 'triangle-list' }
+        });
+        if (mods[2]) {
+          pipes.shadow = await self.createPipeline({
+            label: 'v2_shadow', layout: self.shadowLayout,
+            vertex: vsOf(mods[2]),
+            fragment: { module: mods[2], entryPoint: 'fs_main', targets: [{ format: SHADOW_FORMAT }] },
+            primitive: { topology: 'triangle-list' }
+          });
+        }
+        pipes.refl = await self.createPipeline({
+          label: 'v2_refl', layout: reflLayout,
+          vertex: vsOf(mods[3]),
+          fragment: { module: mods[3], entryPoint: 'fs_main', targets: [{ format: 'rgba16float' }] },
+          primitive: { topology: 'triangle-list' }
+        });
+        pipes.light = await self.createPipeline({
+          label: 'v2_light', layout: lightLayout,
+          vertex: vsOf(mods[4]),
+          fragment: { module: mods[4], entryPoint: 'fs_main', targets: [{ format: self.format }] },
+          primitive: { topology: 'triangle-list' }
+        });
+        pipes.mod = await self.createPipeline({
+          label: 'v2_mod', layout: modLayout,
+          vertex: vsOf(mods[5]),
+          fragment: { module: mods[5], entryPoint: 'fs_main', targets: [{ format: SHADOW_FORMAT }] },
+          primitive: { topology: 'triangle-list' }
+        });
+
+        var verr = device.popErrorScope ? await device.popErrorScope() : null;
+        if (verr) throw verr;
+        var ms = nowMs() - t0;
+        v2.variants[plan.key] = {
+          key: plan.key, plan: plan, pipes: pipes,
+          bgl: { mat: matBGL, refl: reflBGL, light: lightBGL, mod: modBGL },
+          ms: ms
+        };
+        if (v2.compiling === plan.key) v2.compiling = null;
+        v2.failedKey = null;
+        self.v2SetBake('ok', ms);
+        self.v2.log.push('+' + plan.key + ' ' + ms.toFixed(0) + ' ms');
+        if (self.v2.log.length > 12) self.v2.log.shift();
+        self.forceDraw();
+      } catch (err) {
+        if (device.popErrorScope) { try { await device.popErrorScope(); } catch (e2) {} }
+        if (v2.compiling === plan.key) v2.compiling = null;
+        v2.failedKey = plan.key;
+        self.v2SetBake('fail', nowMs() - t0);
+        console.error('[v2] шейдер не собрался', plan.key, err);
+        GE.gpuFail('shader', err, { soft: true });
+      }
+    })();
+  };
+
+  // Привязки пяти проходов варианта: собираются на кадр, чтобы не держать
+  // устаревшие группы после смены буферов/текстур (они дёшевы).
+  Renderer.prototype.v2Groups = function (v, shadowView, reflView) {
+    var d = this.device;
+    if (!this.uniformBuffer || !this.v2MatBuf || !this.v2Tex) return null;
+    if (!this.viewRastAlbedo || !this.viewRastNormal || !this.viewRastZ) return null;
+    var e = this.faceBufferEntries();
+    var geom = d.createBindGroup({ label: 'v2_geom bindings', layout: this.gbufBGL,
+      entries: e.concat([
+        { binding: 7, resource: this.viewRastAlbedo },
+        { binding: 8, resource: this.viewRastNormal },
+        { binding: 9, resource: this.viewRastZ }
+      ]) });
+    var mat = d.createBindGroup({ label: 'v2_mat bindings', layout: v.bgl.mat, entries: [
+      { binding: 0, resource: { buffer: this.uniformBuffer } },
+      { binding: 1, resource: this.viewAlbedo },
+      { binding: 2, resource: this.v2Tex.viewObjId },
+      { binding: 3, resource: this.v2Tex.viewMatId },
+      { binding: 4, resource: { buffer: this.primBuffer } },
+      { binding: 5, resource: { buffer: this.v2MatBuf } }
+    ] });
+    var shadow = d.createBindGroup({ label: 'v2_shadow bindings', layout: this.shadowBGL,
+      entries: e.concat([
+        { binding: 7, resource: this.viewNormal },
+        { binding: 8, resource: this.viewTDyn }
+      ]) });
+    var refl = d.createBindGroup({ label: 'v2_refl bindings', layout: v.bgl.refl,
+      entries: e.concat([
+        { binding: 7, resource: this.v2Tex.viewSurface },
+        { binding: 8, resource: this.viewNormal },
+        { binding: 9, resource: this.viewTDyn },
+        { binding: 10, resource: this.skyView },
+        { binding: 11, resource: this.sampler }
+      ]) });
+    var light = d.createBindGroup({ label: 'v2_light bindings', layout: v.bgl.light, entries: [
+      { binding: 0, resource: { buffer: this.uniformBuffer } },
+      { binding: 1, resource: this.v2Tex.viewSurface },
+      { binding: 2, resource: this.viewNormal },
+      { binding: 3, resource: this.viewTDyn },
+      { binding: 4, resource: shadowView || this.viewShadow },
+      { binding: 5, resource: this.skyView },
+      { binding: 6, resource: this.sampler },
+      { binding: 7, resource: reflView || this.v2Tex.viewRefl }
+    ] });
+    return { geom: geom, mat: mat, shadow: shadow, refl: refl, light: light };
+  };
+
+  // Таблица материалов: запись vec4f (rgb цвет, w — сила отражения) на каждый
+  // ненулевой matId. Строится из примитивов, когда сцена упакована заново.
+  Renderer.prototype.v2UploadMaterials = function () {
+    if (!this.v2 || !this.v2.matDirty || !this.v2MatBuf) return;
+    this.v2.matDirty = false;
+    if (!this.v2MatData) this.v2MatData = new Float32Array(256 * 4);
+    var tab = this.v2MatData;
+    tab.fill(0);
+    for (var i = 0; i < this.primCount; i++) {
+      var w = this.primU32[i * 8 + 3];
+      var m = w & 255;
+      if (m === 0) continue;
+      var o = m * 4;
+      if (tab[o] === 0 && tab[o + 1] === 0 && tab[o + 2] === 0) {
+        var go = i * PRIM_FLOATS + 28;   // g = восьмой vec4 примитива (цвет)
+        tab[o] = this.primData[go];
+        tab[o + 1] = this.primData[go + 1];
+        tab[o + 2] = this.primData[go + 2];
+        tab[o + 3] = 0.0;                // spec: отражения включает рубильник/материал
+      }
+    }
+    this.device.queue.writeBuffer(this.v2MatBuf, 0, tab);
+    this.markBuffer('v2mat');
+  };
+
+  // Пустой проход очистки текстуры (маска теней, отражения).
+  Renderer.prototype.v2Clear = function (encoder, view, value, label) {
+    var pass = encoder.beginRenderPass({ label: label, colorAttachments: [
+      { view: view, clearValue: value, loadOp: 'clear', storeOp: 'store' }
+    ] });
+    pass.end();
+  };
+
+  // Цепочка v2: геометрия (2 карты id) → материалы → тени (вариант) →
+  // модификатор маски (ping-pong) → отражения (перенаправление луча) → свет.
+  Renderer.prototype.drawFacesV2 = function (encoder) {
+    if (!this.v2Tex || !this.v2Tex.objId) return false;
+    var v2 = this.v2;
+    var plan = this.v2Plan();
+    v2.want = plan.key;
+    if (!v2.variants[plan.key]) this.v2Ensure(plan);
+    var activeKey = v2.variants[plan.key] ? plan.key : v2.active;
+    var v = activeKey ? v2.variants[activeKey] : null;
+    if (!v || !v.pipes) return false;
+    v2.active = activeKey;
+    this.v2UploadMaterials();
+
+    var shadowView = this.viewShadow;
+    var reflView = this.v2Tex.viewRefl;
+    var g = this.v2Groups(v, shadowView, reflView);
+    if (!g) return false;
+
+    // 1) геометрия: albedo, нормаль, расстояние + две карты id
+    this.fullPass(encoder, 'v2geom', 'v2_geom', v.pipes.geom, g.geom, [
+      { view: this.viewAlbedo, clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: 'clear', storeOp: 'store' },
+      { view: this.viewNormal, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' },
+      { view: this.viewTDyn, clearValue: { r: -1, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' },
+      { view: this.v2Tex.viewObjId, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' },
+      { view: this.v2Tex.viewMatId, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' }
+    ]);
+
+    // 2) материалы: по двум картам id собрать поверхность (цвет + spec)
+    this.fullPass(encoder, 'v2mat', 'v2_mat', v.pipes.mat, g.mat, [
+      { view: this.v2Tex.viewSurface, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' }
+    ]);
+
+    // 3) тени: жёсткие или мягкие по варианту; выключены — маска 1
+    var shadowsOn = this.params[36] > 0.5;
+    if (shadowsOn && v.pipes.shadow) {
+      this.fullPass(encoder, 'shadow', 'v2_shadow', v.pipes.shadow, g.shadow, [
+        { view: this.viewShadow, clearValue: { r: 1, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' }
+      ]);
+    } else {
+      this.v2Clear(encoder, this.viewShadow, { r: 1, g: 0, b: 0, a: 0 }, 'v2 shadow (off)');
+    }
+
+    // 3b) модификатор: размытие маски теней. Та же программа v2_mod.wgsl дважды:
+    //     shadow → modA, modA → modB (ping-pong, читаем одну, пишем другую)
+    if (this.v2MaskBlur && shadowsOn && v.pipes.mod) {
+      var gm1 = this.device.createBindGroup({ label: 'v2_mod A', layout: v.bgl.mod, entries: [
+        { binding: 0, resource: this.viewShadow },
+        { binding: 1, resource: { buffer: this.v2ModUBA } }
+      ] });
+      this.fullPass(encoder, 'v2mod', 'v2_mod blur H', v.pipes.mod, gm1, [
+        { view: this.v2Tex.viewModA, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' }
+      ]);
+      var gm2 = this.device.createBindGroup({ label: 'v2_mod B', layout: v.bgl.mod, entries: [
+        { binding: 0, resource: this.v2Tex.viewModA },
+        { binding: 1, resource: { buffer: this.v2ModUBB } }
+      ] });
+      this.fullPass(encoder, 'v2mod', 'v2_mod blur V', v.pipes.mod, gm2, [
+        { view: this.v2Tex.viewModB, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' }
+      ]);
+      shadowView = this.v2Tex.viewModB;
+    }
+
+    // 4) отражения/перенаправление луча: пишут в свою текстуру; выключены — чёрное
+    if (plan.refl) {
+      var gr = this.v2Groups(v, shadowView, reflView);
+      this.fullPass(encoder, 'v2refl', 'v2_refl', v.pipes.refl, gr.refl, [
+        { view: reflView, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' }
+      ]);
+    } else {
+      this.v2Clear(encoder, reflView, { r: 0, g: 0, b: 0, a: 0 }, 'v2 refl (off)');
+    }
+
+    // 5) свет: поверхность + нормаль + расстояние + маска + отражения + небо
+    var gl = this.v2Groups(v, shadowView, reflView);
+    this.fullPass(encoder, 'light', 'v2_light', v.pipes.light, gl.light, [
+      { view: this.viewDyn, clearValue: FACE_CLEAR, loadOp: 'clear', storeOp: 'store' }
+    ]);
+    return true;
+  };
+
+  // Ручное переключение тира в схеме: 2 → 3 → … → 8 → авто; вариант
+  // собирается, если его ещё нет в пуле. Возвращает новый уровень (0 — авто).
+  Renderer.prototype.v2CycleLevel = function () {
+    var cur = this.v2LevelOverride || (this.treeStats && this.treeStats.level) || 4;
+    var next = cur + 1;
+    if (next > 8) next = 0;     // круг замкнулся — вернуться к автоматике
+    this.v2LevelOverride = next;
+    this.forceDraw();
+    return next;
+  };
+
+  // Что показать в узле вариантов схемы.
+  Renderer.prototype.v2Info = function () {
+    var plan = this.v2Plan();
+    var st = this.treeStats || {};
+    var keys = Object.keys(this.v2.variants);
+    var desc = GE.V2Scale ? GE.V2Scale.describe(plan.level) : { text: String(plan.level) };
+    return {
+      level: plan.level,
+      autoLevel: st.level || plan.level,
+      scale: desc.text,
+      key: plan.key,
+      active: this.v2.active || '',
+      compiling: this.v2.compiling || '',
+      variants: keys,
+      objects: st.groups || 0,
+      leavesUsed: st.leavesUsed || 0,
+      steps: plan.level * plan.level,
+      autoDown: !!this.v2AutoDown,
+      override: this.v2LevelOverride || 0
+    };
+  };
+
 
   // один полноэкранный проход (общий код всех проходов): метки времени,
   // описание целей, один вызов draw(3)
@@ -2425,6 +2871,12 @@
       { id: 'faces', label: 'game-engine.texFaces',
         fb: 'faces: lit colour + sky mask (moving frame)', by: 'light.wgsl',
         tex: 'texDyn', kind: 'color', upd: 'frame' },
+      { id: 'surface', label: 'game-engine.texSurface',
+        fb: 'v2_mat: material colour + reflection strength (moving frame)', by: 'v2_mat.wgsl',
+        tex: 'texV2Surface', kind: 'color', upd: 'frame' },
+      { id: 'refl', label: 'game-engine.texRefl',
+        fb: 'v2_refl: reflected ray colour × mask (moving frame)', by: 'v2_refl.wgsl',
+        tex: 'texV2Refl', kind: 'color', upd: 'frame' },
       { id: 'rastAlbedo', label: 'game-engine.texRastAlbedo',
         fb: 'raster: model albedo (moving frame)', by: 'raster.wgsl',
         tex: 'texRastAlbedo', kind: 'color', upd: 'frame' },

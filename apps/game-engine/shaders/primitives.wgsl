@@ -50,10 +50,11 @@ struct Hit {
   t      : f32,     // расстояние вдоль луча (T_MISS — промах)
   normal : vec3f,   // нормаль поверхности, наружу (с учётом «вывернуть»)
   albedo : vec3f,   // цвет поверхности
+  id     : u32,     // id объекта (номер примитива; 0xFFFFFFFF — нет)
 };
 
 fn miss() -> Hit {
-  return Hit(T_MISS, vec3f(0.0, 1.0, 0.0), vec3f(0.5, 0.5, 0.55));
+  return Hit(T_MISS, vec3f(0.0, 1.0, 0.0), vec3f(0.5, 0.5, 0.55), 0xFFFFFFFFu);
 }
 
 // ------------------------------------------------------------
@@ -79,16 +80,18 @@ var<private> s_t1 : array<f32, CAP>;
 var<private> s_n0 : array<vec3f, CAP>;
 var<private> s_n1 : array<vec3f, CAP>;
 var<private> s_al : array<vec4f, CAP>;
+var<private> s_id : array<u32, CAP>;    // id объекта (номер примитива) у интервала
 var<private> s_cnt : array<i32, STACK_MAX>;
 var<private> s_top : i32;
 
-fn setIv(base : i32, k : i32, t0 : f32, t1 : f32, n0 : vec3f, n1 : vec3f, albedo : vec4f) {
+fn setIv(base : i32, k : i32, t0 : f32, t1 : f32, n0 : vec3f, n1 : vec3f, albedo : vec4f, id : u32) {
   let i = base + k;
   s_t0[i] = t0;
   s_t1[i] = t1;
   s_n0[i] = n0;
   s_n1[i] = n1;
   s_al[i] = albedo;
+  s_id[i] = id;
 }
 
 // заготовка материалов (до 255, id в m.w): материал 0 — просто цвет примитива;
@@ -135,7 +138,7 @@ fn sphereIntervals(pid : u32, ro : vec3f, rd : vec3f, base : i32, shadow : bool)
   var n0 = normalize(ro + rd * t0 - c);
   var n1 = normalize(ro + rd * t1 - c);
   if (inv > 0.5) { n0 = -n0; n1 = -n1; }
-  setIv(base, 0, t0, t1, n0, n1, alb);
+  setIv(base, 0, t0, t1, n0, n1, alb, pid);
   return 1;
 }
 
@@ -182,7 +185,7 @@ fn boxIntervals(pid : u32, ro : vec3f, rd : vec3f, base : i32) -> i32 {
   var n0 = X * n0l.x + Y * n0l.y + Z * n0l.z;
   var n1 = X * n1l.x + Y * n1l.y + Z * n1l.z;
   if (inv > 0.5) { n0 = -n0; n1 = -n1; }
-  setIv(base, 0, tmin, tmax, n0, n1, alb);
+  setIv(base, 0, tmin, tmax, n0, n1, alb, pid);
   return 1;
 }
 
@@ -308,7 +311,7 @@ fn coneIntervals(pid : u32, ro : vec3f, rd : vec3f, base : i32) -> i32 {
     if (ct[k] > tmax) { tmax = ct[k]; nmax = cn[k]; }
   }
   if (inv > 0.5) { nmin = -nmin; nmax = -nmax; }
-  setIv(base, 0, tmin, tmax, nmin, nmax, alb);
+  setIv(base, 0, tmin, tmax, nmin, nmax, alb, pid);
   return 1;
 }
 
@@ -337,7 +340,7 @@ fn planeInterval(pid : u32, ro : vec3f, rd : vec3f, base : i32) -> i32 {
 
   var nn = n;
   if (inv > 0.5) { nn = -nn; }
-  setIv(base, 0, t, t, nn, nn, alb);
+  setIv(base, 0, t, t, nn, nn, alb, pid);
   return 1;
 }
 
@@ -363,7 +366,7 @@ fn rectInterval(pid : u32, ro : vec3f, rd : vec3f, base : i32) -> i32 {
   if (abs(du) <= hw && abs(dv) <= hh) {
     var nn = n;
     if (inv > 0.5) { nn = -nn; }
-    setIv(base, 0, t, t, nn, nn, alb);
+    setIv(base, 0, t, t, nn, nn, alb, pid);
     return 1;
   }
   return 0;
@@ -517,7 +520,7 @@ fn modelLeaf(pid : u32, roG : vec3f, rdG : vec3f, base : i32, shadow : bool) -> 
   // открытая модель: нормаль развёрнута к лучу, иначе свет пропадает на изнанке
   if (p.m.z > 0.5 && dot(nw, rdG) > 0.0) { nw = -nw; }
 
-  setIv(base, 0, bestT, bestT, nw, nw, vec4f(primAlbedo(p), p.m.z));
+  setIv(base, 0, bestT, bestT, nw, nw, vec4f(primAlbedo(p), p.m.z), pid);
   return 1;
 }
 
@@ -566,28 +569,31 @@ fn csgCombine(op : u32) {
   var aN0 : array<vec3f, INT_MAX>;
   var aN1 : array<vec3f, INT_MAX>;
   var aAl : array<vec4f, INT_MAX>;
+  var aI : array<u32, INT_MAX>;
   var bT0 : array<f32, INT_MAX>;
   var bT1 : array<f32, INT_MAX>;
   var bN0 : array<vec3f, INT_MAX>;
   var bN1 : array<vec3f, INT_MAX>;
   var bAl : array<vec4f, INT_MAX>;
+  var bI : array<u32, INT_MAX>;
   var rT0 : array<f32, INT_MAX>;
   var rT1 : array<f32, INT_MAX>;
   var rN0 : array<vec3f, INT_MAX>;
   var rN1 : array<vec3f, INT_MAX>;
   var rAl : array<vec4f, INT_MAX>;
+  var rI : array<u32, INT_MAX>;
   var rn : i32 = 0;
 
   var k : i32;
   for (k = 0; k < cntA; k = k + 1) {
     let i = baseA + k;
     aT0[k] = s_t0[i]; aT1[k] = s_t1[i];
-    aN0[k] = s_n0[i]; aN1[k] = s_n1[i]; aAl[k] = s_al[i];
+    aN0[k] = s_n0[i]; aN1[k] = s_n1[i]; aAl[k] = s_al[i]; aI[k] = s_id[i];
   }
   for (k = 0; k < cntB; k = k + 1) {
     let i = baseB + k;
     bT0[k] = s_t0[i]; bT1[k] = s_t1[i];
-    bN0[k] = s_n0[i]; bN1[k] = s_n1[i]; bAl[k] = s_al[i];
+    bN0[k] = s_n0[i]; bN1[k] = s_n1[i]; bAl[k] = s_al[i]; bI[k] = s_id[i];
   }
 
   if (op == OP_UNION) {
@@ -597,17 +603,18 @@ fn csgCombine(op : u32) {
     var gN0 : array<vec3f, 8>;
     var gN1 : array<vec3f, 8>;
     var gAl : array<vec4f, 8>;
+    var gI : array<u32, 8>;
     var gn : i32 = 0;
     var i = 0;
     var j = 0;
     while (i < cntA || j < cntB) {
       if (j >= cntB || (i < cntA && aT0[i] <= bT0[j])) {
         gT0[gn] = aT0[i]; gT1[gn] = aT1[i];
-        gN0[gn] = aN0[i]; gN1[gn] = aN1[i]; gAl[gn] = aAl[i];
+        gN0[gn] = aN0[i]; gN1[gn] = aN1[i]; gAl[gn] = aAl[i]; gI[gn] = aI[i];
         i = i + 1;
       } else {
         gT0[gn] = bT0[j]; gT1[gn] = bT1[j];
-        gN0[gn] = bN0[j]; gN1[gn] = bN1[j]; gAl[gn] = bAl[j];
+        gN0[gn] = bN0[j]; gN1[gn] = bN1[j]; gAl[gn] = bAl[j]; gI[gn] = bI[j];
         j = j + 1;
       }
       gn = gn + 1;
@@ -624,7 +631,7 @@ fn csgCombine(op : u32) {
         if (gT1[kk] > t1) { t1 = gT1[kk]; n1 = gN1[kk]; }
         kk = kk + 1;
       }
-      rT0[rn] = t0; rT1[rn] = t1; rN0[rn] = n0; rN1[rn] = n1; rAl[rn] = al;
+      rT0[rn] = t0; rT1[rn] = t1; rN0[rn] = n0; rN1[rn] = n1; rAl[rn] = al; rI[rn] = gI[k2];
       rn = rn + 1;
       k2 = kk;
     }
@@ -636,10 +643,11 @@ fn csgCombine(op : u32) {
         if (t0 < t1 - 1e-6) {
           var n0 = bN0[j];
           var al = bAl[j];
-          if (aT0[i] >= bT0[j]) { n0 = aN0[i]; al = aAl[i]; }
+          var id0 = bI[j];
+          if (aT0[i] >= bT0[j]) { n0 = aN0[i]; al = aAl[i]; id0 = aI[i]; }
           var n1 = bN1[j];
           if (aT1[i] <= bT1[j]) { n1 = aN1[i]; }
-          rT0[rn] = t0; rT1[rn] = t1; rN0[rn] = n0; rN1[rn] = n1; rAl[rn] = al;
+          rT0[rn] = t0; rT1[rn] = t1; rN0[rn] = n0; rN1[rn] = n1; rAl[rn] = al; rI[rn] = id0;
           rn = rn + 1;
         }
       }
@@ -652,6 +660,7 @@ fn csgCombine(op : u32) {
       var n0 = aN0[i];
       let n1 = aN1[i];
       var al = aAl[i];
+      var id0 = aI[i];
       for (var j = 0; j < cntB; j = j + 1) {
         let b0 = bT0[j];
         let b1 = bT1[j];
@@ -659,7 +668,7 @@ fn csgCombine(op : u32) {
         if (b0 >= seg1 - 1e-6) { break; }
         if (b0 > seg0 + 1e-6) {
           if (rn < INT_MAX) {
-            rT0[rn] = seg0; rT1[rn] = b0; rN0[rn] = n0; rN1[rn] = -bN0[j]; rAl[rn] = al;
+            rT0[rn] = seg0; rT1[rn] = b0; rN0[rn] = n0; rN1[rn] = -bN0[j]; rAl[rn] = al; rI[rn] = id0;
             rn = rn + 1;
           }
         }
@@ -667,13 +676,14 @@ fn csgCombine(op : u32) {
           seg0 = b1;
           n0 = -bN1[j];
           al = bAl[j];
+          id0 = bI[j];
         } else {
           seg0 = seg1;
           break;
         }
       }
       if (seg1 > seg0 + 1e-6 && rn < INT_MAX) {
-        rT0[rn] = seg0; rT1[rn] = seg1; rN0[rn] = n0; rN1[rn] = n1; rAl[rn] = al;
+        rT0[rn] = seg0; rT1[rn] = seg1; rN0[rn] = n0; rN1[rn] = n1; rAl[rn] = al; rI[rn] = id0;
         rn = rn + 1;
       }
     }
@@ -682,7 +692,7 @@ fn csgCombine(op : u32) {
   for (k = 0; k < rn; k = k + 1) {
     let i = baseA + k;
     s_t0[i] = rT0[k]; s_t1[i] = rT1[k];
-    s_n0[i] = rN0[k]; s_n1[i] = rN1[k]; s_al[i] = rAl[k];
+    s_n0[i] = rN0[k]; s_n1[i] = rN1[k]; s_al[i] = rAl[k]; s_id[i] = rI[k];
   }
   s_cnt[sA] = rn;
   s_top = sA + 1;
@@ -701,11 +711,11 @@ fn csgFoldHit(best : Hit, ro : vec3f, rd : vec3f) -> Hit {
       let ds = al.w;
       let t0 = s_t0[i];
       if (t0 > T_EPS && t0 < b.t && (ds > 0.5 || dot(s_n0[i], rd) < -1e-4)) {
-        b = Hit(t0, s_n0[i], al.rgb);
+        b = Hit(t0, s_n0[i], al.rgb, s_id[i]);
       }
       let t1 = s_t1[i];
       if (t1 > T_EPS && t1 < b.t && (ds > 0.5 || dot(s_n1[i], rd) < -1e-4)) {
-        b = Hit(t1, s_n1[i], al.rgb);
+        b = Hit(t1, s_n1[i], al.rgb, s_id[i]);
       }
     }
   }
@@ -756,7 +766,9 @@ fn csgBlocked(rd : vec3f) -> bool {
 
 // Глубина стека обхода — уровень дерева, а не число детей (стек кадров (next, end),
 // см. traceScene). Дерево само по себе не глубже MAX_DEPTH = 8 (+ вложенные узлы сетки).
-const TREE_STACK_MAX : u32 = 24u;
+// глубина стека обхода дерева: в v2 — {{TREE_STACK_MAX}} (уровень тира + 1),
+// без подстановки — 24, как было при 8-ичном дереве
+const TREE_STACK_MAX : u32 = {{TREE_STACK_MAX:24}}u;
 
 // объекты узла: программа CSG (листья и булевы операции, ROOT — слияние в best)
 fn runProgram(base : u32, count : u32, ro : vec3f, rd : vec3f, bestIn : Hit) -> Hit {
@@ -792,7 +804,7 @@ fn traceScene(ro : vec3f, rd : vec3f, k : f32, tMax : f32) -> Hit {
   // tMax — предел поиска (расстояние до растровой поверхности, иначе T_MISS):
   // всё, что дальше, уже закрыто моделью, и ни лист, ни коробку дерева не проверяем.
   // Старший «лучший» ответ сразу равен пределу — он же и ограничивает CSG-листья.
-  var best = Hit(tMax, vec3f(0.0, 1.0, 0.0), vec3f(0.5, 0.5, 0.55));
+  var best = Hit(tMax, vec3f(0.0, 1.0, 0.0), vec3f(0.5, 0.5, 0.55), 0xFFFFFFFFu);
   if (P.counts.x == 0u || tMax <= 0.0) { return miss(); }      // сцена пуста — тел нет
   // Стек — не узлы, а КАДРЫ «где мы среди детей»: (следующий, конец). Один кадр на
   // уровень дерева, а не по записи на каждого ребёнка, поэтому хватает 24 мест вместо 128
@@ -818,7 +830,7 @@ fn traceScene(ro : vec3f, rd : vec3f, k : f32, tMax : f32) -> Hit {
     if (ni != 0u && nodePixels(ni, bb.x, k) <= P.lod.x) {
       let t = max(bb.x, 0.0);
       if (t < best.t) {
-        best = Hit(t, boxFaceNormal(rol + rd * t, nodeMin(ni), nodeMax(ni)), nodeColor(ni));
+        best = Hit(t, boxFaceNormal(rol + rd * t, nodeMin(ni), nodeMax(ni)), nodeColor(ni), 0xFFFFFFFEu);
       }
       continue;
     }

@@ -112,15 +112,30 @@
     }));
   };
 
-  // defines — { WIRES: 1, BOXES: 0 } (отсутствие имени и 0 одно и то же)
+  // Подстановка констант варианта: {{ИМЯ}} или {{ИМЯ:запасное}}. Рубильники
+  // //#if выбирают кусок кода, а эта подстановка задаёт ЧИСЛА, с которыми шейдер
+  // собран (тир дерева, ёмкость таблиц, вариант теней). Число входит в ключ
+  // кеша, поэтому один и тот же файл с разными числами — разные программы.
+  function substitute(code, defines) {
+    return code.replace(/\{\{([A-Z][A-Z0-9_]*)(?::([^}]*))?\}\}/g, function (all, name, fb) {
+      if (defines && Object.prototype.hasOwnProperty.call(defines, name)) return String(defines[name]);
+      return fb != null ? String(fb) : '0';
+    });
+  }
+
+  // defines — { WIRES: 1, BOXES: 0, TREE_STACK_MAX: 9 } (отсутствие имени и 0 одно и то же;
+  // число входит в ключ кеша)
   GE.loadShader = function (url, defines) {
     var href = new URL(url, location.href).href;
     var keys = Object.keys(defines || {}).filter(function (k) {
       return defines[k];
-    }).sort();
+    }).sort().map(function (k) {
+      return (defines[k] === 1 || defines[k] === true) ? k : k + '=' + defines[k];
+    });
     var key = href + '|' + keys.join(',');
     if (built[key]) return Promise.resolve(built[key]);
     return resolveIncludes(href, [], defines || {}).then(function (code) {
+      code = substitute(code, defines || {});
       built[key] = code;
       return code;
     });

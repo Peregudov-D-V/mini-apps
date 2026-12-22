@@ -309,3 +309,25 @@ game-engine.tfShareOffTitle	the pass did not run in this frame, or the browser d
 game-engine.bufWhenJust	< 1 s ago	< 1 с назад
 game-engine.bufWhenSec	{0} s ago	{0} с назад
 game-engine.bufWhenMin	{0} min ago	{0} мин назад
+game-engine.tfV2GeomPass	layer 2: geometry -> albedo, normal, distance, objectId, materialId	слой 2: геометрия → albedo, нормаль, расстояние, objectId, materialId
+game-engine.v2On	v2 core (2.0)	ядро v2 (2.0)
+game-engine.tfV2MatPass	materials: objectId + materialId -> surface (colour + reflection strength)	материалы: objectId + materialId → поверхность (цвет + сила отражения)
+game-engine.tfV2ShadowPass	shadows: hard or soft (compile-time variant) -> shadow mask	тени: жёсткие или мягкие (вариант сборки) → маска теней
+game-engine.v2Soft	soft shadows (4 rays)	мягкие тени (4 луча)
+game-engine.tfV2ModPass	modifier: one texture in, another out (ping-pong), reusable on any mask	модификатор: одна текстура на вход, другая на выход (ping-pong), годится для любой маски
+game-engine.v2MaskBlur	blur shadow mask (ping-pong)	размыть маску теней (ping-pong)
+game-engine.tfV2ReflPass	redirect ray from a surface: reflection -> refl texture (mask + colour)	перенаправление луча из поверхности: отражение → текстура refl (маска + цвет)
+game-engine.v2Refl	reflections everywhere	отражения везде
+game-engine.tfV2LightPass	light: surface + normal + shadow + reflections + sky -> faces	свет: поверхность + нормаль + тень + отражения + небо → грани
+game-engine.tfV2Var	v2 variant - click to switch tier	вариант v2 · клик — сменить тир
+game-engine.v2rLevel	tier (k x k)	тир (k×k)
+game-engine.v2rScale	k x k - leaves - steps - objects	-k × k · листьев · шагов · объектов
+game-engine.v2rUsed	leaves used / objects	занято листьев / объектов
+game-engine.v2rKey	variant key	ключ варианта
+game-engine.v2rPool	compiled variants in memory	собранных вариантов в памяти
+game-engine.v2rState	state	состояние
+game-engine.v2VarTitle	The tier is chosen before compilation from the number of objects: k branches and k levels give k^k leaves and k^2 box tests. Click cycles the tier by hand.	Тир выбирается до сборки по числу объектов: k ветвей и k уровней дают k^k листьев и k² проверок коробки. Клик переключает тир вручную.
+game-engine.tfUiLayer	layer 3 - interface (reserved)	слой 3 · интерфейс (зарезервирован)
+game-engine.tfUiLayerRole	drawn after the frame is assembled: no BVH, no g-buffer; the contract is reserved, not implemented yet	рисуется после сборки кадра: без BVH и без G-буфера; контракт зарезервирован, пока не реализован
+game-engine.texSurface	surface: colour + reflection strength	поверхность: цвет + сила отражения
+game-engine.texRefl	reflections: colour x mask	отражения: цвет × маска

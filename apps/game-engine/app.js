@@ -48,7 +48,7 @@
   // Версия ЭТОГО файла. Поднимается вместе с app.json: страница сравнивает её
   // с версией на сервере и, если они разные, значит в браузере остался старый
   // код из кеша — тогда кеш чистится и страница перезагружается сама (syncBuild).
-  var BUILD = '1.56.0';
+  var BUILD = '2.0.0';
 
   // какие старые ползунки переехали в сцену-стенд при миграции
   var LEGACY_SCENE_KEYS = ['sunHeight', 'speed', 'exposure'];
@@ -145,6 +145,13 @@
     // включённый после отказа получает ещё один заход (retryScene / ensureSkyShader).
     renderer.skyOn = gfx.sky === undefined ? true : gfx.sky > 0.5;
     renderer.facesOn = gfx.faces === undefined ? true : gfx.faces > 0.5;
+    // v2 (2.0): путь кадра, тир дерева, отражения, мягкие тени, авто-понижение
+    renderer.v2On = gfx.v2 === undefined ? true : gfx.v2 > 0.5;
+    renderer.v2Refl = gfx.v2Refl > 0.5;
+    renderer.v2Soft = gfx.v2Soft > 0.5;
+    renderer.v2MaskBlur = gfx.v2MaskBlur > 0.5;
+    renderer.v2AutoDown = gfx.v2AutoDown === undefined ? true : gfx.v2AutoDown > 0.5;
+    if (GE.Tree) GE.Tree.keepLevel = !renderer.v2AutoDown;
     renderer.wireOn = wireWanted();
     renderer.objectsOn = renderer.facesOn || renderer.wireOn;
     if (renderer.skyOn) renderer.ensureSkyShader();
@@ -732,6 +739,12 @@
     // Рубильники на момент запуска: выключенный шейдер не собирается вовсе
     renderer.skyOn = gfx.sky === undefined ? true : gfx.sky > 0.5;
     renderer.facesOn = gfx.faces === undefined ? true : gfx.faces > 0.5;
+    renderer.v2On = gfx.v2 === undefined ? true : gfx.v2 > 0.5;
+    renderer.v2Refl = gfx.v2Refl > 0.5;
+    renderer.v2Soft = gfx.v2Soft > 0.5;
+    renderer.v2MaskBlur = gfx.v2MaskBlur > 0.5;
+    renderer.v2AutoDown = gfx.v2AutoDown === undefined ? true : gfx.v2AutoDown > 0.5;
+    if (GE.Tree) GE.Tree.keepLevel = !renderer.v2AutoDown;
     renderer.wireOn = wireWanted();
     renderer.objectsOn = renderer.facesOn || renderer.wireOn;
 

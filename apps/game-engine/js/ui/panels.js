@@ -30,6 +30,10 @@
     facesRaster: 1, facesRay: 0, edgesRaster: 1,
     sky: 1, lodCam: 1, lodShadow: 1,
     vsync: 1, edgePx: 2, boxMax: 128, wireMax: 512, wireCull: 1, wireNoDepth: 0,
+    // v2 (2.0): новый путь кадра; v2Refl — отражения/перенаправление луча,
+    // v2Soft — мягкие тени (4 луча), v2MaskBlur — модификатор-размытие маски,
+    // v2AutoDown — автоматическое понижение тира (иначе тир только растёт)
+    v2: 1, v2Refl: 0, v2Soft: 0, v2MaskBlur: 0, v2AutoDown: 1,
     v: 6 };
 
   // масштаб кадра: 0.01 — предел, на котором видно только счётчик работы;

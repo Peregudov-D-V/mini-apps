@@ -7,9 +7,10 @@
 
    Устройство:
      * корень (узел 0) — вся сцена;
-     * восемь уровней деления: каждый узел делится на 8 октантов, в теории 8^8 =
-       16 777 216 листьев. Делится только то, где что-то есть: пустых узлов в дереве
-       нет вовсе (вид 0 — пустая коробка — не создаётся);
+     * однородное k-ичное дерево (v2): k ветвей в узле, k уровней глубины, листьев
+       k^k, проверок коробки на луч в худшем случае k². Тир k (2…8) выбирается по
+       числу объектов до сборки шейдера (js/gfx/v2/scale.js) и входит в вариант;
+       делится только то, где что-то есть: пустых узлов и узлов с одним ребёнком нет;
      * узел, у которого получился РОВНО один ребёнок и нет своих объектов, не создаётся:
        его коробка сразу сжимается до коробки этого ребёнка, а деление продолжается
        в нём же. Смысл — не тратить на путь из одной ветки ни лишнего узла, ни лишней
@@ -57,8 +58,12 @@
   var T_OBJS = 2;
   var T_MIX = 3;
 
-  var MAX_DEPTH = 8;        // уровней деления ниже корня: 8^8 листьев в теории
-  var LEAVES = 16777216;    // 8^8 — теоретический предел дерева, знаменатель заполнения
+  // v2: однородное L-ичное дерево — L ветвей в узле и L уровней глубины.
+  // Листьев L^L, проверок коробки на луч в худшем случае L² (см. js/gfx/v2/scale.js).
+  // Уровень выбирается по числу объектов ДО сборки и входит в ключ варианта шейдера.
+  var LEVEL = 4;            // тир: 4×4 = 256 листьев, 16 шагов
+  var MAX_DEPTH = LEVEL;
+  var LEAVES = Math.pow(LEVEL, LEVEL);
   var MAX_CSG_INSTR = 131072;
   var BOX_PAD = 1e-3;       // запас коробок: касание силуэта не должно отсекаться
 
@@ -188,6 +193,13 @@
   GE.Tree = {
     MAX_DEPTH: MAX_DEPTH,
     LEAVES: LEAVES,
+    LEVEL: LEVEL,
+    setLevel: function (k) {
+      LEVEL = Math.max(2, Math.min(8, k | 0));
+      MAX_DEPTH = LEVEL;
+      LEAVES = Math.pow(LEVEL, LEVEL);
+      this.LEVEL = LEVEL; this.MAX_DEPTH = MAX_DEPTH; this.LEAVES = LEAVES;
+    },
     boxOf: boxOf,
 
     build: function (objects) {
@@ -195,6 +207,16 @@
       var lim = GE.Limits || (GE.limitsFor ? GE.limitsFor(null) : { nodes: 60000, objs: 60000 });
       var MAX_NODES = lim.nodes;
       var MAX_OBJS = lim.objs;
+
+      var LEVEL_NOW = GE.V2Scale ? GE.V2Scale.choose(n, LEVEL) : LEVEL;
+      // галочка «авто понижение» снята — тир может только расти, вниз не опускаем
+      if (GE.Tree.keepLevel && LEVEL_NOW < LEVEL) LEVEL_NOW = LEVEL;
+      LEVEL = LEVEL_NOW;
+      MAX_DEPTH = LEVEL;
+      LEAVES = Math.pow(LEVEL, LEVEL);
+      GE.Tree.LEVEL = LEVEL;
+      GE.Tree.MAX_DEPTH = MAX_DEPTH;
+      GE.Tree.LEAVES = LEAVES;
 
       // ---- id → индекс, и кто на кого ссылается ----
       // Невидимые (тип 1) в дерево не входят: их нет ни в коробках, ни в программах.
@@ -298,38 +320,7 @@
       var collapses = 0;      // сколько узлов не создано: содержимое переехало в родителя
       var kidsHeavy = 0;      // сколько тяжёлых групп увезли в свой узел
 
-      // Плоскость деления узла — медиана ЦЕНТРОВ коробок, а не середина коробки узла:
-      // у геометрического центра октанты в реальной сцене часто пустые (вся мебель
-      // в одном углу), и дерево вырождается в корень. По медиане на каждую сторону
-      // приходится ровно половина объектов, глубина растёт как log₈.
-      function splitsOf(grps, node) {
-        var s = [0, 0, 0];
-        for (var a2 = 0; a2 < 3; a2++) {
-          var vals = [];
-          for (var q = 0; q < grps.length; q++) {
-            vals.push((grps[q].mn[a2] + grps[q].mx[a2]) * 0.5);
-          }
-          vals.sort(function (x, y) { return x - y; });
-          var mid = vals.length ? vals[vals.length >> 1] : (node.mn[a2] + node.mx[a2]) * 0.5;
-          // плоскость всегда внутри коробки узла, иначе ребёнок получится вывернутым
-          var lo = node.mn[a2] + (node.mx[a2] - node.mn[a2]) * 0.001;
-          var hi = node.mx[a2] - (node.mx[a2] - node.mn[a2]) * 0.001;
-          s[a2] = Math.max(lo, Math.min(hi, mid));
-        }
-        return s;
-      }
-
-      // октант по ЦЕНТРУ объекта: всегда 0…7 (перекрытие соседей допустимо)
-      function centerOctant(grp, s) {
-        var bit = 0;
-        for (var a2 = 0; a2 < 3; a2++) {
-          if ((grp.mn[a2] + grp.mx[a2]) * 0.5 >= s[a2]) bit |= (1 << a2);
-        }
-        return bit;
-      }
-
-      // коробка ребёнка = коробка октанта, расправленная до своих объектов:
-      // луч, попавший в тело, обязательно попадёт и в коробку его узла
+      // коробка вокруг всех коробок группы: луч, попавший в тело, попадёт и в неё
       function growToGroups(box, grps) {
         var mn = [box.mn[0], box.mn[1], box.mn[2]];
         var mx = [box.mx[0], box.mx[1], box.mx[2]];
@@ -343,31 +334,18 @@
         return { mn: mn, mx: mx };
       }
 
-      function octantBox(node, s, oct) {
-        var mn = [], mx = [];
-        for (var a2 = 0; a2 < 3; a2++) {
-          if (oct & (1 << a2)) { mn.push(s[a2]); mx.push(node.mx[a2]); }
-          else { mn.push(node.mn[a2]); mx.push(s[a2]); }
-        }
-        return { mn: mn, mx: mx };
-      }
-
-      // ---- обход в ширину: узлы делятся на октанты ----
-      // Объект идёт в тот октант, где его ЦЕНТР, а коробка октанта расширяется
-      // до его коробки. Иначе крупное тело (или тело на стыке) застряло бы у корня:
-      // в сцене из десятка крупных тел все они «не влезают» ни в один октант, и дерево
-      // вырождается в одну коробку. С расширением коробка узла всегда накрывает
-      // своё содержимое, а перекрытие соседей — обычное дело для BVH.
-      //
-      // Очередь читается указателем, а не shift(): у 45 тыс. узлов сдвиг массива
-      // каждый раз — это квадратичная работа (сборка разбросанной сцены с 3.8 с).
+      // ---- деление узла на L корзин (однородное L-ичное дерево) ----
+      // Ось деления — самая длинная у коробки узла; группы сортируются по центру
+      // вдоль неё и делятся на L примерно равных по числу частей. Полное L-ичное
+      // дерево глубины L даёт L^L листьев за L проверок коробки на уровень.
+      // Пустых корзин и узлов с единственным ребёнком не бывает: такой узел
+      // сворачивается в самого ребёнка.
       var head = 0;
       while (head < queue.length) {
         var task = queue[head];
         head += 1;
         var node = nodes[task.node];
         var rest = [];
-        var buckets = {};
         var heavy = [];
         var grps = task.groups;
 
@@ -376,46 +354,61 @@
         for (var gci = 0; gci < grps.length; gci++) nodeCost += grps[gci].cost || 0;
         node.cost = nodeCost;
 
-        // один объект в узле — дальше делить незачем (иначе цепочка из 8 узлов, каждый
-        // вокруг одного и того же тела)
+        // один объект в узле — лист, дальше делить незачем
         if (grps.length <= 1) { node.groups = grps; continue; }
         // Дешёвое поддерево тоже оставляем как есть: лишний узел — это лишний шаг
         // обхода для КАЖДОГО луча, а промах по нему и так стоит одного теста коробки.
         if (nodeCost <= costStop) { node.groups = grps; continue; }
 
-        var s = splitsOf(grps, node);
+        // самая длинная ось коробки узла
+        var ax = 0;
+        var ext = [node.mx[0] - node.mn[0], node.mx[1] - node.mn[1], node.mx[2] - node.mn[2]];
+        if (ext[1] > ext[ax]) ax = 1;
+        if (ext[2] > ext[ax]) ax = 2;
+
+        var sorted = [];
         for (var g = 0; g < grps.length; g++) {
           var grp = grps[g];
           if (node.depth >= MAX_DEPTH || grp.inf) { rest.push(grp); continue; }
           // Тяжёлое тело уносим в свой узел: его коробка обтягивает ТОЛЬКО его,
-          // и лучи, идущие мимо, не платят за его программу (у булевых операций
-          // это интерпретатор интервалов, у модели — обход её BVH).
+          // и лучи, идущие мимо, не платят за его программу.
           if (grp.cost >= costHeavy) { heavy.push(grp); continue; }
-          var oct = centerOctant(grp, s);
-          (buckets[oct] || (buckets[oct] = [])).push(grp);
+          sorted.push(grp);
+        }
+        if (sorted.length === 1 && heavy.length === 0 && rest.length === 0) {
+          node.groups = grps; continue;
+        }
+        var buckets = [];
+        if (sorted.length > 0) {
+          sorted.sort(function (a2, b2) {
+            return ((a2.mn[ax] + a2.mx[ax]) - (b2.mn[ax] + b2.mx[ax]));
+          });
+          var nb = Math.min(LEVEL, sorted.length);
+          for (var bi = 0; bi < nb; bi++) {
+            var s0 = Math.floor(bi * sorted.length / nb);
+            var s1 = Math.floor((bi + 1) * sorted.length / nb);
+            if (s1 > s0) buckets.push(sorted.slice(s0, s1));
+          }
         }
 
-        var keys = Object.keys(buckets).map(Number).sort(function (x, y) { return x - y; });
         var room = MAX_NODES - nodes.length;
-        if (keys.length + heavy.length > room) {
+        if (buckets.length + heavy.length > room) {
           // места нет: остальное остаётся в этом же узле (правильность важнее глубины)
-          for (var kk = 0; kk < keys.length; kk++) {
-            var lost = buckets[keys[kk]];
-            for (var q = 0; q < lost.length; q++) rest.push(lost[q]);
+          for (var kk = 0; kk < buckets.length; kk++) {
+            for (var q = 0; q < buckets[kk].length; q++) rest.push(buckets[kk][q]);
           }
-          keys = [];
+          buckets = [];
           for (var hq = 0; hq < heavy.length; hq++) rest.push(heavy[hq]);
           heavy = [];
         }
 
         // Пустых узлов не бывает, а узел с ЕДИНСТВЕННЫМ ребёнком не нужен: его коробка
         // просто становится коробкой этого ребёнка, и деление продолжается в нём же.
-        // Так путь к одинокому телу — одна коробка, а не лестница из восьми.
-        if (rest.length === 0 && keys.length + heavy.length === 1) {
+        if (rest.length === 0 && buckets.length + heavy.length === 1) {
           collapses += 1;
-          if (keys.length === 1) {
-            var only = buckets[keys[0]];
-            var cbox = growToGroups(octantBox(node, s, keys[0]), only);
+          if (buckets.length === 1) {
+            var only = buckets[0];
+            var cbox = growToGroups({ mn: [1e30, 1e30, 1e30], mx: [-1e30, -1e30, -1e30] }, only);
             node.mn = cbox.mn;
             node.mx = cbox.mx;
             node.depth += 1;          // уровень пройден: он не пустой
@@ -423,7 +416,6 @@
             continue;
           }
           if (heavy.length === 1) {
-            // единственный ребёнок — тяжёлая группа: узел становится её коробкой
             var honly = heavy[0];
             node.mn = honly.mn.slice();
             node.mx = honly.mx.slice();
@@ -435,14 +427,12 @@
 
         var base = nodes.length;
         var kidCount = 0;
-        for (var k = 0; k < keys.length; k++) {
-          var ob = octantBox(node, s, keys[k]);
-          var cb = growToGroups(ob, buckets[keys[k]]);
+        for (var k = 0; k < buckets.length; k++) {
+          var cb = growToGroups({ mn: [1e30, 1e30, 1e30], mx: [-1e30, -1e30, -1e30] }, buckets[k]);
           addNode(cb.mn, cb.mx, node.depth + 1);
           kidCount += 1;
         }
-        // тяжёлые группы — по своему узлу каждой; они листья: внутри одной группы
-        // делить нечего (коробка группы уже обтягивает всё, что в ней есть)
+        // тяжёлые группы — по своему узлу каждой; они листья
         for (var hh = 0; hh < heavy.length; hh++) {
           var hg = heavy[hh];
           var hidx = addNode(hg.mn.slice(), hg.mx.slice(), node.depth + 1);
@@ -455,8 +445,8 @@
           node.childBase = base;
           node.childCount = kidCount;
         }
-        for (k = 0; k < keys.length; k++) {
-          queue.push({ node: base + k, groups: buckets[keys[k]] });
+        for (k = 0; k < buckets.length; k++) {
+          queue.push({ node: base + k, groups: buckets[k] });
         }
 
         node.groups = rest;
@@ -568,18 +558,22 @@
         kinds[d2.type] += 1;
       }
 
-      // таблица уровней: сколько узлов из скольких возможных (8^уровень)
+      // таблица уровней: сколько узлов на уровне
       var levels = [];
-      for (var L = 0; L <= MAX_DEPTH; L++) {
-        var cap = Math.pow(8, L);
+      for (var lvI = 0; lvI <= MAX_DEPTH; lvI++) {
+        var cap = Math.pow(LEVEL, lvI);
         levels.push({
-          depth: L,
+          depth: lvI,
           capacity: cap,
-          nodes: levelNodes[L],
-          objs: levelObjs[L],
-          fill: levelNodes[L] / cap          // 0…1: доля занятых мест этого уровня
+          nodes: levelNodes[lvI],
+          objs: levelObjs[lvI],
+          fill: levelNodes[lvI] / cap
         });
       }
+      // занятые листья: узлы, в которых есть объекты. Именно это число решает,
+      // какой тир брать (шкала — js/gfx/v2/scale.js).
+      var leavesUsed = 0;
+      for (i = 0; i < count; i++) if (nodes[i].groups.length > 0) leavesUsed += 1;
 
       return {
         count: count,
@@ -604,7 +598,10 @@
           collapses: collapses,
           levels: levels,
           leaves: LEAVES,
-          fill: count / LEAVES,             // n / 16 777 216 — то, что видно на экране
+          leavesUsed: leavesUsed,
+          level: LEVEL,
+          steps: LEVEL * LEVEL,
+          fill: count / LEAVES,             // n / L^L — то, что видно на экране
           // стоимость кадра в этих единицах (js/scene/cost.js) и сколько тяжёлых
           // групп получили свой узел
           cost: costs ? costs.total : 0,
