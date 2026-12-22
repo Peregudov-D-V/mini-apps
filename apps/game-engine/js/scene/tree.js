@@ -82,7 +82,21 @@
   // Тип 1 — «невидимый»: проход граней его полностью игнорирует (ни цвета,
   // ни тени, ни участия в отсеве). В дерево коробок он не попадает вовсе;
   // его рёбра рисует проход линий (там он виден только в режиме рёбер).
-  function isHidden(obj) { return (obj.type || 0) === 1; }
+  // Мёртвый (dead) — удалённый со сцены объект: слот его примитива остаётся
+  // (js/gfx/renderer.js → killObject/restoreObject), но в дерево и CSG он не входит.
+  function isHidden(obj) { return (obj.type || 0) === 1 || obj.dead; }
+
+  // Флаги ветви (узел дерева, слово aux[..+7] на GPU):
+  //   ACTIVE — ветвь живая: её коробки и содержимое обновляются, пока в ней есть
+  //            активные (dynamic) тела или она явно разморожена;
+  //   FROZEN — ветвь запечена: последний раз обновлена и не трогается, пока
+  //            объект внутри не изменится (тогда размораживается путь до корня);
+  //   DEAD   — ветвь удалена целиком: шейдер пропускает её с поддеревом (один бит
+  //            в буфере узлов, js/gfx/renderer.js → killBranch).
+  // Заморозка узла замораживает детей; разморозка ребёнка размораживает родителей.
+  var NF_ACTIVE = 1;
+  var NF_FROZEN = 2;
+  var NF_DEAD = 4;
 
   // ---- мировые габариты одного объекта (AABB) ----
   // Возвращает {mn, mx, inf}: inf — габарита нет (бесконечная плоскость), отсекать нельзя.
@@ -190,10 +204,173 @@
       csgInstr   — сколько в нём инструкций
       stats      — {groups, nodes, depth, kinds, levels, fill, leaves, builds}
     */
+  // ---- активные ветви: пересчёт на месте, без полной пересборки дерева ----
+  // Коробка группы — объединение коробок её живых участников (мёртвые не в счёт).
+  function reboxGroup(grp, objects) {
+    var mn = [Infinity, Infinity, Infinity];
+    var mx = [-Infinity, -Infinity, -Infinity];
+    var inf = false;
+    var mem = grp.members;
+    for (var k = 0; k < mem.length; k++) {
+      var obj = objects[mem[k]];
+      if (!obj || isHidden(obj)) continue;
+      var b = boxOf(obj);
+      if (b.inf) { inf = true; continue; }
+      for (var a = 0; a < 3; a++) {
+        if (b.mn[a] < mn[a]) mn[a] = b.mn[a];
+        if (b.mx[a] > mx[a]) mx[a] = b.mx[a];
+      }
+    }
+    grp.inf = inf;
+    if (!inf && mn[0] !== Infinity) { grp.mn = mn; grp.mx = mx; }
+    else if (!inf) { grp.mn = [0, 0, 0]; grp.mx = [0, 0, 0]; }   // пустая (все мёртвые)
+  }
+
+  // Пересчёт коробок узлов, затронутых изменёнными объектами. Дерево не
+  // пересобирается: индексы узлов, дети, программы CSG и запечённые (frozen)
+  // ветви остаются на месте. Поднимаемся от изменённых групп к корню (дети
+  // всегда лежат после родителя, поэтому обратный индекс = снизу вверх) и
+  // останавливаемся, где коробка не изменилась. Возвращает:
+  //   nodes — какие узлы изменились (их minMax/aux и коробки надо переписать),
+  //   prims — какие примитивы переложить (сдвинулось начало узла или сам объект).
+  function updateActive(tree, objects, changed) {
+    var nodes = tree.nodes, groups = tree.groups;
+    if (!nodes || !groups) return null;
+    if (!tree._stamp || tree._stamp.length !== nodes.length) {
+      tree._stamp = new Uint32Array(nodes.length);
+      tree._epoch = 0;
+    }
+    var stamp = tree._stamp;
+    var epoch = tree._epoch = (tree._epoch + 1) >>> 0;
+    if (epoch === 0) { stamp.fill(0); epoch = tree._epoch = 1; }
+    var dirtyGroups = [];
+    var gi, k, i;
+    var gseen = new Uint32Array(groups.length);
+    var primMark = {};
+    var dirtyPrims = [];
+    for (i = 0; i < changed.length; i++) {
+      gi = tree.objGroup[changed[i]];
+      if (gi < 0 || !groups[gi]) continue;
+      if (gseen[gi]) continue;
+      gseen[gi] = 1;
+      dirtyGroups.push(gi);
+    }
+    // пересчёт коробок изменённых групп и какие узлы ими затронуты
+    var work = [];
+    for (k = 0; k < dirtyGroups.length; k++) {
+      gi = dirtyGroups[k];
+      var grp = groups[gi];
+      reboxGroup(grp, objects);
+      var ni = tree.objNode[grp.root];
+      if (ni < 0) continue;
+      if (stamp[ni] !== epoch) { stamp[ni] = epoch; work.push(ni); }
+    }
+    // снизу вверх: узлы отсортированы по индексу, дети — после родителей
+    work.sort(function (a, b) { return b - a; });
+    var dirtyNodes = [];
+    var nodeMark = {};
+    function markNode(n) {
+      if (!nodeMark[n]) { nodeMark[n] = 1; dirtyNodes.push(n); }
+    }
+    var pos = 0;
+    while (pos < work.length) {
+      var nidx = work[pos]; pos += 1;
+      var nd = nodes[nidx];
+      if (!nd) continue;
+      // коробка узла: свои группы + коробки детей (мёртвая ветвь тоже учитывается:
+      // её коробка просто остаётся в родителе, шейдер в неё не заходит)
+      var mn = [Infinity, Infinity, Infinity];
+      var mx = [-Infinity, -Infinity, -Infinity];
+      var inf = false;
+      var moved = false;
+      var gg = nd.groups;
+      for (k = 0; k < gg.length; k++) {
+        var gb = gg[k];
+        if (gb.inf) { inf = true; continue; }
+        for (var a = 0; a < 3; a++) {
+          if (gb.mn[a] < mn[a]) mn[a] = gb.mn[a];
+          if (gb.mx[a] > mx[a]) mx[a] = gb.mx[a];
+        }
+      }
+      for (k = 0; k < nd.childCount; k++) {
+        var ch = nodes[nd.childBase + k];
+        if (!ch) continue;
+        if (ch.mn[0] === -1e6 && ch.mx[0] === 1e6) { inf = true; continue; }
+        for (var a2 = 0; a2 < 3; a2++) {
+          if (ch.mn[a2] < mn[a2]) mn[a2] = ch.mn[a2];
+          if (ch.mx[a2] > mx[a2]) mx[a2] = ch.mx[a2];
+        }
+      }
+      if (inf) { mn = [-1e6, -1e6, -1e6]; mx = [1e6, 1e6, 1e6]; }
+      if (mn[0] === Infinity) { mn = [0, 0, 0]; mx = [0, 0, 0]; }
+      for (var a3 = 0; a3 < 3; a3++) {
+        if (mn[a3] !== nd.mn[a3] || mx[a3] !== nd.mx[a3]) { moved = true; break; }
+      }
+      if (!moved) continue;
+      var originMoved = mn[0] !== nd.mn[0] || mn[1] !== nd.mn[1] || mn[2] !== nd.mn[2];
+      nd.mn = mn; nd.mx = mx;
+      markNode(nidx);
+      if (originMoved) {
+        // начало узла переехало — все примитивы узла перекладываются от него
+        for (k = 0; k < gg.length; k++) {
+          var mem = gg[k].members;
+          for (var m = 0; m < mem.length; m++) {
+            var pi = mem[m];
+            if (!primMark[pi]) { primMark[pi] = 1; dirtyPrims.push(pi); }
+          }
+        }
+      }
+      if (nd.parent >= 0 && stamp[nd.parent] !== epoch) {
+        stamp[nd.parent] = epoch;
+        work.push(nd.parent);
+      }
+    }
+    // сами изменённые объекты перекладываются всегда (они сдвинулись)
+    for (i = 0; i < changed.length; i++) {
+      var ci = changed[i];
+      if (!primMark[ci] && tree.objNode[ci] >= 0) { primMark[ci] = 1; dirtyPrims.push(ci); }
+    }
+    return { nodes: dirtyNodes, prims: dirtyPrims };
+  }
+
+  // Пересборка CSG-программ всех узлов по текущим объектам: мёртвые и
+  // отсутствующие ссылки пропускаются (js/scene/tree.js → emitCSG). Нужна после
+  // удаления/восстановления объекта: программа в буфере не должна содержать
+  // ссылок на мёртвых. Возвращает новую программу и какие узлы поменялись.
+  function reemitCSG(tree, objects) {
+    var byId = {};
+    var n = objects.length;
+    for (var i = 0; i < n; i++) {
+      if (isHidden(objects[i])) continue;
+      var id = objects[i].id != null ? objects[i].id : 'obj' + i;
+      byId[id] = i;
+    }
+    var csg = [];
+    var changedNodes = [];
+    var nodes = tree.nodes || [];
+    for (i = 0; i < nodes.length; i++) {
+      var nd = nodes[i];
+      var base = csg.length / 2;
+      var gg = nd.groups || [];
+      for (var g = 0; g < gg.length; g++) {
+        emitCSG(gg[g].root, objects, byId, csg, csg.length);
+        csg.push(4, 0);      // OP_ROOT
+      }
+      var cnt = csg.length / 2 - base;
+      if (nd.progBase !== base || nd.progCount !== cnt) changedNodes.push(i);
+      nd.progBase = base;
+      nd.progCount = cnt;
+    }
+    return { csg: csg, changedNodes: changedNodes };
+  }
+
   GE.Tree = {
     MAX_DEPTH: MAX_DEPTH,
     LEAVES: LEAVES,
     LEVEL: LEVEL,
+    NF_ACTIVE: NF_ACTIVE,
+    NF_FROZEN: NF_FROZEN,
+    NF_DEAD: NF_DEAD,
     setLevel: function (k) {
       LEVEL = Math.max(2, Math.min(8, k | 0));
       MAX_DEPTH = LEVEL;
@@ -201,6 +378,9 @@
       this.LEVEL = LEVEL; this.MAX_DEPTH = MAX_DEPTH; this.LEAVES = LEAVES;
     },
     boxOf: boxOf,
+    reboxGroup: reboxGroup,
+    updateActive: updateActive,
+    reemitCSG: reemitCSG,
 
     build: function (objects) {
       var n = objects.length;
@@ -241,6 +421,8 @@
       // ---- группы: корень булевой операции + всё, на что он ссылается ----
       var boxes = new Array(n);
       for (i = 0; i < n; i++) boxes[i] = isHidden(objects[i]) ? null : boxOf(objects[i]);
+      var objGroup = new Int32Array(n);
+      for (i = 0; i < n; i++) objGroup[i] = -1;
 
       // цена тел (js/scene/cost.js): по ней решается, что делить дальше, что унести
       // в свой узел и сколько всего стоит кадр. Нет модуля — всё по единице.
@@ -259,11 +441,13 @@
         var grp = groupOf[top];
         if (!grp) {
           grp = { root: top, members: [], mn: [Infinity, Infinity, Infinity],
-            mx: [-Infinity, -Infinity, -Infinity], inf: false };
+            mx: [-Infinity, -Infinity, -Infinity], inf: false,
+            index: groups.length };
           groupOf[top] = grp;
           groups.push(grp);
         }
         grp.members.push(i);
+        objGroup[i] = grp.index;
         var b = boxes[i];
         if (b.inf) { grp.inf = true; continue; }
         for (a = 0; a < 3; a++) {
@@ -282,15 +466,18 @@
 
       // ---- узлы ----
       var nodes = [];
-      function addNode(mn, mx, depth) {
+      function addNode(mn, mx, depth, parent) {
         nodes.push({
-          mn: mn, mx: mx, depth: depth,
+          mn: mn, mx: mx, depth: depth, parent: parent == null ? -1 : parent,
           childBase: 0, childCount: 0,
           groups: [], objs: [],
           progBase: 0, progCount: 0,
           objBase: 0, objCount: 0,
           color: [0.8, 0.8, 0.8], type: T_EMPTY,
-          cost: 0
+          cost: 0, dyn: 0, flags: 0,
+          // размер ветви на момент сборки (для проверки свободного места при
+          // росте дерева, js/gfx/renderer.js → treeFreeSpace)
+          born: 0
         });
         return nodes.length - 1;
       }
@@ -315,7 +502,7 @@
         rmx = [1e6, 1e6, 1e6];
       }
 
-      var rootIdx = addNode(rmn, rmx, 0);
+      var rootIdx = addNode(rmn, rmx, 0, -1);
       var queue = [{ node: rootIdx, groups: groups }];
       var collapses = 0;      // сколько узлов не создано: содержимое переехало в родителя
       var kidsHeavy = 0;      // сколько тяжёлых групп увезли в свой узел
@@ -429,13 +616,13 @@
         var kidCount = 0;
         for (var k = 0; k < buckets.length; k++) {
           var cb = growToGroups({ mn: [1e30, 1e30, 1e30], mx: [-1e30, -1e30, -1e30] }, buckets[k]);
-          addNode(cb.mn, cb.mx, node.depth + 1);
+          addNode(cb.mn, cb.mx, node.depth + 1, task.node);
           kidCount += 1;
         }
         // тяжёлые группы — по своему узлу каждой; они листья
         for (var hh = 0; hh < heavy.length; hh++) {
           var hg = heavy[hh];
-          var hidx = addNode(hg.mn.slice(), hg.mx.slice(), node.depth + 1);
+          var hidx = addNode(hg.mn.slice(), hg.mx.slice(), node.depth + 1, task.node);
           nodes[hidx].groups = [hg];
           nodes[hidx].cost = hg.cost;
           kidsHeavy += 1;
@@ -509,7 +696,14 @@
       var dynNodes = 0;
       for (i = 0; i < nodes.length; i++) if (nodes[i].dyn) dynNodes += 1;
       var dynBodies = 0;
-      for (i = 0; i < n; i++) if (objects[i].dynamic !== 0) dynBodies += 1;
+      for (i = 0; i < n; i++) if (objects[i].dynamic !== 0 && !isHidden(objects[i])) dynBodies += 1;
+
+      // Состояние ветвей объявляет движок: ветвь с активными (dynamic) телами
+      // в поддереве — active, остальные запекаются (frozen). Дальше сцену можно
+      // явно замораживать/размораживать (renderer.freezeBranch/unfreezeBranch).
+      for (i = 0; i < nodes.length; i++) {
+        nodes[i].flags = nodes[i].dyn ? NF_ACTIVE : NF_FROZEN;
+      }
 
       // ---- система координат сцены: начало — центр корневой коробки ----
       // Все начала узлов хранятся относительно него, и камера приходит сюда же
@@ -548,9 +742,9 @@
         aux[o2] = d2.childBase; aux[o2 + 1] = d2.childCount;
         aux[o2 + 2] = d2.progBase; aux[o2 + 3] = d2.progCount;
         aux[o2 + 4] = d2.objBase; aux[o2 + 5] = d2.objCount;
-        // .z — цвет узла, .w — динамическая ветка (шейдер пока не читает: место под
-        // частичное обновление дерева на процессоре)
-        aux[o2 + 6] = packColor(d2.color); aux[o2 + 7] = d2.dyn ? 1 : 0;
+        // .z — цвет узла, .w — флаги ветви (NF_ACTIVE/NF_FROZEN/NF_DEAD):
+        // шейдер проверяет DEAD (бит 2) и пропускает ветвь с поддеревом
+        aux[o2 + 6] = packColor(d2.color); aux[o2 + 7] = d2.flags >>> 0;
         if (d2.depth > depthMax) depthMax = d2.depth;
         var lv = Math.min(MAX_DEPTH, d2.depth | 0);
         levelNodes[lv] += 1;
@@ -584,6 +778,8 @@
         objs: new Uint32Array(0),
         orgs: orgs,
         objNode: objNode,
+        objGroup: objGroup,
+        nodes: nodes,
         // группы булевых операций с общей коробкой (mn/mx) — по ним js/scene/screen.js
         // считает экранные данные: группа считается одним объектом
         groups: groups,

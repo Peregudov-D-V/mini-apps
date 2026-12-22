@@ -152,6 +152,32 @@
     this.treeBuilds = 0;         // сколько раз дерево пересобиралось (см. js/scene/pack.js)
     this.treeUploaded = -1;      // при какой сборке дерево последний раз уходило на GPU
 
+    // Дерево целиком (js/scene/tree.js → build): по нему активные ветви
+    // обновляются на месте (js/scene/pack.js → packActive), без полной пересборки.
+    this.treeData = null;
+    this.treeOrgs = null;
+    this.treeObjNode = null;
+    this.treeOrigin = [0, 0, 0];
+    // Частичная доставка на GPU: что изменилось с прошлой пересылки. В обычном
+    // кадре уходит только params (uniform), а примитивы/узлы — грязными диапазонами.
+    this.primAll = true;         // переслать буфер примитивов целиком
+    this.nodeAll = true;         // переслать дерево целиком
+    this.csgDirty = true;        // переслать CSG-программу
+    this.csgVersion = 0;         // версия программы (в contentChanged вместо сверки)
+    this.lastCsgVersion = -1;
+    this.wiresDirty = true;
+    this.rastDirty = true;
+    this.dirtyPrims = [];        // номера примитивов, изменившихся с прошлого uploadAll
+    this._primSet = {};
+    this.dirtyNodes = [];        // номера узлов, изменившихся с прошлого uploadAll
+    this._nodeSet = {};
+    this.objGeoSeen = {};        // прошлые хеши динамичных тел (точечные изменения)
+    this.objLookSeen = {};
+    this.objectsRef = null;      // массив объектов сцены (для API слотов)
+    this.deadSlots = [];         // стек мёртвых слотов: удалённые объекты ждут переиспользования
+    this.slotsKilled = 0;
+    this.slotsRestored = 0;
+
     // сверка кадра с прошлым: копия того, что уже ушло на GPU. Совпало — подавать нечего
     this.lastParams = new Float32Array(PARAMS_FLOATS);
     this.contentHash = 0;        // смесь ключей кадра: геометрия + вид (js/scene/pack.js)
@@ -1808,6 +1834,8 @@
     if (this.wireCount >= WIRE_MAX) { this.wireOverflow += 1; return -1; }
     // у плоскости каркаса нет: её граница — не ребра (см. README)
     if (obj.kind === 'plane') return -1;
+    // мёртвый слот не рисуется и в каркасах
+    if (obj.dead) return -1;
     // пол-плита: его рёбра прошли бы по всему горизонту (рубильник «рёбра» — общий)
     if (obj.noWire) return -1;
     // у сферы каркаса в буфере нет вовсе: и кольца (три больших круга), и обводку
@@ -1885,7 +1913,10 @@
     var i, n, changed = this.forced || this.primCount !== this.lastCount ||
       this.modelVersion !== this.lastModelVersion || this.wireCount !== this.lastWireCount ||
       this.nodeCount !== this.lastNodeCount ||
-      this.contentHash !== this.lastContentHash;
+      this.contentHash !== this.lastContentHash ||
+      this.csgVersion !== this.lastCsgVersion ||
+      this.dirtyPrims.length > 0 || this.dirtyNodes.length > 0 ||
+      this.primAll || this.nodeAll || this.csgDirty || this.wiresDirty || this.rastDirty;
 
     if (!changed) {
       for (i = 0; i < PARAMS_FLOATS; i++) {
@@ -1898,17 +1929,9 @@
       }
     }
 
-    // Примитивы не сверяются поштучно: ключи кадра уже посчитаны при упаковке
-    // (js/scene/pack.js → GE.packScene) — геометрия и вид отдельно, а здесь только
-    // смесь. Статичные тела в ключи не входят: их в кадре меняет только
-    // принудительная перекладка (GE.repackAll), и она сама меняет номер кадра.
-
-    if (!changed) {
-      n = this.csgCount * 2;
-      for (i = 0; i < n; i++) {
-        if (this.csgData[i] !== this.lastCsg[i]) { changed = true; break; }
-      }
-    }
+    // Примитивы и CSG-программа поштучно больше не сверяются: ключи кадра уже
+    // посчитаны при упаковке (js/scene/pack.js → GE.packScene) — геометрия и вид
+    // отдельно, а здесь только смесь и номер версии CSG.
 
     if (!changed) return false;
 
@@ -1919,7 +1942,7 @@
     this.lastParams.set(this.params);
     this.lastCount = this.primCount;
     this.lastContentHash = this.contentHash;
-    if (this.csgCount > 0) this.lastCsg.set(this.csgData.subarray(0, this.csgCount * 2));
+    this.lastCsgVersion = this.csgVersion;
     return true;
   };
 
@@ -1937,6 +1960,7 @@
       if (d[o] !== 5) continue;                  // только модели (WIRE_MODEL = 5)
       var pid = d[o + 4] | 0;                    // w1.x — номер примитива
       if (pid < 0 || pid >= this.primCount) continue;
+      if ((this.primU32[pid * PRIM_FLOATS + 3] >>> 24) & 1) continue;   // мёртвый слот
       var mid = (pu[pid * PRIM_FLOATS + 3] >>> 8) & 255;
       var info = this.modelInfo[mid];
       if (!info || !(info.tris > 0)) continue;
@@ -1973,50 +1997,352 @@
     this.rasterStats = st;
   };
 
-  // значения и примитивы уходят на GPU вместе: сцена меняется между кадрами
+  // ---- частичная доставка: грязные диапазоны --------------------------------
+  Renderer.prototype.markPrimDirty = function (i) {
+    if (this._primSet[i]) return;
+    this._primSet[i] = 1;
+    this.dirtyPrims.push(i);
+  };
+  Renderer.prototype.markNodeDirty = function (i) {
+    if (this._nodeSet[i]) return;
+    this._nodeSet[i] = 1;
+    this.dirtyNodes.push(i);
+  };
+
+  // Записать в буфер только грязные диапазоны: соседние номера склеиваются в один
+  // writeBuffer. stride — сколько элементов данных на запись (примитив 32, узел 8).
+  function writeRanges(queue, buffer, data, stride, indices) {
+    if (!indices.length) return 0;
+    indices.sort(function (a, b) { return a - b; });
+    var calls = 0;
+    var start = indices[0], prev = start;
+    for (var k = 1; k <= indices.length; k++) {
+      var cur = k < indices.length ? indices[k] : -1;
+      if (cur === prev) continue;
+      if (cur !== prev + 1) {
+        var n = prev - start + 1;
+        queue.writeBuffer(buffer, start * stride * 4, data, start * stride, n * stride);
+        calls += 1;
+        if (k < indices.length) start = cur;
+      }
+      prev = cur;
+    }
+    return calls;
+  }
+
+  // Значения кадра (uniform) уходят всегда; всё остальное — только изменившееся:
+  // примитивы и узлы — грязными диапазонами, CSG/каркасы/список моделей — по флагу,
+  // модели и таблица материалов — один раз при загрузке/запросе изменения.
   Renderer.prototype.uploadAll = function () {
     var queue = this.device.queue;
     queue.writeBuffer(this.uniformBuffer, 0, this.params);
     this.markBuffer('params');
-    if (this.primCount > 0) {
-      queue.writeBuffer(this.primBuffer, 0, this.primData, 0, this.primCount * PRIM_FLOATS);
+
+    // примитивы: целиком при пересборке сцены, иначе — только грязные диапазоны
+    if (this.primAll) {
+      if (this.primCount > 0) {
+        queue.writeBuffer(this.primBuffer, 0, this.primData, 0, this.primCount * PRIM_FLOATS);
+        this.markBuffer('prim');
+      }
+      this.primAll = false;
+      this.dirtyPrims.length = 0; this._primSet = {};
+    } else if (this.dirtyPrims.length) {
+      writeRanges(queue, this.primBuffer, this.primData, PRIM_FLOATS, this.dirtyPrims);
       this.markBuffer('prim');
+      this.dirtyPrims.length = 0; this._primSet = {};
     }
-    if (this.csgCount > 0) {
-      queue.writeBuffer(this.csgBuffer, 0, this.csgData, 0, this.csgCount * 2);
-      this.markBuffer('csg');
+
+    // CSG-программа: только когда изменилась (структурная сборка/удаление/восстановление)
+    if (this.csgDirty) {
+      if (this.csgCount > 0) {
+        queue.writeBuffer(this.csgBuffer, 0, this.csgData, 0, this.csgCount * 2);
+        this.markBuffer('csg');
+      }
+      this.csgDirty = false;
     }
-    // модели пересылаются только когда появились или выросли — не каждый кадр
+
+    // модели: один раз при загрузке/изменении (modelVersion)
     if (this.modelVec4 > MODEL_DATA_BASE && this.modelUploaded !== this.modelVersion) {
       queue.writeBuffer(this.modelsBuffer, 0, this.modelData, 0, this.modelVec4 * 4);
       this.modelUploaded = this.modelVersion;
       this.markBuffer('models');
     }
-    // каркасы: маленькие, но меняются вместе со сценой (поворот, толщина, цвет)
-    if (this.wireCount > 0) {
-      queue.writeBuffer(this.wireBuffer, 0, this.wireData, 0, this.wireCount * WIRE_FLOATS);
-      this.markBuffer('wires');
+
+    // каркасы: только когда пересобраны (движение, смена вида, удаление)
+    if (this.wiresDirty) {
+      if (this.wireCount > 0) {
+        queue.writeBuffer(this.wireBuffer, 0, this.wireData, 0, this.wireCount * WIRE_FLOATS);
+        this.markBuffer('wires');
+      }
+      this.wiresDirty = false;
     }
-    // список экземпляров моделей для растеризатора (группы по модели)
-    if (this.rasterListBuffer) {
+
+    // список экземпляров моделей для растеризатора — при смене каркасов/моделей
+    if (this.rasterListBuffer && this.rastDirty) {
       this.buildRasterList();
       if (this.rasterListCount > 0) {
         queue.writeBuffer(this.rasterListBuffer, 0, this.rasterListData, 0, this.rasterListCount);
         this.markBuffer('rastList');
       }
+      this.rastDirty = false;
     }
-    // дерево коробок: считается из тех же чисел, что и примитивы, но меняется только
-    // при пересборке. На 37 тыс. узлов это 2.4 МБ на кадр — при 60 кадрах почти
-    // 150 МБ/с записи впустую, а на телефоне это заметная доля CPU-времени кадра.
-    // Поэтому дерево едет на GPU тогда же, когда пересобирается (treeBuilds).
-    if (this.nodeCount > 0 && this.treeUploaded !== this.treeBuilds) {
-      queue.writeBuffer(this.nodeBuffer, 0, this.nodeMinMax, 0, this.nodeCount * 8);
-      queue.writeBuffer(this.nodeAuxBuffer, 0, this.nodeAux, 0, this.nodeCount * 8);
-      this.treeUploaded = this.treeBuilds;
+
+    // дерево: целиком при пересборке, иначе — только изменившиеся узлы (их коробки,
+    // программы и флаги). На 37 тыс. узлов полная пересылка — 2.4 МБ, теперь нет.
+    if (this.nodeAll) {
+      if (this.nodeCount > 0 && this.treeUploaded !== this.treeBuilds) {
+        queue.writeBuffer(this.nodeBuffer, 0, this.nodeMinMax, 0, this.nodeCount * 8);
+        queue.writeBuffer(this.nodeAuxBuffer, 0, this.nodeAux, 0, this.nodeCount * 8);
+        this.treeUploaded = this.treeBuilds;
+        this.markBuffer('nodes');
+        this.markBuffer('nodeAux');
+        if (this.v2) this.v2.matDirty = true;   // состав сцены новый — таблица материалов тоже
+      }
+      this.nodeAll = false;
+      this.dirtyNodes.length = 0; this._nodeSet = {};
+    } else if (this.dirtyNodes.length) {
+      writeRanges(queue, this.nodeBuffer, this.nodeMinMax, 8, this.dirtyNodes);
+      writeRanges(queue, this.nodeAuxBuffer, this.nodeAux, 8, this.dirtyNodes);
       this.markBuffer('nodes');
       this.markBuffer('nodeAux');
-      if (this.v2) this.v2.matDirty = true;   // состав сцены новый — таблица материалов тоже
+      this.dirtyNodes.length = 0; this._nodeSet = {};
     }
+  };
+
+  // ---- состояние ветвей, заморозка/разморозка, мёртвые слоты -----------------
+  // Снимок для сцен и отладки: узлы дерева (active/frozen/dead, коробка,
+  // родитель, дети, программа) и листья-объекты (слот, узел, мёртв, динамичен).
+  Renderer.prototype.nodeStates = function () {
+    var tr = this.treeData;
+    var NF = GE.Tree || { NF_ACTIVE: 1, NF_FROZEN: 2, NF_DEAD: 4 };
+    var out = { builds: this.treeBuilds, nodes: [], leaves: [] };
+    if (!tr || !tr.nodes) return out;
+    var so = this.treeOrigin || [0, 0, 0];
+    var i, k;
+    for (i = 0; i < tr.nodes.length; i++) {
+      var nd = tr.nodes[i];
+      var f = nd.flags || 0;
+      var members = 0;
+      for (k = 0; k < nd.groups.length; k++) members += nd.groups[k].members.length;
+      out.nodes.push({
+        index: i,
+        state: (f & NF.NF_DEAD) ? 'dead' : ((f & NF.NF_FROZEN) ? 'frozen' : 'active'),
+        active: (f & NF.NF_ACTIVE) !== 0,
+        frozen: (f & NF.NF_FROZEN) !== 0,
+        dead: (f & NF.NF_DEAD) !== 0,
+        depth: nd.depth, parent: nd.parent, children: nd.childCount,
+        groups: nd.groups.length, objects: members,
+        box: [nd.mn[0] - so[0], nd.mn[1] - so[1], nd.mn[2] - so[2],
+          nd.mx[0] - nd.mn[0], nd.mx[1] - nd.mn[1], nd.mx[2] - nd.mn[2]],
+        program: { base: nd.progBase, count: nd.progCount },
+        // размер ветви на момент последней заморозки (пустое место в ней)
+        born: nd.born || null
+      });
+    }
+    var objs = this.objectsRef || [];
+    for (k = 0; k < objs.length; k++) {
+      var obj = objs[k];
+      if (!obj) continue;
+      var ni = this.treeObjNode ? this.treeObjNode[k] : -1;
+      var nf = (ni >= 0 && tr.nodes[ni]) ? (tr.nodes[ni].flags || 0) : 0;
+      var st = obj.dead ? 'dead' : (ni < 0 ? 'loose' :
+        ((nf & NF.NF_DEAD) ? 'dead' : ((nf & NF.NF_FROZEN) ? 'frozen' : 'active')));
+      out.leaves.push({
+        index: k, node: ni, dead: !!obj.dead, dynamic: obj.dynamic !== 0,
+        inTree: ni >= 0, kind: obj.kind || 'floor', state: st
+      });
+    }
+    return out;
+  };
+  Renderer.prototype.branchStates = function () { return this.nodeStates().nodes; };
+  Renderer.prototype.leafStates = function () { return this.nodeStates().leaves; };
+
+  // Одно слово флагов узла сразу на GPU (4 Б): ветвь помечается/снимается одним
+  // битом без пересылки буфера (js/scene/tree.js: NF_DEAD читает шейдер).
+  Renderer.prototype.pushNodeFlags = function (ni) {
+    var tr = this.treeData;
+    if (!tr || !tr.nodes || !tr.nodes[ni]) return;
+    this.nodeAux[ni * 8 + 7] = tr.nodes[ni].flags >>> 0;
+    if (this.device && this.nodeAuxBuffer) {
+      this.device.queue.writeBuffer(this.nodeAuxBuffer, ni * 8 * 4 + 28,
+        this.nodeAux, ni * 8 + 7, 1);
+      this.markBuffer('nodeAux');
+    }
+  };
+
+  // Заморозка узла: он и всё поддерево обновлены последний раз и запечены
+  // (active → frozen). В корень ветви записывается её размер на этот момент
+  // (born: узлы/объекты) — по нему видно свободное место при временном росте.
+  Renderer.prototype.freezeBranch = function (ni) {
+    var tr = this.treeData, NF = GE.Tree;
+    if (!tr || !tr.nodes || !NF || !tr.nodes[ni]) return 0;
+    var nodes = tr.nodes, stack = [ni], cnt = 0, subNodes = 0, subObjects = 0;
+    while (stack.length) {
+      var k = stack.pop();
+      var n = nodes[k];
+      if (!n) continue;
+      subNodes += 1;
+      for (var g = 0; g < n.groups.length; g++) subObjects += n.groups[g].members.length;
+      var want = ((n.flags & ~NF.NF_ACTIVE) | NF.NF_FROZEN) >>> 0;
+      if (want !== n.flags) { n.flags = want; this.pushNodeFlags(k); cnt += 1; }
+      for (var c = 0; c < n.childCount; c++) stack.push(n.childBase + c);
+    }
+    nodes[ni].born = { nodes: subNodes, objects: subObjects };
+    return cnt;
+  };
+
+  // Разморозка ребёнка размораживает и родителей до корня (frozen → active).
+  Renderer.prototype.unfreezeBranch = function (ni) {
+    var tr = this.treeData, NF = GE.Tree;
+    if (!tr || !tr.nodes || !NF) return 0;
+    var nodes = tr.nodes, cnt = 0, k = ni, guard = 0;
+    while (k >= 0 && guard < 512) {
+      guard += 1;
+      var n = nodes[k];
+      if (!n) break;
+      var want = ((n.flags & ~NF.NF_FROZEN) | ((n.flags & NF.NF_DEAD) ? 0 : NF.NF_ACTIVE)) >>> 0;
+      if (want !== n.flags) { n.flags = want; this.pushNodeFlags(k); cnt += 1; }
+      k = n.parent;
+    }
+    return cnt;
+  };
+
+  // Удалить ветвь целиком: один бит DEAD в буфере узлов — шейдер пропускает
+  // узел со всем поддеревом. Восстановление — reviveBranch.
+  Renderer.prototype.killBranch = function (ni) {
+    var tr = this.treeData, NF = GE.Tree;
+    if (!tr || !tr.nodes || !NF || !tr.nodes[ni]) return false;
+    var n = tr.nodes[ni];
+    if (n.flags & NF.NF_DEAD) return false;
+    n.flags = ((n.flags | NF.NF_DEAD) & ~NF.NF_ACTIVE) >>> 0;
+    this.pushNodeFlags(ni);
+    this.forced = true;
+    return true;
+  };
+  Renderer.prototype.reviveBranch = function (ni) {
+    var tr = this.treeData, NF = GE.Tree;
+    if (!tr || !tr.nodes || !NF || !tr.nodes[ni]) return false;
+    var n = tr.nodes[ni];
+    if (!(n.flags & NF.NF_DEAD)) return false;
+    n.flags = ((n.flags & ~NF.NF_DEAD) |
+      ((n.flags & NF.NF_FROZEN) ? 0 : NF.NF_ACTIVE)) >>> 0;
+    this.pushNodeFlags(ni);
+    this.forced = true;
+    return true;
+  };
+
+  // Мёртвый слот объекта: бит 24 в m.w примитива (шейдер пропускает лист),
+  // слот остаётся под восстановление или загрузку нового объекта
+  // (takeDeadSlot → reuseSlot). Каркасы/растр/CSG пересобираются.
+  Renderer.prototype.writePrimWord = function (i, dead) {
+    var o = i * PRIM_FLOATS + 3;
+    if (o < 0 || o >= this.primU32.length) return;
+    var w = this.primU32[o];
+    w = dead ? (w | 0x01000000) : (w & ~0x01000000);
+    this.primU32[o] = w >>> 0;
+    if (this.device && this.primBuffer) {
+      this.device.queue.writeBuffer(this.primBuffer, o * 4, this.primU32, o, 1);
+      this.markBuffer('prim');
+    }
+  };
+
+  Renderer.prototype.syncAfterDeadChange = function (objects, i) {
+    var tr = this.treeData;
+    if (tr && tr.nodes) {
+      var ni = this.treeObjNode ? this.treeObjNode[i] : -1;
+      if (ni >= 0) this.unfreezeBranch(ni);
+    }
+    if (GE.packActive) GE.packActive(this, objects, [i], []);
+    if (GE.repackCsg) GE.repackCsg(this, objects);
+    if (GE.packWires) GE.packWires(objects, this, (this.packCount || 0) + 1);
+    this.rastDirty = true;
+    this.forced = true;
+  };
+
+  // Удалить объект со сцены: слот помечается мёртвым (данные сохраняются).
+  Renderer.prototype.killObject = function (i) {
+    var objects = this.objectsRef;
+    var obj = objects && objects[i];
+    if (!obj || obj.dead) return false;
+    obj.dead = 1;
+    this.deadSlots.push(i);
+    this.slotsKilled += 1;
+    this.writePrimWord(i, true);
+    this.syncAfterDeadChange(objects, i);
+    return true;
+  };
+
+  // Вернуть удалённый объект на место (из того же слота, данные целы).
+  Renderer.prototype.restoreObject = function (i) {
+    var objects = this.objectsRef;
+    var obj = objects && objects[i];
+    if (!obj || !obj.dead) return false;
+    obj.dead = 0;
+    var k = this.deadSlots.lastIndexOf(i);
+    if (k >= 0) this.deadSlots.splice(k, 1);
+    this.slotsRestored += 1;
+    this.writePrimWord(i, false);
+    this.syncAfterDeadChange(objects, i);
+    return true;
+  };
+
+  // Список мёртвых слотов и загрузка нового объекта в слот удалённого.
+  Renderer.prototype.freeSlots = function () { return this.deadSlots.slice(); };
+  Renderer.prototype.takeDeadSlot = function () {
+    return this.deadSlots.length ? this.deadSlots[this.deadSlots.length - 1] : -1;
+  };
+  Renderer.prototype.reuseSlot = function (i, obj) {
+    var objects = this.objectsRef;
+    if (!objects || i < 0 || i >= objects.length || !obj) return false;
+    var k = this.deadSlots.lastIndexOf(i);
+    if (k >= 0) this.deadSlots.splice(k, 1);
+    obj.dead = 0;
+    objects[i] = obj;
+    this.slotsRestored += 1;
+    this.writePrimWord(i, false);
+    this.syncAfterDeadChange(objects, i);
+    return true;
+  };
+
+  // Свободное место в замороженных ветвях: мёртвые слоты (их можно переиспользовать
+  // под временный рост без пересборки дерева) и сколько слотов было при заморозке.
+  Renderer.prototype.treeFreeSpace = function () {
+    var tr = this.treeData, NF = GE.Tree;
+    var out = { dead: 0, frozenDead: 0, branches: [], born: [] };
+    if (!tr || !tr.nodes || !NF) return out;
+    var objs = this.objectsRef || [];
+    var byNode = {};
+    var i;
+    for (i = 0; i < objs.length; i++) {
+      var o = objs[i];
+      if (!o || !o.dead) continue;
+      out.dead += 1;
+      var ni = this.treeObjNode ? this.treeObjNode[i] : -1;
+      if (ni >= 0 && tr.nodes[ni] && (tr.nodes[ni].flags & NF.NF_FROZEN)) {
+        out.frozenDead += 1;
+        byNode[ni] = (byNode[ni] || 0) + 1;
+      }
+    }
+    for (i = 0; i < tr.nodes.length; i++) {
+      var n = tr.nodes[i];
+      if (!n || !(n.flags & NF.NF_FROZEN) || n.born == null) continue;
+      out.born.push({ node: i, nodes: n.born.nodes, objects: n.born.objects });
+    }
+    for (var k in byNode) out.branches.push({ node: k | 0, deadSlots: byNode[k] });
+    out.freeSlots = this.freeSlots();
+    return out;
+  };
+
+  // Запрос пересылки ресурсов: материалы/модели остаются на GPU до этого вызова.
+  Renderer.prototype.requestUpload = function (what) {
+    if (what === 'materials' || what === 'all') { if (this.v2) this.v2.matDirty = true; }
+    if (what === 'models' || what === 'all') { this.modelUploaded = -1; this.modelVersion += 1; }
+    if (what === 'scene' || what === 'all') {
+      this.primAll = true; this.nodeAll = true; this.csgDirty = true;
+      this.wiresDirty = true; this.rastDirty = true;
+    }
+    this.forced = true;
+    return true;
   };
 
   // сколько байт ушло на GPU: примитивы, CSG-программа, модели (те — разом, при загрузке)

@@ -28,15 +28,19 @@
     sphere: 1, box: 2, cone: 3, cylinder: 4, plane: 5, rect: 6, model: 7
   };
 
-  // Упакованные байты примитива (m.w): matId | modelId << 8 | type << 16 | запас << 24.
+  // Упакованные байты примитива (m.w): matId | modelId << 8 | type << 16 | мёртвый << 24.
   // Типы: 0 обычный, 1 невидимый, 2 с моделью внутри, 3..254 резерв (свой проход),
   // 255 — нет/неизвестно. Материалов и моделей тоже по 255 (0..254).
+  // Бит 24 — слот удалённого объекта: шейдер пропускает его лист (shaders/data.wgsl
+  // → primDead), а слот остаётся под восстановление или новый объект
+  // (js/gfx/renderer.js → killObject / restoreObject / takeDeadSlot).
   var bitsF = new Float32Array(1);
   var bitsU = new Uint32Array(bitsF.buffer);
-  function packedWord(matId, modelId, type) {
+  function packedWord(matId, modelId, type, dead) {
     return (((matId || 0) & 255) |
       (((modelId == null ? 255 : modelId) & 255) << 8) |
-      (((type || 0) & 255) << 16)) >>> 0;
+      (((type || 0) & 255) << 16) |
+      ((dead ? 1 : 0) << 24)) >>> 0;
   }
   function putPacked(d, o, w) {
     bitsU[0] = w >>> 0;
@@ -178,16 +182,28 @@
 
   // ключи всей сцены. Статичные тела в них не входят: по договору они не меняются.
   // dyn — сколько тел оказалось динамичными (0 — в кадре нечему меняться).
-  function hashScene(objects, count) {
+  // geoChanged/lookChanged — какие ИМЕННО динамичные тела сдвинулись/поменяли вид:
+  // по ним обновляются только активные ветви дерева, без полной пересборки.
+  function hashScene(objects, count, renderer) {
     var geo = 2166136261, look = 2166136261, dyn = 0;
+    var geoChanged = [], lookChanged = [];
+    var gSeen = renderer ? (renderer.objGeoSeen || (renderer.objGeoSeen = {})) : null;
+    var lSeen = renderer ? (renderer.objLookSeen || (renderer.objLookSeen = {})) : null;
     for (var i = 0; i < count; i++) {
       var obj = objects[i];
-      if (obj.dynamic === 0) continue;
+      if (obj.dynamic === 0 || obj.dead) continue;
       dyn += 1;
-      geo = hashGeo(obj, geo);
-      look = hashLook(obj, look);
+      var og = hashGeo(obj, 2166136261);
+      var ol = hashLook(obj, 2166136261);
+      geo = Math.imul(geo ^ og, FNV) >>> 0;
+      look = Math.imul(look ^ ol, FNV) >>> 0;
+      if (gSeen) {
+        if (gSeen[i] !== og) { geoChanged.push(i); gSeen[i] = og; }
+        if (lSeen[i] !== ol) { lookChanged.push(i); lSeen[i] = ol; }
+      }
     }
-    return { geo: geo, look: look, dyn: dyn };
+    return { geo: geo, look: look, dyn: dyn,
+      geoChanged: geoChanged, lookChanged: lookChanged };
   }
 
   // Флаг для сцен: «статичная часть сцены собрана заново» (план куба, набор тел,
@@ -205,7 +221,7 @@
   // мировыми числами (dot(n, p_мир) + d <= 0), а шейдер проверяет их на точке
   // в системе узла. Без поправки срез «уезжает» на dot(n, начало узла), и тело
   // обрезается не там (или пропадает целиком).
-  function writePrim(d, o, obj, renderer, index, ox, oy, oz) {
+  function writePrim(d, o, obj, renderer, index, ox, oy, oz, noWire) {
     ox = ox || 0; oy = oy || 0; oz = oz || 0;
     var k = obj.kind;
     var type = obj.type || 0;
@@ -220,7 +236,7 @@
     d[o] = kk;
     d[o + 1] = obj.invert ? 1 : 0;
     d[o + 2] = obj.doubleSided ? 1 : 0;
-    putPacked(d, o + 3, packedWord(obj.matId || 0, modelId, type));
+    putPacked(d, o + 3, packedWord(obj.matId || 0, modelId, type, obj.dead));
 
     for (var k0 = 4; k0 < 28; k0++) d[o + k0] = 0;
     var c = obj.color || [0.8, 0.8, 0.8];
@@ -282,7 +298,7 @@
       // у прямоугольника и модели e/f заняты геометрией, поэтому флаг граней — в g.w
       d[o + 31] = obj.faces === 0 ? 0 : 1;
     }
-    if (k !== 'plane' && renderer) renderer.addWire(obj, index, ox, oy, oz);
+    if (k !== 'plane' && renderer && !noWire) renderer.addWire(obj, index, ox, oy, oz);
   }
 
   // ---- объекты сцены → буфер примитивов + дерево коробок ----
@@ -351,7 +367,156 @@
     }
   }
 
+  // ---- активные ветви: точечная перекладка без пересборки дерева ----
+  function packColorU32(c) {
+    var r = Math.max(0, Math.min(1, c[0])) * 255 | 0;
+    var g = Math.max(0, Math.min(1, c[1])) * 255 | 0;
+    var b = Math.max(0, Math.min(1, c[2])) * 255 | 0;
+    return ((r << 16) | (g << 8) | b) >>> 0;
+  }
+
+  // начало узла объекта в МИРОВЫХ числах (та же формула, что в packPrims)
+  function originOf(renderer, i) {
+    var orgs = renderer.treeOrgs;
+    var objNode = renderer.treeObjNode;
+    var so = renderer.treeOrigin || [0, 0, 0];
+    var ni = objNode ? objNode[i] : -1;
+    var ox = so[0], oy = so[1], oz = so[2];
+    if (ni >= 0 && orgs) {
+      ox += orgs[ni * 3]; oy += orgs[ni * 3 + 1]; oz += orgs[ni * 3 + 2];
+    }
+    return [ox, oy, oz];
+  }
+
+  // узел дерева → буферы (minMax, aux, orgs) + отметка для частичной пересылки
+  function syncNode(renderer, tr, ni) {
+    var nd = tr.nodes[ni];
+    if (!nd) return;
+    var so = renderer.treeOrigin || [0, 0, 0];
+    var o = ni * 8;
+    var ox = nd.mn[0] - so[0], oy = nd.mn[1] - so[1], oz = nd.mn[2] - so[2];
+    var mm = renderer.nodeMinMax;
+    mm[o] = ox; mm[o + 1] = oy; mm[o + 2] = oz; mm[o + 3] = nd.depth;
+    mm[o + 4] = nd.mx[0] - nd.mn[0];
+    mm[o + 5] = nd.mx[1] - nd.mn[1];
+    mm[o + 6] = nd.mx[2] - nd.mn[2];
+    mm[o + 7] = nd.type;
+    tr.orgs[ni * 3] = ox; tr.orgs[ni * 3 + 1] = oy; tr.orgs[ni * 3 + 2] = oz;
+    var ax = renderer.nodeAux;
+    ax[o] = nd.childBase; ax[o + 1] = nd.childCount;
+    ax[o + 2] = nd.progBase; ax[o + 3] = nd.progCount;
+    ax[o + 4] = nd.objBase; ax[o + 5] = nd.objCount;
+    ax[o + 6] = packColorU32(nd.color); ax[o + 7] = nd.flags >>> 0;
+    renderer.markNodeDirty(ni);
+  }
+
+  // средний цвет группы по её живым участникам (цвет коробки на расстоянии)
+  function nodeColorOf(nd, objects) {
+    var cr = 0, cg = 0, cb = 0, cm = 0;
+    var gg = nd.groups || [];
+    for (var k = 0; k < gg.length; k++) {
+      var mem = gg[k].members;
+      for (var m = 0; m < mem.length; m++) {
+        var o = objects[mem[m]];
+        if (!o || o.dead || (o.type || 0) === 1) continue;
+        var c = o.color || [0.8, 0.8, 0.8];
+        cr += c[0]; cg += c[1]; cb += c[2]; cm += 1;
+      }
+    }
+    if (cm > 0) return [cr / cm, cg / cm, cb / cm];
+    return [0.8, 0.8, 0.8];
+  }
+
+  // Обновить активные ветви по спискам изменившихся объектов: разморозить пути,
+  // пересчитать коробки узлов на месте, переложить только затронутые примитивы и
+  // пометить грязные диапазоны для частичной пересылки на GPU.
+  GE.packActive = function (renderer, objects, geoList, lookList) {
+    var tr = renderer.treeData;
+    if (!tr || !tr.nodes) return false;
+    var count = renderer.packCount + 1;
+    var NF = GE.Tree;
+    geoList = geoList || []; lookList = lookList || [];
+    var i, k, ni;
+    // разморозка: изменение в замороженной ветви будит её и всех родителей до корня
+    for (k = 0; k < geoList.length; k++) {
+      ni = renderer.treeObjNode ? renderer.treeObjNode[geoList[k]] : -1;
+      if (ni >= 0 && (tr.nodes[ni].flags & NF.NF_FROZEN)) renderer.unfreezeBranch(ni);
+    }
+    var res = geoList.length ? GE.Tree.updateActive(tr, objects, geoList)
+      : { nodes: [], prims: [] };
+    if (!res) return false;
+    // после удаления/восстановления коробки могли поменяться и без geoList
+    for (k = 0; k < res.nodes.length; k++) syncNode(renderer, tr, res.nodes[k]);
+
+    // вид (цвет): переписать примитивы и освежить цвет коробок их узлов
+    if (lookList.length && renderer.v2) renderer.v2.matDirty = true;
+    var seenNode = {};
+    for (k = 0; k < lookList.length; k++) {
+      i = lookList[k];
+      ni = renderer.treeObjNode ? renderer.treeObjNode[i] : -1;
+      if (ni < 0 || seenNode[ni]) continue;
+      seenNode[ni] = 1;
+      var nd = tr.nodes[ni];
+      if (!nd) continue;
+      nd.color = nodeColorOf(nd, objects);
+      syncNode(renderer, tr, ni);
+    }
+
+    // примитивы: затронутые сменой начала узла + сами изменившиеся объекты
+    var mark = {};
+    function put(pi) {
+      if (pi < 0 || pi >= count - 1) return;
+      var obj = objects[pi];
+      if (!obj) return;
+      mark[pi] = 1;
+      var org = originOf(renderer, pi);
+      writePrim(renderer.primData, pi * PRIM_FLOATS, obj, renderer, pi,
+        org[0], org[1], org[2], true);
+      renderer.markPrimDirty(pi);
+    }
+    for (k = 0; k < res.prims.length; k++) put(res.prims[k]);
+    for (k = 0; k < geoList.length; k++) if (!mark[geoList[k]]) put(geoList[k]);
+    for (k = 0; k < lookList.length; k++) if (!mark[lookList[k]]) put(lookList[k]);
+
+    // экранные коробки (js/scene/screen.js): пересчёт по изменённым объектам
+    if (geoList.length && GE.Screen && GE.Screen.refresh) {
+      GE.Screen.refresh(objects, renderer, tr, geoList);
+    }
+    return true;
+  };
+
+  // Пересобрать программы CSG по живым объектам (после удаления/восстановления):
+  // ссылки на мёртвых и отсутствующих пропускаются (js/scene/tree.js → reemitCSG).
+  GE.repackCsg = function (renderer, objects) {
+    var tr = renderer.treeData;
+    if (!tr || !tr.nodes) return false;
+    var res = GE.Tree.reemitCSG(tr, objects);
+    var n = Math.min(res.csg.length, renderer.csgData.length);
+    for (var i = 0; i < n; i++) renderer.csgData[i] = res.csg[i];
+    renderer.csgCount = (n >> 1);
+    renderer.csgDirty = true;
+    renderer.csgVersion = (renderer.csgVersion | 0) + 1;
+    for (var k = 0; k < res.changedNodes.length; k++) syncNode(renderer, tr, res.changedNodes[k]);
+    return true;
+  };
+
+  // Пересобрать записи каркасов/экземпляров моделей (после удаления или движения,
+  // когда каркасы есть): дешёвый проход по сцене, только по делу.
+  GE.packWires = function (objects, renderer, count) {
+    renderer.wireCount = 0;
+    renderer.wireOverflow = 0;
+    for (var i = 0; i < count; i++) {
+      var obj = i < count - 1 ? objects[i] : FLOOR;
+      if (obj.dead) continue;
+      var org = originOf(renderer, i);
+      renderer.addWire(obj, i, org[0], org[1], org[2]);
+    }
+    renderer.wiresDirty = true;
+    renderer.rastDirty = true;
+  };
+
   GE.packScene = function (objects, renderer) {
+    renderer.objectsRef = objects;
     var data = renderer.primData;
     var cap = data.length / PRIM_FLOATS;      // сколько тел влезает в буфер
     // + пол: он есть даже в пустой сцене (бенчмарк начинается без сфер — но не без земли).
@@ -379,18 +544,19 @@
     }
 
     if (force) renderer.contentSerial = (renderer.contentSerial + 1) >>> 0;
-    var keys = hashScene(objects, keep);
+    var keys = hashScene(objects, keep, renderer);
     renderer.dynBodies = keys.dyn;
-    // Сборка — самое дорогое здесь (у 6859 сфер 32 мс), поэтому только по делу:
-    // сдвинулась геометрия (geo) или сцена пересобрала статичную часть целиком (force).
-    // Цвет и рубильники в этом ключе нет: они меняют картинку, но не коробки.
-    var rebuild = force || keys.geo !== renderer.geoKey;
+    // Полная пересборка дерева — только когда меняется состав/структура сцены
+    // (GE.repackAll, число тел). Сдвиг активных тел и смена их вида дерево НЕ
+    // пересобирают: активные ветви обновляются на месте (GE.packActive), запечённые
+    // (frozen) ветви остаются как есть, на GPU уходят только грязные диапазоны.
+    var rebuild = force || !renderer.treeData || !renderer.treeData.nodes;
     var lookMoved = force || keys.look !== renderer.lookKey;
     renderer.lookKey = keys.look;
+    renderer.geoKey = keys.geo;
     renderer.contentHash = (keys.geo ^ keys.look ^ count ^ renderer.contentSerial) >>> 0;
 
     if (rebuild) {
-      renderer.geoKey = keys.geo;
       // В дерево идёт только сцена — без плиты пола. Плита шириной 200 м сделала бы
       // корневой коробкой весь горизонт: вместе с ней раздувались бы начало координат
       // сцены (центр корневой коробки) и все отладочные коробки, а коробка пола
@@ -417,12 +583,21 @@
       renderer.treeOrgs = tree.orgs;
       renderer.treeObjNode = tree.objNode;
       renderer.treeOrigin = tree.origin;
+      renderer.treeData = tree;   // дерево целиком: активные обновления и API состояния
       renderer.packEpoch += 1;    // начала узлов новые: статичное переложить заново
       renderer.treeBuilds += 1;   // по нему renderer.uploadAll видит, что дерево новое
 
       renderer.nodeCount = Math.min(tree.count, renderer.maxNodes);
       renderer.csgCount = csgN / 2;
       renderer.treeStats = tree.stats;
+      // полная пересылка: и дерево, и примитивы, и программы, и каркасы
+      renderer.csgDirty = true;
+      renderer.csgVersion = (renderer.csgVersion | 0) + 1;
+      renderer.primAll = true;
+      renderer.nodeAll = true;
+      renderer.wiresDirty = true;
+      renderer.rastDirty = true;
+      if (renderer.v2) renderer.v2.matDirty = true;
       // экранные данные (js/scene/screen.js): коробки объектов уже посчитаны деревом,
       // здесь только запоминаем их и флаги; сам тест по камере идёт каждый кадр
       if (GE.Screen) GE.Screen.prepare(slice, renderer, tree);
@@ -430,12 +605,24 @@
       renderer.frameCost = (tree.stats.cost || 0) + (GE.Cost ? GE.Cost.of(FLOOR) : 0);
       GE.treeFill = treeFillOf(tree.stats);   // последняя сборка — для отладки
       if (GE.onTreeBuild) { try { GE.onTreeBuild(tree.stats); } catch (e) {} }
-    }
 
-    // 2) примитивы. Полная перекладка — только после пересборки дерева и после смены
-    //    вида (цвет статичного тела тоже должен доехать до буфера). В остальных
-    //    случаях перекладываются только динамичные тела, а статичные стоят в буфере.
-    packPrims(objects, renderer, count, rebuild, rebuild || lookMoved);
+      // 2) примитивы: полная раскладка от новых начал узлов
+      packPrims(objects, renderer, count, true, true);
+    } else {
+      var geoCh = keys.geoChanged, lookCh = keys.lookChanged;
+      if (geoCh.length || lookCh.length) {
+        GE.packActive(renderer, objects, geoCh, lookCh);
+        // каркасы и список экземпляров моделей: пересобираем, только если они есть
+        var needWires = renderer.wireCount > 0;
+        if (!needWires) {
+          for (var ci = 0; ci < geoCh.length; ci++) {
+            var co = objects[geoCh[ci]];
+            if (co && co.kind === 'model') { needWires = true; break; }
+          }
+        }
+        if (needWires) GE.packWires(objects, renderer, count);
+      }
+    }
 
     return { primCount: count, csg: renderer.csgCount,
       nodes: renderer.nodeCount, total: count, cost: renderer.frameCost || 0,

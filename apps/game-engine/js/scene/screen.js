@@ -332,7 +332,7 @@
     for (i = 0; i < n; i++) {
       if (seen[i]) continue;
       var obj = objects[i];
-      var hidden = (obj.type || 0) === 1;
+      var hidden = (obj.type || 0) === 1 || obj.dead;
       var b = GE.Tree && GE.Tree.boxOf ? GE.Tree.boxOf(obj) : null;
       if (b && !b.inf) {
         var p6 = i * 6;
@@ -360,6 +360,7 @@
     renderer.screenKeyW = -1;
     renderer.screenKeyH = -1;
     renderer.screenKeyBuild = -1;
+    renderer.screenPend = null;
   }
 
   function emptyStats() {
@@ -369,6 +370,58 @@
       boxArea: 0, sphereArea: 0, screenPx: 0,
       boxPct: 0, spherePct: 0, near: 0, ms: 0
     };
+  }
+
+  // После пересчёта активных коробок (js/scene/pack.js → packActive): обновить
+  // экранные коробки только затронутых объектов и попросить пересчёт по камере.
+  // Полная prepare не нужна: состав групп тот же, меняются только положения.
+  function refresh(objects, renderer, tree, changed) {
+    if (!renderer.screenBox || renderer.screenCount !== objects.length) {
+      return prepare(objects, renderer, tree);
+    }
+    var box = renderer.screenBox, flags = renderer.screenFlags;
+    var groups = tree.groups || [];
+    var seen = {};
+    for (var k = 0; k < changed.length; k++) {
+      var i = changed[k];
+      var gi = tree.objGroup ? tree.objGroup[i] : -1;
+      if (gi >= 0 && groups[gi]) {
+        var grp = groups[gi], mem = grp.members;
+        for (var m = 0; m < mem.length; m++) {
+          var idx = mem[m];
+          if (seen[idx]) continue;
+          seen[idx] = 1;
+          var o6 = idx * 6;
+          if (grp.inf) {
+            flags[idx] |= F_INF;
+          } else {
+            flags[idx] &= ~F_INF;
+            box[o6] = grp.mn[0]; box[o6 + 1] = grp.mn[1]; box[o6 + 2] = grp.mn[2];
+            box[o6 + 3] = grp.mx[0]; box[o6 + 4] = grp.mx[1]; box[o6 + 5] = grp.mx[2];
+          }
+        }
+      } else {
+        var obj = objects[i];
+        if (!obj) continue;
+        var b = GE.Tree && GE.Tree.boxOf ? GE.Tree.boxOf(obj) : null;
+        var p6 = i * 6;
+        if (b && !b.inf) {
+          flags[i] &= ~F_INF;
+          box[p6] = b.mn[0]; box[p6 + 1] = b.mn[1]; box[p6 + 2] = b.mn[2];
+          box[p6 + 3] = b.mx[0]; box[p6 + 4] = b.mx[1]; box[p6 + 5] = b.mx[2];
+        } else {
+          flags[i] |= F_INF;
+        }
+      }
+    }
+    // запомнить затронутые корни: записи обновятся точечно при той же камере
+    renderer.screenPend = renderer.screenPend || {};
+    for (var k2 = 0; k2 < changed.length; k2++) {
+      var ci = changed[k2];
+      var g2 = tree.objGroup ? tree.objGroup[ci] : -1;
+      var root = (g2 >= 0 && groups[g2]) ? groups[g2].root : ci;
+      renderer.screenPend[root] = 1;
+    }
   }
 
   // ---- обновление на камеру: вызывается каждый кадр из GE.writeFrame ----
@@ -386,18 +439,23 @@
       return stats;
     }
 
-    // тот же кадр (камера, размер и дерево не менялись) — считать заново нечего
+    // камера, размер и состав те же — полный пересчёт не нужен; но если коробки
+    // активных тел пересчитаны (refresh), обновим только их записи
     var cam = renderer.screenCam;
     var p = camera.position, f = camera.forward, r = camera.right, u = camera.up;
-    if (renderer.screenKeyW === w && renderer.screenKeyH === h &&
-        renderer.screenKeyBuild === renderer.treeBuilds) {
-      if (cam[0] === p[0] && cam[1] === p[1] && cam[2] === p[2] &&
-          cam[3] === f[0] && cam[4] === f[1] && cam[5] === f[2] &&
-          cam[6] === r[0] && cam[7] === r[1] && cam[8] === r[2] &&
-          cam[9] === u[0] && cam[10] === u[1] && cam[11] === u[2] &&
-          cam[12] === camera.fov) {
-        return stats;
+    var sameCam = renderer.screenKeyW === w && renderer.screenKeyH === h &&
+      renderer.screenKeyBuild === renderer.treeBuilds &&
+      cam[0] === p[0] && cam[1] === p[1] && cam[2] === p[2] &&
+      cam[3] === f[0] && cam[4] === f[1] && cam[5] === f[2] &&
+      cam[6] === r[0] && cam[7] === r[1] && cam[8] === r[2] &&
+      cam[9] === u[0] && cam[10] === u[1] && cam[11] === u[2] &&
+      cam[12] === camera.fov;
+    if (sameCam) {
+      if (renderer.screenPend) {
+        updatePending(renderer, camera, w, h, stats);
+        renderer.screenPend = null;
       }
+      return stats;
     }
     cam[0] = p[0]; cam[1] = p[1]; cam[2] = p[2];
     cam[3] = f[0]; cam[4] = f[1]; cam[5] = f[2];
@@ -406,6 +464,7 @@
     cam[12] = camera.fov;
     renderer.screenKeyW = w; renderer.screenKeyH = h;
     renderer.screenKeyBuild = renderer.treeBuilds;
+    renderer.screenPend = null;
 
     var t0 = (typeof performance !== 'undefined' && performance.now) ?
       performance.now() : 0;
@@ -497,6 +556,70 @@
     stats.ms = t0 ? (typeof performance !== 'undefined' && performance.now ?
       performance.now() - t0 : 0) : 0;
     return stats;
+  }
+
+  // точечное обновление экранных записей после движения активных тел: только
+  // затронутые корни (renderer.screenPend), итоговые суммы правятся дельтой
+  function updatePending(renderer, camera, w, h, stats) {
+    var box = renderer.screenBox, flags = renderer.screenFlags;
+    var rec = renderer.screenObj, parts = renderer.screenParts;
+    var out = { dist: 0, visible: 0, x0: 0, y0: 0, x1: 0, y1: 0,
+      boxArea: 0, sphereArea: 0, sphereRadius: 0 };
+    var t0 = (typeof performance !== 'undefined' && performance.now) ?
+      performance.now() : 0;
+    var pend = renderer.screenPend;
+    for (var key in pend) {
+      var idx = key | 0;
+      var fl = flags[idx];
+      var o6 = idx * 6, o8 = idx * STRIDE;
+      var oldVis = (fl & F_VISIBLE) !== 0;
+      var oldBox = oldVis ? rec[o8 + 5] : 0;
+      var oldSph = oldVis ? rec[o8 + 6] : 0;
+      if (fl & F_INF) {
+        out.visible = 1; out.dist = 0;
+        out.x0 = 0; out.y0 = 0; out.x1 = w; out.y1 = h;
+        out.boxArea = w * h; out.sphereArea = w * h;
+        out.sphereRadius = Math.max(w, h);
+      } else {
+        testCoords(box[o6], box[o6 + 1], box[o6 + 2],
+          box[o6 + 3], box[o6 + 4], box[o6 + 5], camera, w, h, out);
+      }
+      var vis = out.visible ? 1 : 0;
+      rec[o8] = out.dist;
+      rec[o8 + 1] = out.x0; rec[o8 + 2] = out.y0;
+      rec[o8 + 3] = out.x1; rec[o8 + 4] = out.y1;
+      rec[o8 + 5] = out.boxArea; rec[o8 + 6] = out.sphereArea;
+      rec[o8 + 7] = out.sphereRadius;
+      flags[idx] = (flags[idx] & ~F_VISIBLE) | (vis ? F_VISIBLE : 0);
+      if (!(fl & F_HIDDEN)) {
+        var newBox = vis ? out.boxArea : 0;
+        var newSph = vis ? out.sphereArea : 0;
+        stats.boxArea += newBox - oldBox;
+        stats.sphereArea += newSph - oldSph;
+        if (vis && !oldVis) { stats.visible += 1; stats.culled -= 1; }
+        else if (!vis && oldVis) { stats.visible -= 1; stats.culled += 1; }
+        if (vis && out.dist < stats.near) stats.near = out.dist;
+      }
+    }
+    // части булевых операций — копия записи своего корня
+    for (var gi = 0; gi < parts.length; gi++) {
+      var pa = parts[gi];
+      if (!pend[pa.root]) continue;
+      var r8 = pa.root * STRIDE;
+      var rfl = flags[pa.root] & F_VISIBLE;
+      for (var mi = 0; mi < pa.members.length; mi++) {
+        var m = pa.members[mi];
+        var m8 = m * STRIDE;
+        for (var z = 0; z < STRIDE; z++) rec[m8 + z] = rec[r8 + z];
+        flags[m] = (flags[m] & ~F_VISIBLE) | rfl;
+      }
+    }
+    var screenPx = w * h;
+    stats.screenPx = screenPx;
+    stats.boxPct = screenPx > 0 ? stats.boxArea * 100 / screenPx : 0;
+    stats.spherePct = screenPx > 0 ? stats.sphereArea * 100 / screenPx : 0;
+    stats.ms = t0 ? (typeof performance !== 'undefined' && performance.now ?
+      performance.now() - t0 : 0) : 0;
   }
 
   // запись одного объекта для консоли/панели: { visible, dist, box:[x0,y0,x1,y1],
@@ -599,6 +722,7 @@
     F_PART: F_PART,
     F_INF: F_INF,
     prepare: prepare,
+    refresh: refresh,
     update: update,
     testBox: testBox,
     at: at,

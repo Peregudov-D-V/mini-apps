@@ -538,6 +538,7 @@ fn csgReset() {
 fn csgPushLeaf(pid : u32, ro : vec3f, rd : vec3f, shadow : bool) {
   let base = s_top * INT_MAX;
   let p = prims[pid];
+  if (primDead(p)) { s_cnt[s_top] = 0; s_top = s_top + 1; return; }
   let tp = primType(p);
   var n : i32 = 0;
   if (tp == TYPE_MODEL) {
@@ -820,6 +821,7 @@ fn traceScene(ro : vec3f, rd : vec3f, k : f32, tMax : f32) -> Hit {
     if (sNext[top] >= sEnd[top]) { sp = top; continue; }   // этот уровень кончился
     let ni = sNext[top];
     sNext[top] = ni + 1u;
+    if (nodeDead(ni)) { continue; }               // ветвь удалена целиком (1 бит)
     // луч в системе узла: коробка проверяется от начала координат этой коробки
     let rol = ro - nodeOrigin(ni);
     let bb = boxEnter(rol, rd, vec3f(0.0, 0.0, 0.0), nodeSize(ni));
@@ -870,6 +872,7 @@ fn shadowScene(ro : vec3f, rd : vec3f, k : f32) -> f32 {
     if (sNext[top] >= sEnd[top]) { sp = top; continue; }
     let ni = sNext[top];
     sNext[top] = ni + 1u;
+    if (nodeDead(ni)) { continue; }
     let rol = o - nodeOrigin(ni);
     let bb = boxEnter(rol, rd, vec3f(0.0, 0.0, 0.0), nodeSize(ni));
     if (!boxPass(bb)) { continue; }

@@ -74,10 +74,12 @@ const TYPE_INVISIBLE : u32 = 1u;
 const TYPE_MODEL     : u32 = 2u;
 const NO_MODEL       : u32 = 255u;
 
-// упакованные байты примитива (m.w): matId | modelId << 8 | type << 16
+// упакованные байты примитива (m.w): matId | modelId << 8 | type << 16 | мёртвый << 24
 fn primMat(p : Prim) -> u32 { return bitcast<u32>(p.m.w) & 255u; }
 fn primModel(p : Prim) -> u32 { return (bitcast<u32>(p.m.w) >> 8u) & 255u; }
 fn primType(p : Prim) -> u32 { return (bitcast<u32>(p.m.w) >> 16u) & 255u; }
+// мёртвый слот (объект удалён со сцены, js/gfx/renderer.js → killObject): лист пропускается
+fn primDead(p : Prim) -> bool { return ((bitcast<u32>(p.m.w) >> 24u) & 1u) != 0u; }
 
 // ---- общий буфер моделей (js/scene/mesh.js, js/gfx/renderer.js → modelSlot) ----
 // Заголовок модели id (0..254) — три vec4 по адресу id * 3:
@@ -137,6 +139,9 @@ fn nodeSize(i : u32) -> vec3f { return nodes[i * 2u + 1u].xyz; }
 fn nodeMin(i : u32) -> vec3f { return vec3f(0.0, 0.0, 0.0); }
 fn nodeMax(i : u32) -> vec3f { return nodeSize(i); }
 fn nodeType(i : u32) -> u32 { return u32(nodes[i * 2u + 1u].w); }
+// флаги ветви (js/scene/tree.js → NF_ACTIVE/NF_FROZEN/NF_DEAD): dead = 1 бит,
+// ветвь удалена целиком — обход пропускает узел со всем поддеревом
+fn nodeDead(i : u32) -> bool { return (nodeAux[i * 2u + 1u].w & 4u) != 0u; }
 fn nodeDepth(i : u32) -> f32 { return nodes[i * 2u].w; }
 
 // цвет узла — средний цвет его объектов: им рисуется коробка, когда она мелка

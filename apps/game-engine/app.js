@@ -48,7 +48,7 @@
   // Версия ЭТОГО файла. Поднимается вместе с app.json: страница сравнивает её
   // с версией на сервере и, если они разные, значит в браузере остался старый
   // код из кеша — тогда кеш чистится и страница перезагружается сама (syncBuild).
-  var BUILD = '2.0.1';
+  var BUILD = '2.0.2';
 
   // какие старые ползунки переехали в сцену-стенд при миграции
   var LEGACY_SCENE_KEYS = ['sunHeight', 'speed', 'exposure'];
@@ -370,6 +370,25 @@
       for (var k in gfx) o[k] = gfx[k];
       return o;
     },
+    // Состояние ветвей дерева и слотов-листьев (активные/запечённые/мёртвые):
+    // { builds, nodes:[{index,state,active,frozen,dead,box,parent,children,...}],
+    //   leaves:[{index,node,state,dead,dynamic,inTree,kind}] }
+    nodeStates: function () { return renderer ? renderer.nodeStates() : null; },
+    branchStates: function () { return renderer ? renderer.branchStates() : []; },
+    leafStates: function () { return renderer ? renderer.leafStates() : []; },
+    // Заморозка/разморозка ветвей и удаление целой ветви одним битом.
+    freeze: function (ni) { return renderer ? renderer.freezeBranch(ni) : 0; },
+    unfreeze: function (ni) { return renderer ? renderer.unfreezeBranch(ni) : 0; },
+    killBranch: function (ni) { return renderer ? renderer.killBranch(ni) : false; },
+    reviveBranch: function (ni) { return renderer ? renderer.reviveBranch(ni) : false; },
+    // Мёртвые слоты: удалить/восстановить объект, список свободных, загрузка в слот.
+    killObject: function (i) { return renderer ? renderer.killObject(i) : false; },
+    restoreObject: function (i) { return renderer ? renderer.restoreObject(i) : false; },
+    freeSlots: function () { return renderer ? renderer.freeSlots() : []; },
+    takeDeadSlot: function () { return renderer ? renderer.takeDeadSlot() : -1; },
+    reuseSlot: function (i, obj) { return renderer ? renderer.reuseSlot(i, obj) : false; },
+    requestUpload: function (what) { return renderer ? renderer.requestUpload(what) : false; },
+    freeSpace: function () { return renderer ? renderer.treeFreeSpace() : null; },
     // вернуть как было: настройки рендера, открытую сцену, паузу
     restore: function (sceneId, snapshot) {
       for (var k in snapshot) {
