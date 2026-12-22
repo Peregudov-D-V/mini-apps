@@ -20,13 +20,20 @@
 //#include data.wgsl
 //#include primitives.wgsl
 
-// карты растеризатора моделей (как у gbuf.wgsl)
+// карты растеризатора моделей (как у gbuf.wgsl) — только в старом пути
+//#if !VIS_DEPTH
 @group(0) @binding(7) var rastAlbedoTex : texture_2d<f32>;
 @group(0) @binding(8) var rastNormalTex : texture_2d<f32>;
 @group(0) @binding(9) var rastZTex : texture_2d<f32>;
+@group(0) @binding(10) var rastObjIdTex : texture_2d<u32>;
+@group(0) @binding(11) var rastMatIdTex : texture_2d<u32>;
+//#endif
 
 const NO_ID : u32 = 0xFFFFFFFFu;
 const NODE_ID : u32 = 0xFFFFFFFEu;
+// та же перспектива, что у растеризатора (raster_common.wgsl → project)
+const Z_NEAR_V : f32 = 0.05;
+const Z_FAR_V : f32 = 1000.0;
 
 struct VSOut {
   @builtin(position) clip : vec4f,
@@ -49,6 +56,9 @@ struct GeomOut {
   @location(2) dist : f32,       // расстояние вдоль луча (−1 — небо)
   @location(3) objId : u32,      // номер объекта (примитива)
   @location(4) matId : u32,      // номер материала
+//#if VIS_DEPTH
+  @builtin(frag_depth) depth : f32, // нелинейная z-глубина, как у растеризатора
+//#endif
 }
 
 @fragment
@@ -60,7 +70,27 @@ fn fs_main(v : VSOut) -> GeomOut {
   let rd = camRay(v.uv, aspect);
   let kpx = 2.0 * P.frame.x / size.y;
 
-  // растеризованная модель (как в gbuf): её расстояние — предел поиска
+//#if VIS_DEPTH
+  // НОВАЯ ВИДИМОСТЬ: растр уже лежит в общих картах и в аппаратном depth-буфере,
+  // шейдер добивает только аналитику/CSG. Сравнение с растром делает depth-тест
+  // (less-equal): ближе — перекрыли, дальше — фрагмент отбрасывается.
+  let hit = traceScene(ro, rd, kpx, T_MISS);
+  if (hit.t < T_MISS) {
+    var mid : u32 = 0u;
+    if (hit.id < NO_ID) { mid = primMat(prims[hit.id]); }
+    let pos = ro + rd * hit.t;
+    let zv = dot(pos - P.camPos.xyz, P.camForward.xyz);
+    let zc = zv * (Z_FAR_V / (Z_FAR_V - Z_NEAR_V)) -
+      (Z_FAR_V * Z_NEAR_V / (Z_FAR_V - Z_NEAR_V));
+    let depth = select(1.0, clamp(zc / zv, 0.0, 1.0), zv > Z_NEAR_V);
+    return GeomOut(vec4f(hit.albedo, 0.0), vec4f(hit.normal, 0.0), hit.t, hit.id, mid, depth);
+  }
+  // небо: глубина 1.0 проходит «меньше-или-равно» по чистой глубине,
+  // но не перекрывает растр (у растра глубина < 1)
+  return GeomOut(vec4f(0.0, 0.0, 0.0, 1.0), vec4f(0.0, 0.0, 0.0, 0.0), -1.0, NO_ID, 0u, 1.0);
+//#else
+  // СТАРЫЙ ПУТЬ: растеризованная модель (как в gbuf): её расстояние — предел
+  // поиска; читаем также её id и материал, чтобы материалы работали и у моделей.
   let rasterOn = (P.counts.w & 1024u) != 0u;
   var rz = -1.0;
   var limit = T_MISS;
@@ -79,7 +109,10 @@ fn fs_main(v : VSOut) -> GeomOut {
   if (rz >= 0.0) {
     let ra = textureLoad(rastAlbedoTex, p, 0).rgb;
     let rn = textureLoad(rastNormalTex, p, 0).xyz;
-    return GeomOut(vec4f(ra, 0.0), vec4f(rn, 0.0), rz, NO_ID, 0u);
+    let rid = textureLoad(rastObjIdTex, p, 0).x;
+    let rmid = textureLoad(rastMatIdTex, p, 0).x;
+    return GeomOut(vec4f(ra, 0.0), vec4f(rn, 0.0), rz, rid, rmid);
   }
   return GeomOut(vec4f(0.0, 0.0, 0.0, 1.0), vec4f(0.0, 0.0, 0.0, 0.0), -1.0, NO_ID, 0u);
+//#endif
 }

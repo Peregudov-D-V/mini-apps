@@ -121,7 +121,8 @@
       roleFb: 'layer 2: geometry → albedo, normal, distance, objectId, materialId',
       toggles: [
         { key: 'faces', label: 'game-engine.facesOn', fb: 'faces', main: true },
-        { key: 'v2', label: 'game-engine.v2On', fb: 'v2 core (2.0)' }
+        { key: 'v2', label: 'game-engine.v2On', fb: 'v2 core (2.0)' },
+        { key: 'vis', label: 'game-engine.visOn', fb: 'visibility: raster + depth fill' }
       ] },
     { id: 'v2var', kind: 'stat', varNode: true, near: 'v2geomP' },
     { id: 'v2matP', kind: 'pass', label: 'v2_mat.wgsl', bake: 'v2mat', stage: 'v2mat',
@@ -180,11 +181,10 @@
       ] },
     { id: 'wireBoxP', kind: 'pass', label: 'wire_box.wgsl',
       bake: 'wireBox', stage: 'wireBox',
-      role: 'game-engine.tfWireBoxPass', roleFb: 'boxes: scene tree boxes and model BVH boxes',
+      role: 'game-engine.tfWireBoxPass', roleFb: 'boxes: scene tree boxes',
       toggles: [
         { key: 'wireBox', label: 'game-engine.wireBoxOn', fb: 'boxes pass', main: true },
-        { key: 'wireBoxes', label: 'game-engine.wireBoxes', fb: 'tree boxes' },
-        { key: 'wireModelBvh', label: 'game-engine.wireModelBvh', fb: 'model BVH boxes' }
+        { key: 'wireBoxes', label: 'game-engine.wireBoxes', fb: 'tree boxes' }
       ] },
     // текстуры компонентов — по паре на компонент (цвет+маска и z-буфер)
     { id: 'wireRound', kind: 'tex' },
@@ -732,11 +732,11 @@
         else if (which === 'wirePoly') en = g.edges > 0.5 && on(g.wirePoly) &&
           (on(g.wirePrims) || on(g.wireMesh));
         else if (which === 'wireBox') en = g.edges > 0.5 && on(g.wireBox) &&
-          (g.wireBoxes > 0.5 || g.wireModelBvh > 0.5);
+          g.wireBoxes > 0.5;
         else if (which === 'wireMerge') en = g.edges > 0.5 &&
           ((on(g.wireRound) && on(g.wirePrims)) ||
             (on(g.wirePoly) && (on(g.wirePrims) || on(g.wireMesh))) ||
-            (on(g.wireBox) && (g.wireBoxes > 0.5 || g.wireModelBvh > 0.5)));
+            (on(g.wireBox) && g.wireBoxes > 0.5));
       }
       var state = b.state;
       if (state !== 'fail') state = en ? state : 'off';

@@ -64,13 +64,12 @@ const WIRE_RECT : f32 = 4.0;
 const WIRE_MODEL : f32 = 5.0;
 
 // Разбор рубильников линий (counts.w): бит 1 — каркас примитивов, бит 3 — рёбра модели,
-// бит 4 — отладочная сетка BVH модели, бит 5 — не отсекать по экранному размеру,
+// бит 5 — не отсекать по экранному размеру,
 // бит 6 — не тестировать глубину. Биты 7–9 решают, запускать ли сам проход
 // компонента (их ставит js/scene/pack.js): 7 — закруглённые линии, 8 — полигоны,
 // 9 — коробки.
 fn wirePrimsOn() -> bool { return (P.counts.w & 2u) != 0u; }
 fn wireMeshOn() -> bool { return (P.counts.w & 8u) != 0u; }
-fn wireModelOn() -> bool { return (P.counts.w & 16u) != 0u; }
 fn wireBoxesOn() -> bool { return (P.counts.w & 4u) != 0u; }
 fn wireCullOff() -> bool { return (P.counts.w & 32u) != 0u; }
 

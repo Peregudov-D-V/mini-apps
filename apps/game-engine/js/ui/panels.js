@@ -12,10 +12,9 @@
   // faces — поверхности, edges — общий рубильник линий, под ним компоненты
   // прохода рёбер (shaders/wire_round.wgsl, wire_poly.wgsl, wire_box.wgsl):
   //   wireRound (закруглённые линии: сферы, цилиндры, конусы), wirePoly (полигоны:
-  //   кубы, прямоугольники, сетки моделей), wireBox (коробки дерева и BVH модели);
+  //   кубы, прямоугольники, сетки моделей), wireBox (коробки дерева);
   //   внутри — прежние группы: wirePrims (каркас примитивов), wireMesh (рёбра
-  //   полигональных моделей), wireBoxes (коробки дерева сцены), wireModelBvh
-  //   (отдельный режим отладки: коробки BVH самой модели).
+  //   полигональных моделей), wireBoxes (коробки дерева сцены).
   // Рубильники проходов (небо, грани, рёбра + группы) и значки запекания шейдеров
   // живут НА СХЕМЕ РЕНДЕРА (js/ui/textures.js): здесь их нет, чтобы не дублировать.
   // Раздел «отладка производительности»: vsync (ждать ли экран), edgePx (отсев
@@ -24,7 +23,7 @@
   var GFX_DEFAULTS = { scale: 1, auto: 1, shadows: 1, debug: 0, duty: 1,
     dbgFrame: 1, dbgCam: 1, dbgScene: 1, dbgTree: 1, dbgScreen: 1, dbgGpu: 1, dbgWork: 1,
     faces: 1, edges: 1, wireRound: 1, wirePoly: 1, wireBox: 1,
-    wirePrims: 1, wireMesh: 0, wireBoxes: 0, wireModelBvh: 0,
+    wirePrims: 1, wireMesh: 0, wireBoxes: 0,
     // растеризатор моделей (шаг 2): пары рубильников «рейкаст / растеризация»
     // взаимно исключающие (js/ui/textures.js): facesRay ↔ facesRaster, wireMesh ↔ edgesRaster
     facesRaster: 1, facesRay: 0, edgesRaster: 1,
@@ -34,6 +33,8 @@
     // v2Soft — мягкие тени (4 луча), v2MaskBlur — модификатор-размытие маски,
     // v2AutoDown — автоматическое понижение тира (иначе тир только растёт)
     v2: 1, v2Refl: 0, v2Soft: 0, v2MaskBlur: 0, v2AutoDown: 1,
+    // vis (2.0.x): новая первичная видимость — растр в общие карты + depth-тест аналитики
+    vis: 1,
     v: 6 };
 
   // масштаб кадра: 0.01 — предел, на котором видно только счётчик работы;

@@ -69,7 +69,7 @@
   // Проход рёбер разделён на три компонента и сборку (shaders/wire_*.wgsl):
   //   round — закруглённые линии (сферы, кольца и обводки тел вращения);
   //   poly  — полигоны (кубы, прямоугольники, рёбра сеток моделей);
-  //   box   — коробки (коробки дерева сцены и сетка BVH модели);
+  //   box   — коробки дерева сцены;
   //   merge — соединение трёх выходов в итоговый слой рёбер (wire / wireZ).
   // У каждого свой пайплайн, свои текстуры (кадр движения и полный), свой значок
   // сборки на схеме и свои биты в counts.w (7 — round, 8 — poly, 9 — box).
@@ -210,6 +210,8 @@
     this.texRastAlbedo = null; this.viewRastAlbedo = null;
     this.texRastNormal = null; this.viewRastNormal = null;
     this.texRastZ = null; this.viewRastZ = null;
+    this.texRastObjId = null; this.viewRastObjId = null;
+    this.texRastMatId = null; this.viewRastMatId = null;
     this.texRastDepth = null; this.viewRastDepth = null;
     this.texRastColor = null; this.viewRastColor = null;
     this.texRastColorZ = null; this.viewRastColorZ = null;
@@ -219,6 +221,7 @@
     this.rasterListCount = 0;
     this.rasterGroups = [];        // [{ mid, tris, edges, first, count }]
     this.rasterPipe = null;        // треугольники моделей в G-буфер
+    this.rasterVisPipe = null;     // те же треугольники сразу в общие карты + depth
     this.rasterEdgePipe = null;    // рёбра моделей линиями
     this.rasterFailed = false;
     this.rasterBaking = false;
@@ -279,6 +282,7 @@
     this.v2 = { variants: {}, active: null, want: null, compiling: null,
                 failedKey: null, matDirty: true, log: [] };
     this.v2On = true;           // путь v2 (иначе старый кадр 1.56 как запасной)
+    this.visOn = true;          // новая первичная видимость: растр в общие карты + depth-тест аналитики
     this.v2Refl = false;        // отражения/перенаправление луча
     this.v2Soft = false;        // мягкие тени (четыре луча)
     this.v2MaskBlur = false;    // модификатор-размытие маски теней (ping-pong)
@@ -361,10 +365,14 @@
       return { binding: binding, visibility: GPUShaderStage.FRAGMENT,
         texture: { sampleType: 'unfilterable-float' } };
     }
+    function texUintBinding(binding) {
+      return { binding: binding, visibility: GPUShaderStage.FRAGMENT,
+        texture: { sampleType: 'uint' } };
+    }
     this.gbufBGL = device.createBindGroupLayout({
       label: 'gbuf',
       entries: storageEntries.map(function (e) { return e; }).concat([
-        texUnfiltered(7), texUnfiltered(8), texUnfiltered(9)
+        texUnfiltered(7), texUnfiltered(8), texUnfiltered(9), texUintBinding(10), texUintBinding(11)
       ])
     });
     this.gbufLayout = device.createPipelineLayout({
@@ -962,22 +970,33 @@
           mods.push(mod);
         }
         // треугольники: свои карты + аппаратная глубина (пишет проход)
+        var triTargets = [
+          { format: ALBEDO_FORMAT },
+          { format: NORMAL_FORMAT },
+          { format: self.distFormat },
+          { format: 'r32uint' },
+          { format: 'r32uint' }
+        ];
+        var triDepth = {
+          format: RASTER_DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'less'
+        };
         var tri = await self.createPipeline({
           label: 'raster',
           layout: self.rasterLayout,
           vertex: { module: mods[0], entryPoint: 'vs_tri' },
-          fragment: {
-            module: mods[0], entryPoint: 'fs_tri',
-            targets: [
-              { format: ALBEDO_FORMAT },
-              { format: NORMAL_FORMAT },
-              { format: self.distFormat }
-            ]
-          },
+          fragment: { module: mods[0], entryPoint: 'fs_tri', targets: triTargets },
           primitive: { topology: 'triangle-list', cullMode: 'none' },
-          depthStencil: {
-            format: RASTER_DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'less'
-          }
+          depthStencil: triDepth
+        });
+        // та же программа в ОБЩИЕ карты видимости (albedo, нормаль, расстояние, id, материал):
+        // аппаратная глубина общая с проходом заполнения аналитики (v2_geom → VIS_DEPTH)
+        var triVis = await self.createPipeline({
+          label: 'raster vis',
+          layout: self.rasterLayout,
+          vertex: { module: mods[0], entryPoint: 'vs_tri' },
+          fragment: { module: mods[0], entryPoint: 'fs_tri', targets: triTargets },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: triDepth
         });
         // рёбра: свои цвет+маска и расстояние; глубина читается, но не пишется
         var edge = await self.createPipeline({
@@ -994,6 +1013,7 @@
           }
         });
         self.rasterPipe = tri;
+        self.rasterVisPipe = triVis;
         self.rasterEdgePipe = edge;
         self.rasterBaking = false;
         self.setBake('raster', 'ok', nowMs() - t0);
@@ -1002,6 +1022,7 @@
         self.rasterBaking = false;
         self.rasterFailed = true;
         self.rasterPipe = null;
+        self.rasterVisPipe = null;
         self.rasterEdgePipe = null;
         self.setBake('raster', 'fail', nowMs() - t0);
         console.error('[raster] шейдер не собрался', err);
@@ -1128,6 +1149,8 @@
     e.push({ binding: 7, resource: this.viewRastAlbedo });
     e.push({ binding: 8, resource: this.viewRastNormal });
     e.push({ binding: 9, resource: this.viewRastZ });
+    if (this.viewRastObjId) e.push({ binding: 10, resource: this.viewRastObjId });
+    if (this.viewRastMatId) e.push({ binding: 11, resource: this.viewRastMatId });
     return this.device.createBindGroup({
       label: 'gbuf bindings',
       layout: this.gbufBGL,
@@ -1192,6 +1215,7 @@
     var tex = [this.texAlbedo, this.texNormal, this.texShadow,
       this.texDyn, this.texTDyn, this.texWireDyn, this.texTWireDyn,
       this.texRastAlbedo, this.texRastNormal, this.texRastZ, this.texRastDepth,
+      this.texRastObjId, this.texRastMatId,
       this.texRastColor, this.texRastColorZ];
     for (var i = 0; i < tex.length; i++) {
       try { if (tex[i]) tex[i].destroy(); } catch (e) {}
@@ -1202,6 +1226,8 @@
     this.texRastAlbedo = null; this.viewRastAlbedo = null;
     this.texRastNormal = null; this.viewRastNormal = null;
     this.texRastZ = null; this.viewRastZ = null;
+    this.texRastObjId = null; this.viewRastObjId = null;
+    this.texRastMatId = null; this.viewRastMatId = null;
     this.texRastDepth = null; this.viewRastDepth = null;
     this.texRastColor = null; this.viewRastColor = null;
     this.texRastColorZ = null; this.viewRastColorZ = null;
@@ -1545,6 +1571,7 @@
       var oldD = [this.texAlbedo, this.texNormal, this.texShadow,
         this.texDyn, this.texTDyn, this.texWireDyn, this.texTWireDyn,
         this.texRastAlbedo, this.texRastNormal, this.texRastZ, this.texRastDepth,
+        this.texRastObjId, this.texRastMatId,
         this.texRastColor, this.texRastColorZ];
       for (var a = 0; a < oldD.length; a++) { try { if (oldD[a]) oldD[a].destroy(); } catch (e) {} }
       for (var wa = 0; wa < WIRE_PARTS.length; wa++) {
@@ -1597,6 +1624,10 @@
       this.viewRastNormal = this.texRastNormal.createView();
       this.texRastZ = tex(d, 'raster: distances', this.dynW, this.dynH, this.distFormat);
       this.viewRastZ = this.texRastZ.createView();
+      this.texRastObjId = tex(d, 'raster: object id', this.dynW, this.dynH, 'r32uint');
+      this.viewRastObjId = this.texRastObjId.createView();
+      this.texRastMatId = tex(d, 'raster: material id', this.dynW, this.dynH, 'r32uint');
+      this.viewRastMatId = this.texRastMatId.createView();
       this.texRastDepth = tex(d, 'raster: depth (hw)', this.dynW, this.dynH, RASTER_DEPTH_FORMAT);
       this.viewRastDepth = this.texRastDepth.createView();
       this.texRastColor = tex(d, 'raster edges: colour + mask', this.dynW, this.dynH, f);
@@ -1627,6 +1658,7 @@
     if (!this.viewDyn || !this.viewWireDyn || !this.viewAlbedo ||
       !this.viewNormal || !this.viewShadow) return;
     if (!this.viewRastAlbedo || !this.viewRastNormal || !this.viewRastZ ||
+      !this.viewRastObjId || !this.viewRastMatId ||
       !this.viewRastColor || !this.viewRastColorZ) return;
     if (!this.sampler || !this.uniformBuffer || !this.viewBuffer || !this.skyView) return;
     var d = this.device;
@@ -1815,7 +1847,7 @@
       X = obj.u; Y = obj.v;
       hx = obj.hw; hy = obj.hh;
     } else if (obj.kind === 'model') {
-      type = 5;                                   // рёбра модели (и отладочная сетка BVH)
+      type = 5;                                   // рёбра модели
       // w1 = (номер примитива, начало узла в мире): каркас живёт в мировых числах,
       // а смещения экземпляра в примитиве — от начала своего узла (см. modelWire)
       c = [primIndex || 0, ox || 0, oy || 0]; r = oz || 0;
@@ -2002,6 +2034,9 @@
   // глубина depth32float). Идёт, только когда модели рисует растеризатор
   // (бит 10 counts.w); иначе модели рисует луч (shaders/gbuf.wgsl).
   Renderer.prototype.drawRasterFaces = function (encoder) {
+    // новая видимость: растр пишет сразу в общие карты и в общий depth-буфер,
+    // аналитика потом добивает своей глубиной (v2_geom → VIS_DEPTH)
+    if (this.visActive()) { this.drawRasterFacesVis(encoder); return; }
     var flags = this.paramsU32[35] | 0;
     if (!this.facesOn || (flags & 1024) === 0) return;
     if (!this.rasterPipe) {
@@ -2017,7 +2052,9 @@
       colorAttachments: [
         { view: this.viewRastAlbedo, clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: 'clear', storeOp: 'store' },
         { view: this.viewRastNormal, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' },
-        { view: this.viewRastZ, clearValue: { r: -1, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' }
+        { view: this.viewRastZ, clearValue: { r: -1, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' },
+        { view: this.viewRastObjId, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' },
+        { view: this.viewRastMatId, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' }
       ],
       depthStencilAttachment: {
         view: this.viewRastDepth, depthClearValue: 1.0,
@@ -2040,6 +2077,47 @@
     this.stampStage('raster', 1, encoder, null);
   };
 
+  // НОВАЯ ВИДИМОСТЬ (vis): полигональные модели — растеризатором сразу в общие карты
+  // g-буфера (albedo, нормаль, расстояние, objId, matId) и в общий depth-буфер.
+  // Аналитику добивает полноэкранный проход с depth-тестом (v2_geom → VIS_DEPTH).
+  Renderer.prototype.drawRasterFacesVis = function (encoder) {
+    if (!this.viewAlbedo || !this.viewNormal || !this.viewTDyn || !this.viewRastDepth) return;
+    if (!this.v2Tex || !this.v2Tex.viewObjId || !this.v2Tex.viewMatId) return;
+    if (!this.rasterVisPipe) { this.addRasterPipes(); }
+    if (!this.rasterGroup) this.rebuildGroups();
+    this.stampStage('raster', 0, encoder, null);
+    var desc = {
+      label: 'vis raster',
+      colorAttachments: [
+        { view: this.viewAlbedo, clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: 'clear', storeOp: 'store' },
+        { view: this.viewNormal, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' },
+        { view: this.viewTDyn, clearValue: { r: -1, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' },
+        { view: this.v2Tex.viewObjId, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' },
+        { view: this.v2Tex.viewMatId, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' }
+      ],
+      depthStencilAttachment: {
+        view: this.viewRastDepth, depthClearValue: 1.0,
+        depthLoadOp: 'clear', depthStoreOp: 'store'
+      }
+    };
+    var tw = this.timingWrites('raster');
+    if (tw) desc.timestampWrites = tw;
+    var pass = encoder.beginRenderPass(desc);
+    this.stampStage('raster', 0, encoder, pass);
+    if (this.rasterVisPipe && this.rasterGroup) {
+      pass.setPipeline(this.rasterVisPipe);
+      pass.setBindGroup(0, this.rasterGroup);
+      var groups = this.rasterGroups || [];
+      for (var i = 0; i < groups.length; i++) {
+        var g = groups[i];
+        if ((g.tris | 0) > 0) pass.draw(g.tris * 3, g.count, 0, g.first);
+      }
+    }
+    this.stampStage('raster', 1, encoder, pass);
+    pass.end();
+    this.stampStage('raster', 1, encoder, null);
+  };
+
   // пустые карты растеризатора (пока шейдер печётся или не собрался): расстояние −1,
   // глубина 1 — полноэкранный рейкаст видит «растровой поверхности нет»
   Renderer.prototype.clearRasterFaces = function (encoder) {
@@ -2049,7 +2127,9 @@
       colorAttachments: [
         { view: this.viewRastAlbedo, clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: 'clear', storeOp: 'store' },
         { view: this.viewRastNormal, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' },
-        { view: this.viewRastZ, clearValue: { r: -1, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' }
+        { view: this.viewRastZ, clearValue: { r: -1, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' },
+        { view: this.viewRastObjId, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' },
+        { view: this.viewRastMatId, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' }
       ],
       depthStencilAttachment: {
         view: this.viewRastDepth, depthClearValue: 1.0, depthLoadOp: 'clear', depthStoreOp: 'store'
@@ -2071,6 +2151,8 @@
     if (!this.rasterGroup) this.rebuildGroups();
     if (!this.rasterGroup || !this.viewRastDepth) { this.clearRasterEdges(encoder); return; }
     var facesRaster = this.facesOn && (flags & 1024) !== 0 && !!this.rasterPipe;
+    // видимость (vis): глубина растра ещё нужна проходу заполнения аналитики — не теряем её
+    var keepDepth = this.visActive() ? 'store' : 'discard';
     this.stampStage('rasterEdge', 0, encoder, null);
     var desc = {
       label: 'raster edges',
@@ -2080,7 +2162,7 @@
       ],
       depthStencilAttachment: {
         view: this.viewRastDepth, depthClearValue: 1.0,
-        depthLoadOp: facesRaster ? 'load' : 'clear', depthStoreOp: 'discard'
+        depthLoadOp: facesRaster ? 'load' : 'clear', depthStoreOp: keepDepth
       }
     };
     var tw = this.timingWrites('rasterEdge');
@@ -2162,10 +2244,32 @@
     }
     var kinds = this.v2Kinds || 1;
     var cap = 256;
+    var vis = (this.visOn && ((this.paramsU32[35] | 0) & 1024) !== 0) ? 1 : 0;
     return {
       level: level, shadow: shadow, refl: refl, kinds: kinds, cap: cap, soft: shadow === 2,
-      key: 'L' + level + '.s' + shadow + '.r' + refl + '.k' + kinds + '.m' + cap
+      vis: vis,
+      key: 'L' + level + '.s' + shadow + '.r' + refl + '.k' + kinds + '.m' + cap + '.v' + vis
     };
+  };
+
+  // Выбранный вариант кадра (без запуска сборки): план готов — он, иначе активный,
+  // но только с тем же способом первичной видимости (vis), иначе ждём сборку.
+  Renderer.prototype.v2Pick = function () {
+    var v2 = this.v2;
+    if (!v2) return null;
+    var plan = this.v2Plan();
+    var key = v2.variants[plan.key] ? plan.key : v2.active;
+    var v = key ? v2.variants[key] : null;
+    if (!v || ((v.vis ? 1 : 0) !== plan.vis)) return null;
+    return { key: key, v: v };
+  };
+
+  // Активна ли новая видимость (растр в общие карты + depth-тест аналитики).
+  Renderer.prototype.visActive = function () {
+    var flags = this.paramsU32[35] | 0;
+    if (!this.visOn || !this.v2On || !this.facesOn || (flags & 1024) === 0) return null;
+    var sel = this.v2Pick();
+    return sel && sel.v ? sel.v : null;
   };
 
   // Запросить сборку варианта, если его ещё нет (один в работе за раз;
@@ -2202,7 +2306,7 @@
           return o;
         }
         var codes = await Promise.all([
-          GE.loadShader('./shaders/v2_geom.wgsl', defs({})),
+          GE.loadShader('./shaders/v2_geom.wgsl', defs(plan.vis ? { VIS_DEPTH: 1 } : {})),
           GE.loadShader('./shaders/v2_mat.wgsl', defs({ V2_MAT_CAP: plan.cap })),
           plan.shadow ? GE.loadShader('./shaders/v2_shadow.wgsl', defs(plan.soft ? { V2_SOFT: 1 } : {})) : null,
           GE.loadShader('./shaders/v2_refl.wgsl', defs({ V2_REFL_ALL: plan.refl ? '0.35' : '0.0' })),
@@ -2249,14 +2353,19 @@
 
         var vsOf = function (m) { return { module: m, entryPoint: 'vs_main' }; };
         var pipes = {};
-        pipes.geom = await self.createPipeline({
+        var geomDesc = {
           label: 'v2_geom', layout: self.gbufLayout,
           vertex: vsOf(mods[0]),
           fragment: { module: mods[0], entryPoint: 'fs_main', targets: [
             { format: ALBEDO_FORMAT }, { format: NORMAL_FORMAT }, { format: self.distFormat },
             { format: 'r32uint' }, { format: 'r32uint' }] },
           primitive: { topology: 'triangle-list' }
-        });
+        };
+        // новая видимость: глубина пишется в общий depth-буфер и сравнивается с растром
+        if (plan.vis) geomDesc.depthStencil = {
+          format: RASTER_DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'less-equal'
+        };
+        pipes.geom = await self.createPipeline(geomDesc);
         pipes.mat = await self.createPipeline({
           label: 'v2_mat', layout: matLayout,
           vertex: vsOf(mods[1]),
@@ -2294,7 +2403,7 @@
         if (verr) throw verr;
         var ms = nowMs() - t0;
         v2.variants[plan.key] = {
-          key: plan.key, plan: plan, pipes: pipes,
+          key: plan.key, plan: plan, pipes: pipes, vis: plan.vis,
           bgl: { mat: matBGL, refl: reflBGL, light: lightBGL, mod: modBGL },
           ms: ms
         };
@@ -2320,13 +2429,16 @@
   Renderer.prototype.v2Groups = function (v, shadowView, reflView) {
     var d = this.device;
     if (!this.uniformBuffer || !this.v2MatBuf || !this.v2Tex) return null;
-    if (!this.viewRastAlbedo || !this.viewRastNormal || !this.viewRastZ) return null;
+    if (!this.viewRastAlbedo || !this.viewRastNormal || !this.viewRastZ ||
+      !this.viewRastObjId || !this.viewRastMatId) return null;
     var e = this.faceBufferEntries();
     var geom = d.createBindGroup({ label: 'v2_geom bindings', layout: this.gbufBGL,
       entries: e.concat([
         { binding: 7, resource: this.viewRastAlbedo },
         { binding: 8, resource: this.viewRastNormal },
-        { binding: 9, resource: this.viewRastZ }
+        { binding: 9, resource: this.viewRastZ },
+        { binding: 10, resource: this.viewRastObjId },
+        { binding: 11, resource: this.viewRastMatId }
       ]) });
     var mat = d.createBindGroup({ label: 'v2_mat bindings', layout: v.bgl.mat, entries: [
       { binding: 0, resource: { buffer: this.uniformBuffer } },
@@ -2406,6 +2518,7 @@
     var activeKey = v2.variants[plan.key] ? plan.key : v2.active;
     var v = activeKey ? v2.variants[activeKey] : null;
     if (!v || !v.pipes) return false;
+    if ((v.vis ? 1 : 0) !== plan.vis) return false;   // ждём вариант с нужной видимостью
     v2.active = activeKey;
     this.v2UploadMaterials();
 
@@ -2415,13 +2528,28 @@
     if (!g) return false;
 
     // 1) геометрия: albedo, нормаль, расстояние + две карты id
-    this.fullPass(encoder, 'v2geom', 'v2_geom', v.pipes.geom, g.geom, [
-      { view: this.viewAlbedo, clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: 'clear', storeOp: 'store' },
-      { view: this.viewNormal, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' },
-      { view: this.viewTDyn, clearValue: { r: -1, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' },
-      { view: this.v2Tex.viewObjId, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' },
-      { view: this.v2Tex.viewMatId, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' }
-    ]);
+    //    новая видимость (VIS_DEPTH): растр уже в этих картах и в depth-буфере;
+    //    проход добивает только аналитику с depth-тестом «меньше-или-равно»
+    var useVis = !!v.vis && this.visOn && ((this.paramsU32[35] | 0) & 1024) !== 0;
+    if (useVis) {
+      this.fullPass(encoder, 'v2geom', 'vis fill', v.pipes.geom, g.geom, [
+        { view: this.viewAlbedo, loadOp: 'load', storeOp: 'store' },
+        { view: this.viewNormal, loadOp: 'load', storeOp: 'store' },
+        { view: this.viewTDyn, loadOp: 'load', storeOp: 'store' },
+        { view: this.v2Tex.viewObjId, loadOp: 'load', storeOp: 'store' },
+        { view: this.v2Tex.viewMatId, loadOp: 'load', storeOp: 'store' }
+      ], {
+        view: this.viewRastDepth, depthLoadOp: 'load', depthStoreOp: 'store'
+      });
+    } else {
+      this.fullPass(encoder, 'v2geom', 'v2_geom', v.pipes.geom, g.geom, [
+        { view: this.viewAlbedo, clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: 'clear', storeOp: 'store' },
+        { view: this.viewNormal, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' },
+        { view: this.viewTDyn, clearValue: { r: -1, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' },
+        { view: this.v2Tex.viewObjId, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' },
+        { view: this.v2Tex.viewMatId, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' }
+      ]);
+    }
 
     // 2) материалы: по двум картам id собрать поверхность (цвет + spec)
     this.fullPass(encoder, 'v2mat', 'v2_mat', v.pipes.mat, g.mat, [
@@ -2512,9 +2640,10 @@
 
   // один полноэкранный проход (общий код всех проходов): метки времени,
   // описание целей, один вызов draw(3)
-  Renderer.prototype.fullPass = function (encoder, stage, label, pipe, group, attachments) {
+  Renderer.prototype.fullPass = function (encoder, stage, label, pipe, group, attachments, depth) {
     this.stampStage(stage, 0, encoder, null);
     var desc = { label: label, colorAttachments: attachments };
+    if (depth) desc.depthStencilAttachment = depth;
     var tw = this.timingWrites(stage);
     if (tw) desc.timestampWrites = tw;
     var pass = encoder.beginRenderPass(desc);
@@ -2638,16 +2767,16 @@
   };
 
   // Нужна ли компонента этого кадра (её запускает js/scene/pack.js своими битами
-  // в counts.w: 7 — round, 8 — poly, 9 — box; вид тел — биты 1–4:
-  // 1 — каркас примитивов, 2 — коробки дерева, 3 — рёбра сетки, 4 — BVH модели).
+  // в counts.w: 7 — round, 8 — poly, 9 — box; вид тел — биты 1–3:
+  // 1 — каркас примитивов, 2 — коробки дерева, 3 — рёбра сетки).
   //   round — сферы и тела вращения (бит 1);
   //   poly  — кубы/прямоугольники (бит 1) и рёбра сеток (бит 3);
-  //   box   — коробки дерева (бит 2) и сетка BVH модели (бит 4).
+  //   box   — коробки дерева (бит 2).
   Renderer.prototype.wireCompWanted = function (which) {
     var flags = this.paramsU32[35] | 0;
     if (which === 'round') return (flags & 128) !== 0 && (flags & 2) !== 0;
     if (which === 'poly') return (flags & 256) !== 0 && (flags & 10) !== 0;
-    if (which === 'box') return (flags & 512) !== 0 && (flags & 20) !== 0;
+    if (which === 'box') return (flags & 512) !== 0 && (flags & 4) !== 0;
     return false;
   };
 

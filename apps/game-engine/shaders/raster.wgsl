@@ -22,6 +22,7 @@ struct TriOut {
   @location(0) world : vec3f,                        // мир (интерполяция перспективная)
   @location(1) @interpolate(flat) normal : vec3f,    // нормаль грани в мире
   @location(2) albedo : vec3f,                       // цвет примитива
+  @location(3) @interpolate(flat) pid : u32,         // номер примитива (объект)
 };
 
 fn deadTri() -> TriOut {
@@ -30,6 +31,7 @@ fn deadTri() -> TriOut {
   o.world = vec3f(0.0);
   o.normal = vec3f(0.0, 1.0, 0.0);
   o.albedo = vec3f(0.0);
+  o.pid = 0u;
   return o;
 }
 
@@ -77,6 +79,7 @@ fn vs_tri(@builtin(vertex_index) vi : u32, @builtin(instance_index) ii : u32) ->
   o.world = pw;
   o.normal = n;
   o.albedo = p.g.rgb;                              // цвет примитива (материал 0)
+  o.pid = pid;                                     // id объекта для карт id
   return o;
 }
 
@@ -84,10 +87,14 @@ struct TriBufOut {
   @location(0) albedo : vec4f,   // rgb — цвет поверхности (маски неба нет: пиксель либо занят, либо нет)
   @location(1) normal : vec4f,   // xyz — нормаль грани в мире
   @location(2) dist : f32,       // расстояние вдоль луча (|точка − глаз|)
+  @location(3) objId : u32,      // номер примитива (объект)
+  @location(4) matId : u32,      // номер материала
 };
 
 @fragment
 fn fs_tri(v : TriOut) -> TriBufOut {
   let t = length(v.world - camWorld());
-  return TriBufOut(vec4f(v.albedo, 0.0), vec4f(normalize(v.normal), 0.0), t);
+  let p = prims[v.pid];
+  return TriBufOut(vec4f(v.albedo, 0.0), vec4f(normalize(v.normal), 0.0), t,
+    v.pid, primMat(p));
 }

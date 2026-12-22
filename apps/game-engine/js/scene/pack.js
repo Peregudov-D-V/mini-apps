@@ -523,7 +523,7 @@
 
     // [32..35] — те же байты, что и counts: пишем только через u32-вид.
     // Переключатели отладки в интерфейсе: грани (бит 0), каркас примитивов (бит 1),
-    // коробки дерева (бит 2), рёбра сетки (бит 3), BVH модели (бит 4), 5 — без отсева
+    // коробки дерева (бит 2), рёбра сетки (бит 3), 5 — без отсева
     // по размеру, 6 — без теста глубины, 7 — компонент закруглённых линий,
     // 8 — компонент полигонов, 9 — компонент коробок (shaders/wire_*.wgsl). Число листьев НЕ обнуляется: тела прячутся флагом
     // в шейдере (facesOn), поэтому иначе в режиме «только линии» не осталось бы
@@ -544,11 +544,9 @@
       (gfx.edgesRaster === undefined || gfx.edgesRaster > 0.5)) ? 1 : 0;
     // boxes — старое имя того же рубильника (осталось в памяти у тех, кто уже открывал)
     var wBoxes = (edges && (gfx.wireBoxes > 0.5 || gfx.boxes > 0.5)) ? 1 : 0;
-    // отдельный режим отладки для BVH модели (коробки её собственного дерева)
-    var wModel = (edges && gfx.wireModelBvh > 0.5) ? 1 : 0;
     // компоненты прохода рёбер (shaders/wire_round.wgsl, wire_poly.wgsl, wire_box.wgsl):
     // биты 7–9 counts.w разрешают запуск самого компонента (js/gfx/renderer.js →
-    // wireCompWanted). Виды тел внутри — прежние биты 1–4.
+    // wireCompWanted). Виды тел внутри — прежние биты 1–3.
     var wRound = (edges && (gfx.wireRound === undefined || gfx.wireRound > 0.5)) ? 1 : 0;
     var wPoly = (edges && (gfx.wirePoly === undefined || gfx.wirePoly > 0.5)) ? 1 : 0;
     var wBoxPart = (edges && (gfx.wireBox === undefined || gfx.wireBox > 0.5)) ? 1 : 0;
@@ -561,10 +559,10 @@
       : Math.min(512, wireN);
     cu[32] = counts.primCount;
     cu[33] = counts.csg;
-    // модели читаются и для рёбер, и для отладочной сетки BVH модели
-    cu[34] = (wPrims || wMesh || wModel) ? wireCap : 0;
+    // модели читаются для рёбер (треугольники моделей)
+    cu[34] = (wPrims || wMesh) ? wireCap : 0;
     cu[35] = (showFaces ? 1 : 0) | (wPrims ? 2 : 0) | (wBoxes ? 4 : 0) |
-      (wMesh ? 8 : 0) | (wModel ? 16 : 0) | (wRound ? 128 : 0) | (wPoly ? 256 : 0) |
+      (wMesh ? 8 : 0) | (wRound ? 128 : 0) | (wPoly ? 256 : 0) |
       (wBoxPart ? 512 : 0) | (wRasterFaces ? 1024 : 0) | (wRasterEdges ? 2048 : 0) | dbg;
 
     out[36] = env.exposure;
@@ -579,10 +577,10 @@
     renderer.skyOn = gfx.sky === undefined ? true : gfx.sky > 0.5;
     renderer.facesOn = showFaces !== 0;
     // есть ли что рисовать рёбрами: хоть один вид тел И хоть один запущенный компонент
-    var wireShapes = (wPrims || wMesh || wBoxes || wModel) !== 0;
+    var wireShapes = (wPrims || wMesh || wBoxes) !== 0;
     var wireComps = (wRound !== 0 && wPrims !== 0) ||
       (wPoly !== 0 && (wPrims !== 0 || wMesh !== 0)) ||
-      (wBoxPart !== 0 && (wBoxes !== 0 || wModel !== 0));
+      (wBoxPart !== 0 && wBoxes !== 0);
     renderer.wireOn = (wireShapes && wireComps) || wRasterEdges !== 0;
     renderer.objectsOn = renderer.facesOn || renderer.wireOn;
 
