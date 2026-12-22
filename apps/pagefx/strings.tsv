@@ -1,14 +1,6 @@
 key	en	ru
 pagefx.title	Page background — Mini Apps	Фон страницы — Mini Apps
 pagefx.name	Page background	Фон страницы
-pagefx.lead	A green neon circuit board under grey graphite with a web of cracks. Press anywhere — the surface shatters into shards that fly, fall, lie and are pulled back.	Зелёный неон печатной платы под серым графитом с паутиной трещин. Нажмите в любом месте — поверхность разлетается обломками, которые летят, падают, лежат и притягиваются назад.
-pagefx.card.how	How it works	Как это устроено
-pagefx.card.how.desc	The bottom layer is a printed circuit board: traces along row and column buses, pad rings and running pulses; it scrolls slower than the graphite above. The top layer is rough grey graphite with a cobweb of small cracks and green light leaking out of them. The surface is cut into 32 px tiles of 16×16 scales; only tiles touched by a press are simulated, and the slot pool grows on demand.	Нижний слой — печатная плата: дорожки по шинам строк и столбцов, кольца-площадки и бегущие пульсы; она едет медленнее графита сверху. Верхний слой — шершавый серый графит с мелкой паутиной трещин, из которых сочится зелёный свет. Поверхность разбита на участки 32 px по 16×16 чешуек; считаются только участки, задетые нажатием, а запас слотов растёт по мере надобности.
-pagefx.card.mask	Shards over the interface	Обломки над интерфейсом
-pagefx.card.mask.desc	The mask of the page's blocks, text and pictures tells the shards what to bounce off: they hit cards and letters and do not fly through them. A shard in flight tumbles from a grey ash face to a black coal one.	Маска блоков, текста и картинок страницы говорит обломкам, от чего отскакивать: они бьются о карточки и буквы и не пролетают сквозь них. В полёте обломок переворачивается то серой зольной, то чёрной угольной стороной.
-pagefx.card.dbg	Debug	Отладка
-pagefx.card.dbg.desc	The bug button in the corner shows frames per second and opens eleven parameters of the burst — radius, damage, resistance, healing, speed, lift, gravity, core, attraction and friction. Defaults restores them.	Кнопка с жуком в углу показывает кадры в секунду и открывает одиннадцать параметров взрыва — радиус, урон, прочность, заживление, скорость, подъём, гравитацию, ядро, притяжение и трение. «По умолчанию» возвращает исходные значения.
-pagefx.card.dbg.hint	On a phone the background is off: one GPU there is shared with other page effects.	На телефоне фон выключен: там одно видеоядро делится с другими эффектами страницы.
 pagefx.debug	Debug	Отладка
 pagefx.debug.bg	Background	Фон
 pagefx.debug.fps	fps	кадр/с

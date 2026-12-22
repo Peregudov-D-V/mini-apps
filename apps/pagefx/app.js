@@ -39,7 +39,8 @@
 
   function grey() { try { cv.style.display = 'none'; } catch (e) {} }
 
-  // На телефоне фон-шейдер не запускаем: там видеоядро одно на кадр движка и на этот холст.
+  // На телефоне фон-шейдер выключается только там, где он делит видеоядро с движком
+  // (главная страница помечает холст data-phone-off): в мини-приложении фон работает везде.
   var phone = false;
   try {
     var coarse = !!(window.matchMedia && matchMedia('(pointer: coarse)').matches);
@@ -47,7 +48,7 @@
     phone = (coarse && shortSide > 0 && shortSide <= 900) ||
       /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
   } catch (e) {}
-  if (phone) { grey(); return; }
+  if (phone && cv.hasAttribute('data-phone-off')) { grey(); return; }
 
   var gl = null;
   try {
