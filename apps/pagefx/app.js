@@ -24,7 +24,7 @@
   // лежащая — на поле и едет вместе с ним (поле движется под наблюдателем).
   // Возврат: сразу по дуге к дому, высота стремится к 1; у дома цель высоты падает
   // до 0 — частица приземляется точно в свой дом.
-  var PageFx = window.PageFx = { fps: 0, particles: 0 };
+  var PageFx = window.PageFx = { fps: 0, particles: 0, gpuMs: -1, gpuPct: -1, bakes: 0 };
   // Параметры (их можно крутить из отладки в углу; «по умолчанию» — FX_DEFAULTS)
   var FX_DEFAULTS = {
     burstR: 44,      // радиус точки, CSS px
@@ -48,7 +48,8 @@
     hPx: 12,         // сколько пикселей высоты в одной единице h (слой «воды»)
     growK: 0.40,     // насколько частица крупнее на большой высоте (доля)
     field: 2,        // размер поля — шаг между частицами (и размер чешуйки), px
-    cells: 16        // размер чанка — сторона квадрата в ячейках
+    cells: 16,       // размер чанка — сторона квадрата в ячейках
+    load: 100        // нагрузка на видеокарту, % (100 — обычно; меньше — мельче буфер; для теста)
   };
   var FX = {};
   for (var fxk in FX_DEFAULTS) if (Object.prototype.hasOwnProperty.call(FX_DEFAULTS, fxk)) FX[fxk] = FX_DEFAULTS[fxk];
@@ -99,6 +100,20 @@
     'float fbm3(vec2 p){ float s = 0.0, a = 0.5; for (int i = 0; i < 3; i++){ s += a * vnoise(p); p = p * 2.03 + vec2(17.1, 9.7); a *= 0.5; } return s; }',
     'float fbm4(vec2 p){ float s = 0.0, a = 0.5; for (int i = 0; i < 4; i++){ s += a * vnoise(p); p = p * 2.03 + vec2(17.1, 9.7); a *= 0.5; } return s; }'
   ].join('\n');
+  // периодичный шум для запекания графита: период — 1 единица p (высота экрана),
+  // поэтому тайл бесшовно повторяется (REPEAT). Частоты — целое число клеток на период,
+  // октавы ×2.0 (сдвиг любой: при p + период решётка сдвигается на целое).
+  var NOISEP = [
+    'float hash21m(vec2 i, vec2 per){ return hash21(mod(i, per)); }',
+    'float vnoiseP(vec2 p, vec2 per){',
+    '  vec2 i = floor(p), f = fract(p);',
+    '  f = f * f * (3.0 - 2.0 * f);',
+    '  float a = hash21m(i, per), b = hash21m(i + vec2(1.0, 0.0), per), c = hash21m(i + vec2(0.0, 1.0), per), d = hash21m(i + vec2(1.0, 1.0), per);',
+    '  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);',
+    '}',
+    'float fbm3P(vec2 p, vec2 per){ float s = 0.0, a = 0.5; for (int i = 0; i < 3; i++){ s += a * vnoiseP(p, per); p = p * 2.0 + vec2(17.1, 9.7); per *= 2.0; a *= 0.5; } return s; }',
+    'float fbm4P(vec2 p, vec2 per){ float s = 0.0, a = 0.5; for (int i = 0; i < 4; i++){ s += a * vnoiseP(p, per); p = p * 2.0 + vec2(17.1, 9.7); per *= 2.0; a *= 0.5; } return s; }'
+  ].join('\n');
   var COMMON = [
     'float h11(float x){ return fract(sin(x * 127.1 + 13.7) * 43758.5453); }',
     'vec2 h22(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973)); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.xx + p3.yz) * p3.zy); }',
@@ -129,20 +144,22 @@ float tileSize(float seed){
   return uField * (0.80 + 0.30 * fract(seed * 7.7));   // радиус 0.8..1.1 шага поля
 }`;
 
-  // паутинная сетка хаотичных трещин: клетки Вороного с искажением, возвращает расстояние до шва
+  // паутинная сетка хаотичных трещин: клетки Вороного с искажением, возвращает расстояние до шва.
+  // Периодичная: 150 клеток на тайл (mod у клеток), искажение — fbm3P с периодом 6.
   var CRACKS = `
 float cracks(vec2 p, out float tone){
-  vec2 w = vec2(fbm3(p * 6.0 + 1.7), fbm3(p * 6.0 + 8.3)) - 0.5;
+  vec2 w = vec2(fbm3P(p * 6.0 + vec2(1.7), vec2(6.0)), fbm3P(p * 6.0 + vec2(8.3), vec2(6.0))) - 0.5;
   vec2 q = p * 150.0 + w * 3.0;   // мелкая сетка: клетка ~5 px
   vec2 ip = floor(q), fp = fract(q);
   float f1 = 9.0, f2 = 9.0; vec2 cid = vec2(0.0);
   for (int j = -1; j <= 1; j++) {
     for (int i = -1; i <= 1; i++) {
       vec2 g = vec2(float(i), float(j));
-      vec2 o = h22(ip + g);
+      vec2 id = mod(ip + g, 150.0);
+      vec2 o = h22(id);
       vec2 r = g + o - fp;
       float d = dot(r, r);
-      if (d < f1) { f2 = f1; f1 = d; cid = ip + g; }
+      if (d < f1) { f2 = f1; f1 = d; cid = id; }
       else if (d < f2) { f2 = d; }
     }
   }
@@ -246,64 +263,62 @@ void main(){
   o = vec4(pcbLayer(pb, uTime), 1.0);
 }`;
 
-  // сборка кадра: плата снизу, серый графит с трещинами сверху, маска объектов и дыры
-  var FS_SCENE = `#version 300 es
+  // запекание графита с трещинами: считается один раз в текстуру (bakeGraph), потом в кадре
+  // одна выборка. Тайл 1×1 в единицах p (высота экрана), шум периодичен — бесшовный REPEAT.
+  var FS_BAKE = `#version 300 es
 precision highp float;
-uniform sampler2D uMask;
-uniform sampler2D uHole;
-uniform sampler2D uPCB;
-uniform vec2 uRes;
-uniform float uTime;
-uniform float uScroll;
 in vec2 vUv;
 out vec4 o;
 ${NOISE}
+${NOISEP}
 ${COMMON}
 ${CRACKS}
 void main(){
-  vec2 uv = vUv;
-  // маска — только для экономии: под непрозрачными блоками не считаем и не рисуем
-  // (их всё равно закрасит страница); человек маску не видит
-  if (texture(uMask, uv).r > 0.80) { o = vec4(0.0, 0.0, 0.0, 1.0); return; }
-
-  float aspect = uRes.x / uRes.y;
-  vec2 ps = vec2(uv.x * aspect, uv.y);
-  vec2 p = vec2(ps.x, ps.y - uScroll);          // графит едет вместе со страницей
-
-  vec3 pcb = texture(uPCB, uv).rgb;
-
-  // ---- серый шершавый графит: в спокойном состоянии ровный однородный фон
-  float blot = fbm3(p * 3.1 + 4.0);
+  vec2 p = vUv;
+  float blot = fbm3P(p * 3.0 + vec2(4.0), vec2(3.0));
   vec3 gr = mix(vec3(0.130, 0.136, 0.144), vec3(0.196, 0.203, 0.214), blot);
-  gr += (fbm3(p * vec2(2.4, 190.0) + 11.0) - 0.5) * 0.055;
-  gr += (fbm4(p * 30.0 + 2.3) - 0.5) * 0.050;
-  gr += (vnoise(p * 240.0) - 0.5) * 0.040;
+  gr += (fbm3P(p * vec2(2.0, 190.0) + vec2(11.0), vec2(2.0, 190.0)) - 0.5) * 0.055;
+  gr += (fbm4P(p * 30.0 + vec2(2.0), vec2(30.0)) - 0.5) * 0.050;
+  gr += (vnoiseP(p * 240.0, vec2(240.0)) - 0.5) * 0.040;
   float hE = 0.010;
-  float h0 = fbm3(p * 9.0 + 2.0);
-  float hx = fbm3((p + vec2(hE, 0.0)) * 9.0 + 2.0);
-  float hy = fbm3((p + vec2(0.0, hE)) * 9.0 + 2.0);
+  float h0 = fbm3P(p * 9.0 + vec2(2.0), vec2(9.0));
+  float hx = fbm3P((p + vec2(hE, 0.0)) * 9.0 + vec2(2.0), vec2(9.0));
+  float hy = fbm3P((p + vec2(0.0, hE)) * 9.0 + vec2(2.0), vec2(9.0));
   vec3 N = normalize(vec3((h0 - hx) * 6.0, (h0 - hy) * 6.0, 1.0));
   float dif = max(dot(N, normalize(vec3(-0.45, 0.6, 0.66))), 0.0);
   gr *= 0.80 + 0.34 * dif;
-
-  // ---- мелкая паутина хаотичных трещин (клетки ~5 px): тонкие, едва заметные
   float tone;
   float eD = cracks(p, tone);
   float cr = 1.0 - smoothstep(0.0, 0.26, eD);
-  vec2 wv = vec2(fbm3(p * 14.0 + 1.3), fbm3(p * 14.0 + 7.7)) - 0.5;
-  float hair = smoothstep(0.030, 0.0, abs(fbm3(p * 95.0 + wv * 6.0) - 0.5));
+  vec2 wv = vec2(fbm3P(p * 14.0 + vec2(1.3), vec2(14.0)), fbm3P(p * 14.0 + vec2(7.7), vec2(14.0))) - 0.5;
+  float hair = smoothstep(0.030, 0.0, abs(fbm3P(p * 95.0 + wv * 6.0, vec2(95.0)) - 0.5));
   cr = max(cr * 0.72, hair * 0.32);
   gr = mix(gr, gr * 0.60, cr);
-  // из глубины трещин чуть сочится зелёный свет платы
   gr += vec3(0.012, 0.080, 0.036) * cr * 0.45;
+  o = vec4(max(gr, 0.0), 1.0);
+}`;
 
-  // ---- дыры от оторванных чешуек (лежат на поверхности, едут с прокруткой):
-  // без свечения и размытия — резкий тонкий край по форме обломка
+  // сборка кадра: плата снизу, запечённый графит сверху, дыры от чешуек. Маски здесь нет:
+  // фон рисуется сплошным под интерфейсом, маска нужна только физике.
+  var FS_SCENE = `#version 300 es
+precision highp float;
+uniform sampler2D uHole;
+uniform sampler2D uPCB;
+uniform sampler2D uGraph;
+uniform vec2 uRes;
+uniform float uScroll;
+in vec2 vUv;
+out vec4 o;
+void main(){
+  vec2 uv = vUv;
+  float aspect = uRes.x / uRes.y;
+  vec2 p = vec2(uv.x * aspect, uv.y - uScroll);   // графит едет вместе со страницей
+  vec3 pcb = texture(uPCB, uv).rgb;
+  vec3 gr = texture(uGraph, p).rgb;
+  // дыры от оторванных чешуек: резкий тонкий край по форме обломка
   float hcut = smoothstep(0.35, 0.70, texture(uHole, uv).r);
-
   float solid = 1.0 - hcut * 0.97;
   vec3 col = mix(pcb * 1.12, gr, solid);
-
   float vg = 1.0 - smoothstep(0.55, 1.18, length((uv - 0.5) * vec2(1.05, 1.35)));
   col *= mix(0.62, 1.0, vg);
   o = vec4(max(col, 0.0), 1.0);
@@ -361,6 +376,12 @@ void main(){
   float hx = max(uHPx, 0.001);
   bool hit = mode > 1.5;
   vec4 HIT = texelFetch(uHit, ivec2(slot, 0), 0);
+
+  // под интерфейсом частица не считается: прилипла, лежит или возвращается — состояние
+  // замирает до выхода из-под маски; летящая — отскакивает от интерфейса как от стены (ниже)
+  if (st < 0.5 || st > 1.5) {
+    if (maskAt(vec2(px, py)) > 0.35) { oP = P; oV = V; oH = HH; return; }
+  }
 
   // сила взрыва действует и на свободные чешуйки: летящую подталкивает,
   // лежащую и возвращающуюся снова срывает с места
@@ -641,6 +662,8 @@ precision highp float;
 uniform sampler2D uP;
 uniform sampler2D uH;
 uniform sampler2D uSlot;
+uniform sampler2D uMask;
+uniform vec2 uRes;
 uniform float uHpMin, uHpMax;
 uniform int uTPN;          // чешуек в чанке (cells²)
 out vec4 o;
@@ -656,6 +679,11 @@ void main(){
     if (i >= uTPN) break;
     vec4 P = texelFetch(uP, ivec2(i, slot), 0);
     vec4 HH = texelFetch(uH, ivec2(i, slot), 0);
+    // спрятана под интерфейсом (физика её не считает) — не держим участок из-за неё
+    vec2 muv = vec2(P.x / uRes.x, 1.0 - P.y / uRes.y);
+    if (muv.x > 0.0 && muv.x < 1.0 && muv.y > 0.0 && muv.y < 1.0) {
+      if (textureLod(uMask, muv, 0.0).a > 0.35) continue;
+    }
     float seed = tileSeed(S.x, S.y, i);
     float hpMax = uHpMin + (uHpMax - uHpMin) * fract(seed * 23.7);
     if (P.w > 0.5) { done = 0.0; break; }      // не прилипла (летит, лежит или возвращается)
@@ -765,16 +793,17 @@ void main(){
     }
 
     var P_PCB = mkProg(VS_FULL, FS_PCB, ['uRes', 'uTime', 'uScroll']);
-    var P_SCENE = mkProg(VS_FULL, FS_SCENE, ['uMask', 'uHole', 'uPCB', 'uRes', 'uTime', 'uScroll']);
+    var P_BAKE = mkProg(VS_FULL, FS_BAKE, []);
+    var P_SCENE = mkProg(VS_FULL, FS_SCENE, ['uHole', 'uPCB', 'uGraph', 'uRes', 'uScroll']);
     var P_PHYS = mkProg(VS_FULL, FS_PHYS, ['uCells', 'uField', 'uP', 'uV', 'uH', 'uSlot', 'uHit', 'uMask', 'uRes', 'uDt', 'uTime', 'uScroll', 'uScrollDelta', 'uScrollVel', 'uHpMin', 'uHpMax', 'uRegen', 'uFlyK', 'uLiftK', 'uGrav', 'uCore', 'uPull', 'uPullMax', 'uScrollK', 'uDragGround', 'uDragAir', 'uRiseK', 'uLandR', 'uRestMin', 'uRestMax', 'uHPx'], ['oP', 'oV', 'oH']);
     var P_PART = mkProg(VS_PART, FS_PART, ['uCells', 'uField', 'uHPx', 'uGrowK', 'uP', 'uV', 'uSlot', 'uMask', 'uRes', 'uGrid']);
     var P_HOLE = mkProg(VS_HOLE, FS_HOLE, ['uCells', 'uField', 'uP', 'uSlot', 'uMask', 'uRes', 'uScroll', 'uGrid']);
-    var P_STATUS = mkProg(VS_FULL, FS_STATUS, ['uCells', 'uField', 'uP', 'uH', 'uSlot', 'uHpMin', 'uHpMax', 'uTPN']);
+    var P_STATUS = mkProg(VS_FULL, FS_STATUS, ['uCells', 'uField', 'uP', 'uH', 'uSlot', 'uMask', 'uRes', 'uHpMin', 'uHpMax', 'uTPN']);
     var P_COPY = mkProg(VS_FULL, FS_COPY, ['uP', 'uV', 'uH'], ['oP', 'oV', 'oH']);
     var P_BRT = mkProg(VS_FULL, FS_BRT, ['uTex', 'uPx']);
     var P_BLR = mkProg(VS_FULL, FS_BLR, ['uTex', 'uDir']);
     var P_FIN = mkProg(VS_FULL, FS_FIN, ['uScene', 'uBloom', 'uRes', 'uTime']);
-    if (!P_PCB || !P_SCENE || !P_PHYS || !P_PART || !P_HOLE || !P_STATUS || !P_COPY || !P_BRT || !P_BLR || !P_FIN) { grey(); return; }
+    if (!P_PCB || !P_BAKE || !P_SCENE || !P_PHYS || !P_PART || !P_HOLE || !P_STATUS || !P_COPY || !P_BRT || !P_BLR || !P_FIN) { grey(); return; }
 
     // -------------------------------------------------------------- маска объектов страницы
     // Маска живёт в экранных координатах и обновляется синхронно с кадром (без отставания
@@ -952,6 +981,10 @@ void main(){
     // -------------------------------------------------------------- цели отрисовки
     var PCB = null, HF = null, SC = null, B1 = null, B2 = null;
     var W = 0, H = 0, PBW = 0, PBH = 0, HFW = 0, HFH = 0, BW = 0, BH = 0;
+    // запечённый графит с трещинами: текстура тайлом 1×1 в единицах p (высота экрана),
+    // REPEAT и мипы. Перезапекается, только когда меняется сам шум (размер окна, DPR,
+    // масштаб буфера/нагрузка) или по запросу PageFx.bake().
+    var GR = null, graphDirty = true, graphBakes = 0;
 
     function target(w, h) {
       var tex = gl.createTexture();
@@ -971,7 +1004,49 @@ void main(){
       return { tex: tex, fbo: fbo, w: w, h: h, ok: ok };
     }
     function drop(t) { if (!t) return; try { gl.deleteTexture(t.tex); gl.deleteFramebuffer(t.fbo); } catch (e) {} }
-    function dropAll() { drop(PCB); drop(HF); drop(SC); drop(B1); drop(B2); PCB = HF = SC = B1 = B2 = null; }
+    function dropAll() { drop(PCB); drop(HF); drop(SC); drop(B1); drop(B2); drop(GR); PCB = HF = SC = B1 = B2 = GR = null; }
+
+    // текстура для запечённого шума: размер — ближайшая степень двойки к высоте буфера
+    // (≈1 тексель на device-пиксель), не больше 2048
+    function graphTS(h) {
+      var ts = 512;
+      while (ts < h && ts < 2048) ts <<= 1;
+      return ts;
+    }
+    function graphTarget(ts) {
+      var t = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, ts, ts, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      var fbo = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+      var ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      return { tex: t, fbo: fbo, ok: ok, ts: ts };
+    }
+    // запечь графит с трещинами один раз (при старте, после смены размера и по запросу)
+    function bakeGraph() {
+      if (!GR || !P_BAKE || !GR.ok) return false;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, GR.fbo);
+      gl.viewport(0, 0, GR.ts, GR.ts);
+      gl.disable(gl.BLEND);
+      gl.useProgram(P_BAKE.p);
+      gl.bindVertexArray(null);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.bindTexture(gl.TEXTURE_2D, GR.tex);
+      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      graphDirty = false;
+      graphBakes++;
+      PageFx.bakes = graphBakes;
+      return true;
+    }
 
     // -------------------------------------------------------------- частицы: чанки на GPU
     // Поверхность — процедурные квадраты (CELLS×FIELD) px, в каждом CELLS² чешуек с шагом FIELD px
@@ -995,6 +1070,7 @@ void main(){
     var slotDirty = false, anyActive = false, statusTick = 0;
     var lastScrollPx = -1;
     var extF = gl.getExtension('EXT_color_buffer_float');
+    var extT = gl.getExtension('EXT_disjoint_timer_query_webgl2');   // честное время GPU (мс), без оглядки на vsync
 
     function makeFloatTex(w, h) {
       var tex = gl.createTexture();
@@ -1079,6 +1155,8 @@ void main(){
       gl.bindTexture(gl.TEXTURE_2D, null);
       slotDirty = false;
     }
+    // запечь шум заново по запросу (отладка, смена параметров самого шума)
+    PageFx.bake = function () { if (GR && P_BAKE) return bakeGraph(); graphDirty = true; return false; };
     // отладка: прочитать состояния частиц из видеокарты — для проверок в песочнице
     PageFx.readState = function () {
       if (!partOn || !pPair[pCur]) return null;
@@ -1129,11 +1207,14 @@ void main(){
     function size() {
       var r = cv.getBoundingClientRect();
       if (r.width < 2 || r.height < 2) return;
-      var dpr = Math.min(window.devicePixelRatio || 1, 1.5, Math.sqrt(1.9e6 / (r.width * r.height)));
-      dpr = Math.max(0.6, dpr);
+      // площадь внутреннего буфера ограничена сверху (1.9 Мп); «нагрузка» (FX.load, %)
+      // умножает её на lq, т.е. 10% — примерно в 10 раз меньше пикселей на всех проходах
+      var lq = Math.min(1, Math.max(0.02, (+FX.load || 100) / 100));
+      var base = Math.min(window.devicePixelRatio || 1, 1.5, Math.sqrt(1.9e6 / (r.width * r.height)));
+      var dpr = Math.max(0.1, base * Math.sqrt(lq));
       var w = Math.max(2, Math.round(r.width * dpr));
       var h = Math.max(2, Math.round(r.height * dpr));
-      if (w === W && h === H && SC) return;
+      if (w === W && h === H && SC && GR) return;
       dropAll();
       W = w; H = h;
       cv.width = w; cv.height = h;
@@ -1145,6 +1226,9 @@ void main(){
       HF = target(HFW, HFH);
       B1 = target(BW, BH);
       B2 = target(BW, BH);
+      // размер буфера (а с ним и тайла шума) поменялся — графит надо перезапечь
+      GR = graphTarget(graphTS(H));
+      graphDirty = true;
     }
 
     // -------------------------------------------------------------- точка воздействия (нажатие)
@@ -1223,7 +1307,47 @@ void main(){
       full();
     }
 
+    // честное время GPU (EXT_disjoint_timer_query_webgl2): один запрос на кадр, до 4 в полёте.
+    // PageFx.gpuMs — сглаженное время GPU на кадр (мс), PageFx.gpuPct — доля от длительности кадра.
+    var gpuMs = -1, gpuPending = [], lastLoad = -1;
+    function gpuBegin() {
+      if (!extT) return null;
+      for (var i = gpuPending.length - 1; i >= 0; i--) {
+        var q = gpuPending[i];
+        if (gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE)) {
+          var dis = gl.getParameter(extT.GPU_DISJOINT_EXT);
+          if (!dis) {
+            var ms = gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6;
+            if (isFinite(ms) && ms >= 0) {
+              gpuMs = gpuMs < 0 ? ms : gpuMs * 0.8 + ms * 0.2;
+              PageFx.gpuMs = gpuMs;
+            }
+          }
+          try { gl.deleteQuery(q); } catch (e) {}
+          gpuPending.splice(i, 1);
+        }
+      }
+      if (gpuPending.length >= 4) return null;
+      var nq = gl.createQuery();
+      gl.beginQuery(extT.TIME_ELAPSED_EXT, nq);
+      return nq;
+    }
+    function gpuEnd(q, dt) {
+      if (q) {
+        gl.endQuery(extT.TIME_ELAPSED_EXT);
+        gpuPending.push(q);
+      }
+      if (gpuMs >= 0 && dt > 0) PageFx.gpuPct = gpuMs / (dt * 1000) * 100;
+    }
+
     function frame(dt, tm) {
+      // «нагрузка» (FX.load, %) изменилась — пересчитать размеры буферов (и запечь шум заново)
+      if (FX.load !== lastLoad) { lastLoad = FX.load; size(); }
+      // запечь графит с трещинами, если шум поменялся (старт, размер окна/DPR, нагрузка)
+      if (graphDirty && GR && P_BAKE) bakeGraph();
+      // запрос честного времени GPU на этот кадр
+      var tq = gpuBegin();
+
       var vw = Math.max(2, document.documentElement.clientWidth || window.innerWidth || 2);
       var vh = Math.max(2, window.innerHeight || 2);
       var scrollPx = window.scrollY || window.pageYOffset || 0;
@@ -1300,6 +1424,8 @@ void main(){
           bindT(0, pPair[pCur].p); gl.uniform1i(P_STATUS.u.uP, 0);
           bindT(1, slotTex); gl.uniform1i(P_STATUS.u.uSlot, 1);
           bindT(2, pPair[pCur].h); gl.uniform1i(P_STATUS.u.uH, 2);
+          bindT(3, maskTex); gl.uniform1i(P_STATUS.u.uMask, 3);
+          gl.uniform2f(P_STATUS.u.uRes, vw, vh);
           gl.uniform1f(P_STATUS.u.uHpMin, FX.hpMin);
           gl.uniform1f(P_STATUS.u.uHpMax, FX.hpMax);
           gl.uniform1i(P_STATUS.u.uCells, CELLS);
@@ -1357,15 +1483,14 @@ void main(){
       gl.uniform1f(P_PCB.u.uScroll, scrollPx / vh);
       full();
 
-      // — сборка: плата + графит с трещинами, маска и дыры
+      // — сборка: плата + запечённый графит + дыры (маски здесь нет — фон сплошной под интерфейсом)
       gl.bindFramebuffer(gl.FRAMEBUFFER, SC.fbo);
       gl.viewport(0, 0, W, H);
       gl.useProgram(P_SCENE.p);
-      bindT(0, maskTex); gl.uniform1i(P_SCENE.u.uMask, 0);
-      tex(1, HF); gl.uniform1i(P_SCENE.u.uHole, 1);
-      tex(2, PCB); gl.uniform1i(P_SCENE.u.uPCB, 2);
+      tex(0, HF); gl.uniform1i(P_SCENE.u.uHole, 0);
+      tex(1, PCB); gl.uniform1i(P_SCENE.u.uPCB, 1);
+      tex(2, GR); gl.uniform1i(P_SCENE.u.uGraph, 2);
       gl.uniform2f(P_SCENE.u.uRes, W, H);
-      gl.uniform1f(P_SCENE.u.uTime, tm);
       gl.uniform1f(P_SCENE.u.uScroll, scrollPx / vh);
       full();
 
@@ -1416,6 +1541,7 @@ void main(){
       gl.uniform2f(P_FIN.u.uRes, W, H);
       gl.uniform1f(P_FIN.u.uTime, tm);
       full();
+      gpuEnd(tq, dt);
     }
 
     // -------------------------------------------------------------- цикл и паузы
@@ -1503,7 +1629,7 @@ void main(){
   function $(id) { return document.getElementById(id); }
   var dbgBtn = $('dbgbtn'), dbgList = $('dbglist');
   if (!dbgBtn || !dbgList || !$('fxR')) return;
-  var dbgB = $('dbgfpsB'), dbgTimer = 0;
+  var dbgB = $('dbgfpsB'), dbgG = $('dbgfpsG'), dbgTimer = 0;
   function fpsText(v) {
     if (!(v > 0) || !isFinite(v)) return '—';
     var fps = (typeof t === 'function') ? t('pagefx.debug.fps', 'fps') : 'fps';
@@ -1512,12 +1638,21 @@ void main(){
   function bgFps() {
     try { return (window.PageFx && window.PageFx.fps) || 0; } catch (e) { return 0; }
   }
-  function dbgUpdate() { if (dbgB) dbgB.textContent = fpsText(bgFps()); }
+  function gpuText() {
+    var P = window.PageFx || {};
+    var m = P.gpuMs;
+    if (!(m >= 0) || !isFinite(m)) return '—';
+    var pct = (P.gpuPct >= 0) ? Math.round(P.gpuPct) + '%' : '—';
+    var ms = (typeof t === 'function') ? t('pagefx.debug.ms', 'ms') : 'ms';
+    return m.toFixed(2) + ' ' + ms + ' · ' + pct;
+  }
+  function dbgUpdate() { if (dbgB) dbgB.textContent = fpsText(bgFps()); if (dbgG) dbgG.textContent = gpuText(); }
   var fxFields = [['fxR', 'burstR'], ['fxDmg', 'dmg'], ['fxHpMin', 'hpMin'], ['fxHpMax', 'hpMax'],
     ['fxRegen', 'regen'], ['fxFlyK', 'flyK'], ['fxLiftK', 'liftK'], ['fxGrav', 'grav'], ['fxCore', 'core'],
     ['fxPull', 'pull'], ['fxPullMax', 'pullMax'], ['fxScrollK', 'scrollK'], ['fxDragG', 'dragGround'],
     ['fxDragA', 'dragAir'], ['fxRiseK', 'riseK'], ['fxLandR', 'landR'], ['fxRestMin', 'restMin'],
-    ['fxRestMax', 'restMax'], ['fxHPx', 'hPx'], ['fxGrowK', 'growK'], ['fxField', 'field'], ['fxCells', 'cells']];
+    ['fxRestMax', 'restMax'], ['fxHPx', 'hPx'], ['fxGrowK', 'growK'], ['fxField', 'field'], ['fxCells', 'cells'],
+    ['fxLoad', 'load']];
   function fxParams() { try { return window.PageFx && window.PageFx.params; } catch (e) { return null; } }
   function fxFill() {
     var p = fxParams(); if (!p) return;

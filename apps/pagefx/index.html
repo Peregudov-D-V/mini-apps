@@ -32,6 +32,7 @@
 </button>
 <div class="dbglist" id="dbglist" hidden>
   <div class="row"><span data-i18n="pagefx.debug.bg">Background</span><b id="dbgfpsB">—</b></div>
+  <div class="row"><span data-i18n="pagefx.debug.gpu">GPU</span><b id="dbgfpsG">—</b></div>
   <div class="dbgsep"></div>
   <div class="row"><label for="fxR" data-i18n="pagefx.debug.radius">Radius</label><input class="dbgnum" id="fxR" type="number" step="1" min="5" max="600"></div>
   <div class="row"><label for="fxDmg" data-i18n="pagefx.debug.damage">Damage</label><input class="dbgnum" id="fxDmg" type="number" step="0.05" min="0"></div>
@@ -56,9 +57,10 @@
   <div class="dbgsep"></div>
   <div class="row"><label for="fxField" data-i18n="pagefx.debug.field">Field, px</label><input class="dbgnum" id="fxField" type="number" step="0.5" min="1" max="16"></div>
   <div class="row"><label for="fxCells" data-i18n="pagefx.debug.chunk">Chunk, cells</label><input class="dbgnum" id="fxCells" type="number" step="1" min="4" max="32"></div>
+  <div class="row"><label for="fxLoad" data-i18n="pagefx.debug.load">Load, %</label><input class="dbgnum" id="fxLoad" type="number" step="10" min="2" max="100"></div>
   <button class="dbgreset" id="fxreset" type="button" data-i18n="pagefx.debug.reset">Defaults</button>
 </div>
 
-<script src="app.js?v=1.1.0"></script>
+<script src="app.js?v=1.1.1"></script>
 </body>
 </html>

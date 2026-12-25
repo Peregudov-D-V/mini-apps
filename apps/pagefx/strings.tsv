@@ -3,6 +3,8 @@ pagefx.title	Page background — Mini Apps	Фон страницы — Mini Apps
 pagefx.name	Page background	Фон страницы
 pagefx.debug	Debug	Отладка
 pagefx.debug.bg	Background	Фон
+pagefx.debug.gpu	GPU, time · share	GPU, время · доля
+pagefx.debug.ms	ms	мс
 pagefx.debug.fps	fps	кадр/с
 pagefx.debug.radius	Radius	Радиус
 pagefx.debug.damage	Damage	Урон
@@ -24,4 +26,5 @@ pagefx.debug.height	Height unit	Высота 1
 pagefx.debug.grow	Size growth	Рост размера
 pagefx.debug.field	Field, px	Поле, px
 pagefx.debug.chunk	Chunk, cells	Чанк, ячеек
+pagefx.debug.load	Load, %	Нагрузка, %
 pagefx.debug.reset	Defaults	По умолчанию
