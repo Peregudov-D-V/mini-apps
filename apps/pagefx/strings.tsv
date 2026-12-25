@@ -30,3 +30,7 @@ pagefx.debug.field	Field, px	Поле, px
 pagefx.debug.chunk	Chunk, cells	Чанк, ячеек
 pagefx.debug.load	Load, %	Нагрузка, %
 pagefx.debug.reset	Defaults	По умолчанию
+pagefx.debug.hpMin	Resistance min	Прочность, минимум
+pagefx.debug.hpMax	Resistance max	Прочность, максимум
+pagefx.debug.restMin	Rest min	Покой, минимум
+pagefx.debug.restMax	Rest max	Покой, максимум

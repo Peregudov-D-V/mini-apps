@@ -5,7 +5,7 @@
 <!-- вставка на другую страницу (?embed=1): класс ставим сразу, чтобы рамки страницы не мелькали до запуска -->
 <script>if (/[?&]embed=1/.test(location.search)) document.documentElement.className += ' embed';</script>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title data-i18n="game-engine.title">Game engine — Mini Apps</title>
+<title data-i18n="game-engine.title">Игровой движок — Мини-приложения</title>
 <meta name="theme-color" content="#070d18">
 <link rel="icon" href="icon.png">
 <link rel="apple-touch-icon" href="icon.png">
@@ -17,7 +17,7 @@
 <div class="wrap">
 
   <header class="bar">
-    <h1 data-i18n="game-engine.name">Game engine</h1>
+    <h1 data-i18n="game-engine.name">Игровой движок</h1>
     <!-- шапка шаблона: логотип (на главную), тема, язык, аккаунт (рисует /ui/ui.js) -->
     <div class="uibar" data-ui="bar"></div>
   </header>
@@ -38,28 +38,28 @@
       <div class="touch" id="touch" hidden>
         <div class="tc-top">
           <div class="tc-group tc-left">
-            <button class="tc-btn" id="tc-dolly-in" type="button" data-i18n-aria="game-engine.dollyIn" aria-label="Closer, wider angle">+</button>
-            <button class="tc-btn" id="tc-dolly-out" type="button" data-i18n-aria="game-engine.dollyOut" aria-label="Further, narrower angle">−</button>
+            <button class="tc-btn" id="tc-dolly-in" type="button" data-i18n-aria="game-engine.dollyIn" aria-label="Угол шире, камера ближе (dolly zoom)">+</button>
+            <button class="tc-btn" id="tc-dolly-out" type="button" data-i18n-aria="game-engine.dollyOut" aria-label="Угол уже, камера дальше (dolly zoom)">−</button>
           </div>
           <div class="tc-group tc-mid">
-            <button class="tc-btn" id="tc-pause" type="button" data-i18n-aria="game-engine.pause" aria-label="Pause">
+            <button class="tc-btn" id="tc-pause" type="button" data-i18n-aria="game-engine.pause" aria-label="Пауза">
               <svg class="ic-pause" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="5" width="3.6" height="14" rx="1.2"/><rect x="13.4" y="5" width="3.6" height="14" rx="1.2"/></svg>
               <svg class="ic-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 5.2l10 6.8-10 6.8z"/></svg>
             </button>
-            <button class="tc-btn" id="tc-full" type="button" data-i18n-aria="game-engine.fullscreen" aria-label="Full screen">
+            <button class="tc-btn" id="tc-full" type="button" data-i18n-aria="game-engine.fullscreen" aria-label="Во весь экран">
               <svg class="ic-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M4 9.5V4h5.5M20 14.5V20h-5.5M14.5 4H20v5.5M9.5 20H4v-5.5"/></svg>
               <svg class="ic-exit" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M9.5 4v5.5H4M14.5 20v-5.5H20M20 9.5h-5.5V4M4 14.5h5.5V20"/></svg>
             </button>
           </div>
         </div>
 
-        <div class="tc-stick" id="tc-stick" role="group" data-i18n-aria="game-engine.stick" aria-label="Move">
+        <div class="tc-stick" id="tc-stick" role="group" data-i18n-aria="game-engine.stick" aria-label="Движение">
           <div class="tc-knob" id="tc-knob"></div>
         </div>
 
         <div class="tc-side">
-          <button class="tc-btn" id="tc-up" type="button" data-i18n-aria="game-engine.up" aria-label="Up">▲</button>
-          <button class="tc-btn" id="tc-down" type="button" data-i18n-aria="game-engine.down" aria-label="Down">▼</button>
+          <button class="tc-btn" id="tc-up" type="button" data-i18n-aria="game-engine.up" aria-label="Вверх">▲</button>
+          <button class="tc-btn" id="tc-down" type="button" data-i18n-aria="game-engine.down" aria-label="Вниз">▼</button>
         </div>
       </div>
 
@@ -70,32 +70,32 @@
   <p class="sub gpu-line" id="gpu-info">GPU: —</p>
 
   <div class="scene-line" id="scene-line">
-    <span class="sl-item"><i data-i18n="game-engine.stObjects">objects</i><b id="s-prims">—</b></span>
-    <span class="sl-item"><i data-i18n="game-engine.stCost">frame cost</i><b id="s-cost">—</b></span>
-    <span class="sl-item"><i data-i18n="game-engine.stData">uploaded</i><b id="s-bytes">—</b></span>
+    <span class="sl-item"><i data-i18n="game-engine.stObjects">объектов</i><b id="s-prims">—</b></span>
+    <span class="sl-item"><i data-i18n="game-engine.stCost">цена кадра</i><b id="s-cost">—</b></span>
+    <span class="sl-item"><i data-i18n="game-engine.stData">загружено</i><b id="s-bytes">—</b></span>
   </div>
 
   <details class="panel tex-panel" id="tex-panel">
     <summary>
-      <span class="tex-title" data-i18n="game-engine.texPanel">Render diagram</span>
+      <span class="tex-title" data-i18n="game-engine.texPanel">Схема рендера</span>
       <span class="tex-count" id="tex-status"></span>
     </summary>
     <div class="tex-body">
       <div id="tex-flow" class="tex-flow"></div>
-      <div class="tex-pip" id="tex-pip" data-i18n-title="game-engine.texPip">
+      <div class="tex-pip" id="tex-pip" data-i18n-title="game-engine.texPip" title="окно основного вида">
         <canvas id="tex-pip-canvas"></canvas>
-        <span class="tex-pip-grip" id="tex-pip-grip" data-i18n-title="game-engine.texPipResize"></span>
+        <span class="tex-pip-grip" id="tex-pip-grip" data-i18n-title="game-engine.texPipResize" title="потяните, чтобы изменить размер окна основного вида"></span>
       </div>
       <div class="tex-tools" id="tex-tools">
         <div class="tex-help-pop" id="tex-help-pop" hidden>
-          <p class="tex-help-p" data-i18n="game-engine.texNote">the block diagram of the render: sky, geometry (gbuf), shadows and light draw their own textures, then edges are assembled and the frame is put together, the last node is the final render. Images refresh on every drawn frame and are never rendered again: they are the finished textures read back as they are</p>
-          <p class="tex-help-p" data-i18n="game-engine.texMemNote">buffers sit in the left column: no picture, a list of what they hold; every buffer and texture shows its size, and the sum is the video memory in use</p>
-          <p class="tex-help-p" data-i18n="game-engine.tfRule">the diagram comes from the NODES and LINKS lists in js/ui/textures.js: a new pass or texture is added there, not drawn by hand</p>
-          <p class="tex-help-p" id="tex-hint" data-i18n="game-engine.texHint">images refresh on every drawn frame: one readback per frame, only while this section is open (folded — no copies at all)</p>
+          <p class="tex-help-p" data-i18n="game-engine.texNote">блок-схема рендера слева направо: sky.wgsl → небо → gbuf.wgsl → albedo, нормаль, расстояние → shadow.wgsl → маска теней → light.wgsl → грани → wire_round.wgsl, wire_poly.wgsl, wire_box.wgsl → текстуры компонентов → wire_merge.wgsl → рёбра → blit.wgsl → экран. Каждый проход рисует свои текстуры; кадр один (кадр движения), неподвижная сцена не рисуется вовсе. Клик по текстуре показывает её на весь экран, тумблеры на шейдерах включают и выключают проход, значок показывает состояние сборки шейдера</p>
+          <p class="tex-help-p" data-i18n="game-engine.texMemNote">буферы стоят отдельным столбцом слева: картинки у них нет, вместо неё список данных; у каждого буфера и текстуры в шапке — сколько он занимает, а сумма размеров — занятая видеопамять</p>
+          <p class="tex-help-p" data-i18n="game-engine.tfRule">схема строится из списков NODES и LINKS в js/ui/textures.js: новый проход или текстура добавляются туда, а не рисуются руками</p>
+          <p class="tex-help-p" id="tex-hint" data-i18n="game-engine.texHint">в раскрытом виде раздел занимает весь экран. Поле двигается левой кнопкой мыши по пустому месту: граница — когда самый крайний узел доведён до середины поля; колесо мыши меняет масштаб поля к курсору (0.4×–2×). Окно основного вида стоит в правом верхнем углу, размер меняется за левый нижний угол. Картинки обновляются каждый отрисованный кадр: одно чтение на кадр и только пока раздел раскрыт (свёрнут — ни одной копии). Клик по текстуре показывает её на весь экран вместо финального кадра; повторный клик или узел «экран» возвращает финальный кадр</p>
         </div>
-        <button id="tex-focus" class="tex-tool" type="button" data-i18n-title="game-engine.texFocus" data-i18n-aria="game-engine.texFocus" aria-label="Focus the screen node">⌖</button>
-        <button id="tex-help-btn" class="tex-tool" type="button" data-i18n-title="game-engine.texHelp" data-i18n-aria="game-engine.texHelp" aria-label="About the diagram">?</button>
-        <button id="tex-pause" class="tex-tool tex-pause" type="button" data-i18n-title="game-engine.pause" data-i18n-aria="game-engine.pause" aria-label="Pause">
+        <button id="tex-focus" class="tex-tool" type="button" data-i18n-title="game-engine.texFocus" data-i18n-aria="game-engine.texFocus" aria-label="фокус на узле «экран», зум 1×" title="фокус на узле «экран», зум 1×">⌖</button>
+        <button id="tex-help-btn" class="tex-tool" type="button" data-i18n-title="game-engine.texHelp" data-i18n-aria="game-engine.texHelp" aria-label="о схеме" title="о схеме">?</button>
+        <button id="tex-pause" class="tex-tool tex-pause" type="button" data-i18n-title="game-engine.pause" data-i18n-aria="game-engine.pause" aria-label="Пауза" title="Пауза">
           <svg class="ic-pause" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="5" width="3.6" height="14" rx="1.2"/><rect x="13.4" y="5" width="3.6" height="14" rx="1.2"/></svg>
           <svg class="ic-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 5.2l10 6.8-10 6.8z"/></svg>
         </button>
@@ -104,62 +104,62 @@
   </details>
 
   <section class="panel">
-    <h2 data-i18n="game-engine.scene">Scene</h2>
-    <p class="sub" data-i18n="game-engine.sceneNote">a scene brings its own objects, environment and camera</p>
+    <h2 data-i18n="game-engine.scene">Сцена</h2>
+    <p class="sub" data-i18n="game-engine.sceneNote">сцена приносит свои объекты, окружение и камеру</p>
     <div id="scene-bar" class="ctrl ctrl-row"></div>
     <p class="sub" id="scene-note"></p>
     <div id="scene-controls" class="controls"></div>
     <div id="scene-actions" class="row-actions"></div>
     <p class="note" id="scene-status"></p>
 
-    <h2 data-i18n="game-engine.gfx">Render settings</h2>
-    <p class="sub" data-i18n="game-engine.gfxNote">shared by all scenes: the pixel budget of the canvas and the price of light</p>
+    <h2 data-i18n="game-engine.gfx">Настройки рендера</h2>
+    <p class="sub" data-i18n="game-engine.gfxNote">общие для всех сцен: бюджет пикселей кадра и цена света</p>
     <div id="gfx-opts" class="perf-opts"></div>
 
-    <h2 data-i18n="game-engine.perfDebug">Debug</h2>
-    <p class="sub" data-i18n="game-engine.perfDebugNote">debug line over the frame and the switches for measurements</p>
+    <h2 data-i18n="game-engine.perfDebug">Отладка</h2>
+    <p class="sub" data-i18n="game-engine.perfDebugNote">отладочная строка поверх кадра и переключатели для замеров</p>
     <div id="debug-opts" class="perf-opts"></div>
 
-    <h2 data-i18n="game-engine.perf">Performance</h2>
-    <p class="sub" data-i18n="game-engine.perfNote">frame time graph · GPU time from timestamp queries · load switches</p>
+    <h2 data-i18n="game-engine.perf">Производительность</h2>
+    <p class="sub" data-i18n="game-engine.perfNote">график времени кадра · время GPU из timestamp-запросов · переключатели нагрузки</p>
     <canvas id="perf-graph" class="perf-graph" width="640" height="96"></canvas>
     <div class="perf-stats">
       <span><b id="p-fps">—</b><i data-i18n="game-engine.pfFps">fps</i></span>
-      <span><b id="p-avg">—</b><i data-i18n="game-engine.pfAvg">avg, ms</i></span>
-      <span><b id="p-best">—</b><i data-i18n="game-engine.pfBest">best</i></span>
+      <span><b id="p-avg">—</b><i data-i18n="game-engine.pfAvg">среднее, мс</i></span>
+      <span><b id="p-best">—</b><i data-i18n="game-engine.pfBest">лучший</i></span>
       <span><b id="p-p95">—</b><i data-i18n="game-engine.pfP95">95%</i></span>
-      <span><b id="p-worst">—</b><i data-i18n="game-engine.pfWorst">worst</i></span>
+      <span><b id="p-worst">—</b><i data-i18n="game-engine.pfWorst">худший</i></span>
       <span><b id="p-cpu">—</b><i data-i18n="game-engine.pfCpu">cpu</i></span>
       <span><b id="p-gpu">—</b><i data-i18n="game-engine.pfGpu">gpu</i></span>
-      <span><b id="p-scale">—</b><i data-i18n="game-engine.pfScale">scale</i></span>
-      <span><b id="p-occ">—</b><i data-i18n="game-engine.pfOcc">core busy, %</i></span>
-      <span><b id="p-mpx">—</b><i data-i18n="game-engine.pfMpx">ms per Mpx</i></span>
+      <span><b id="p-scale">—</b><i data-i18n="game-engine.pfScale">масштаб</i></span>
+      <span><b id="p-occ">—</b><i data-i18n="game-engine.pfOcc">занятость ядра, %</i></span>
+      <span><b id="p-mpx">—</b><i data-i18n="game-engine.pfMpx">мс на Мпикс</i></span>
     </div>
     <div class="perf-stages" id="p-stages"></div>
 
-    <h2 data-i18n="game-engine.camera">Camera</h2>
-    <p class="sub" data-i18n="game-engine.cameraNote">the same in every scene: drag orbits, the wheel changes the lens angle, keys move the target · on a touch screen the controls sit on the frame itself</p>
+    <h2 data-i18n="game-engine.camera">Камера</h2>
+    <p class="sub" data-i18n="game-engine.cameraNote">одинаково во всех сценах: мышь облетает, колесо меняет угол обзора, клавиши двигают цель; на телефоне управление лежит прямо на кадре</p>
     <ul class="hints">
-      <li><b data-i18n="game-engine.hintDragKey">drag</b><span data-i18n="game-engine.hintDrag">orbit around the target</span></li>
-      <li><b data-i18n="game-engine.hintWheelKey">wheel</b><span data-i18n="game-engine.hintWheel">changes the lens angle: dolly zoom, the target keeps its size</span></li>
-      <li><b data-i18n="game-engine.hintKeysKey">WASD / arrows</b><span data-i18n="game-engine.hintKeys">move the target, arrows rotate the view</span></li>
-      <li><b data-i18n="game-engine.hintTouchKey">touch</b><span data-i18n="game-engine.hintTouch">joystick moves, the right half looks around, the buttons change the lens angle and raise the target</span></li>
+      <li><b data-i18n="game-engine.hintDragKey">мышь</b><span data-i18n="game-engine.hintDrag">вращает камеру вокруг цели</span></li>
+      <li><b data-i18n="game-engine.hintWheelKey">колесо</b><span data-i18n="game-engine.hintWheel">меняет угол обзора: dolly zoom, цель не меняет размер</span></li>
+      <li><b data-i18n="game-engine.hintKeysKey">WASD / стрелки</b><span data-i18n="game-engine.hintKeys">двигают цель, стрелки поворачивают взгляд</span></li>
+      <li><b data-i18n="game-engine.hintTouchKey">палец</b><span data-i18n="game-engine.hintTouch">джойстик двигает, правая половина облетает камерой, кнопки меняют угол обзора и поднимают цель</span></li>
     </ul>
 
-    <h2 data-i18n="game-engine.frames">Reference frames</h2>
-    <p class="sub" data-i18n="game-engine.framesNote">fixed scenes and camera: the picture is compared pixel by pixel with tests/ref (any render change needs fresh references)</p>
+    <h2 data-i18n="game-engine.frames">Эталонные кадры</h2>
+    <p class="sub" data-i18n="game-engine.framesNote">сцены и камера заданы числами: кадр сравнивается с tests/ref по пикселям (правка, меняющая картинку, требует новых эталонов)</p>
     <div class="row-actions">
-      <button id="btn-frames" class="ghost" type="button" data-i18n="game-engine.framesRun">Check frames</button>
-      <button id="btn-frames-ref" class="ghost" type="button" data-i18n="game-engine.framesSave">Save references</button>
+      <button id="btn-frames" class="ghost" type="button" data-i18n="game-engine.framesRun">Проверить кадры</button>
+      <button id="btn-frames-ref" class="ghost" type="button" data-i18n="game-engine.framesSave">Записать эталоны</button>
     </div>
     <p class="note" id="frames-status"></p>
 
     <div class="row-actions">
-      <button id="btn-pause" class="ghost" type="button" data-i18n="game-engine.pause">Pause</button>
-      <button id="btn-reset" class="ghost" type="button" data-i18n="game-engine.reset">Reset</button>
-      <button id="btn-cache" class="ghost" type="button" data-i18n="game-engine.cache">Reset cache</button>
+      <button id="btn-pause" class="ghost" type="button" data-i18n="game-engine.pause">Пауза</button>
+      <button id="btn-reset" class="ghost" type="button" data-i18n="game-engine.reset">Сброс</button>
+      <button id="btn-cache" class="ghost" type="button" data-i18n="game-engine.cache">Сбросить кэш</button>
     </div>
-    <p class="note" data-i18n="game-engine.note">Sun height sweeps day into night: shadows, sky and stars follow it.</p>
+    <p class="note" data-i18n="game-engine.note">Высота солнца ведёт день в ночь: за ней идут тени и небо.</p>
   </section>
 
   <div data-ui="foot"></div>

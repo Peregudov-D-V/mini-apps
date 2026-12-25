@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title data-i18n="dn.title.map">Map — D&amp;D table</title>
+<title data-i18n="dn.title.map">Карта — D&amp;D: стол мастера</title>
 <meta name="theme-color" content="#14110c">
 <link rel="icon" href="icon.png">
 <link rel="apple-touch-icon" href="icon.png">
@@ -15,15 +15,15 @@
 <div class="wrap">
 
   <header class="bar">
-    <h1 data-i18n="dn.name">D&amp;D table</h1>
+    <h1 data-i18n="dn.name">D&amp;D: стол мастера</h1>
     <div class="dndhead" id="dndhead"></div>
     <div class="uibar" data-ui="bar"></div>
   </header>
 
   <nav class="tabs">
-    <a class="tab" href="index.html"><span class="seal"></span><span data-i18n="dn.tab.sheet">Character sheet</span></a>
-    <a class="tab on" href="map.html" aria-current="page"><span class="seal"></span><span data-i18n="dn.tab.map">Map</span></a>
-    <a class="tab" href="rules.html"><span class="seal"></span><span data-i18n="dn.tab.rules">Rules</span></a>
+    <a class="tab" href="index.html"><span class="seal"></span><span data-i18n="dn.tab.sheet">Лист персонажа</span></a>
+    <a class="tab on" href="map.html" aria-current="page"><span class="seal"></span><span data-i18n="dn.tab.map">Карта</span></a>
+    <a class="tab" href="rules.html"><span class="seal"></span><span data-i18n="dn.tab.rules">Правила</span></a>
   </nav>
 
   <main>
@@ -31,18 +31,18 @@
     <div class="mapwrap">
       <div>
         <div class="board"><canvas id="field" width="800" height="560"></canvas></div>
-        <p class="hint" data-i18n="dn.map.hint2">The field is endless: drag the empty space to move it, the wheel or two fingers to zoom. The room has no fixed frame: its extent follows what stands and is drawn in it. Drag a creature from the list below onto the field — a creature already standing there moves, it is not doubled. Turn on editing to move furniture, walls and pits and to paint cells; the ↻ button turns furniture and monsters.</p>
+        <p class="hint" data-i18n="dn.map.hint2">Поле условно бесконечно: тащите пустое место, чтобы сдвинуть карту, колесо или два пальца — масштаб. У комнаты нет заданной рамки: её размер следует за тем, что в ней стоит и нарисовано. Перетащите существо из списка под картой: уже стоящее на поле меняет место, а не двоится. Режим правки двигает мебель, стены и ямы и рисует клетки; кнопка ↻ поворачивает мебель и чудовищ.</p>
       </div>
       <aside>
         <div class="leaf">
-          <p class="cap" data-i18n="dn.map.onfield">On the field</p>
+          <p class="cap" data-i18n="dn.map.onfield">На поле</p>
           <ul class="toklist" id="toklist"></ul>
         </div>
       </aside>
     </div>
 
     <div class="leaf rosterbox">
-      <p class="cap" data-i18n="dn.map.roster">Creatures</p>
+      <p class="cap" data-i18n="dn.map.roster">Существа</p>
       <div class="roster" id="roster"></div>
       <div class="creact" id="creact"></div>
     </div>

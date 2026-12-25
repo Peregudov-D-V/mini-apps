@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title data-i18n="pagefx.title">Page background — Mini Apps</title>
+<title data-i18n="pagefx.title">Фон страницы — Mini Apps</title>
 <meta name="theme-color" content="#101317">
 <link rel="icon" href="icon.png">
 <link rel="apple-touch-icon" href="icon.png">
@@ -16,14 +16,14 @@
 <canvas class="pfx" id="pagefx" aria-hidden="true"></canvas>
 <div class="wrap">
   <header class="bar">
-    <h1 data-i18n="pagefx.name">Page background</h1>
+    <h1 data-i18n="pagefx.name">Фон страницы</h1>
     <div class="uibar" data-ui="bar"></div>
   </header>
 </div>
 
 <!-- отладка в углу: fps фона и параметры взрыва -->
 <button class="dbgbtn" id="dbgbtn" type="button" aria-expanded="false" aria-controls="dbglist"
-  data-i18n-title="pagefx.debug" data-i18n-aria="pagefx.debug" title="Debug" aria-label="Debug">
+  data-i18n-title="pagefx.debug" data-i18n-aria="pagefx.debug" title="Отладка" aria-label="Отладка">
   <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor"
     stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
     <path d="M8 9h8v5a4 4 0 0 1-8 0V9z"/><path d="M9.5 9V7a2.5 2.5 0 0 1 5 0v2"/>
@@ -31,36 +31,36 @@
   </svg>
 </button>
 <div class="dbglist" id="dbglist" hidden>
-  <div class="row"><span data-i18n="pagefx.debug.bg">Background</span><b id="dbgfpsB">—</b></div>
-  <div class="row"><span data-i18n="pagefx.debug.gpu">GPU</span><b id="dbgfpsG">—</b></div>
+  <div class="row"><span data-i18n="pagefx.debug.bg">Фон</span><b id="dbgfpsB">—</b></div>
+  <div class="row"><span data-i18n="pagefx.debug.gpu">GPU, время · доля</span><b id="dbgfpsG">—</b></div>
   <div class="dbgsep"></div>
-  <div class="row"><label for="fxR" data-i18n="pagefx.debug.radius">Radius</label><input class="dbgnum" id="fxR" type="number" step="1" min="5" max="600"></div>
-  <div class="row"><label for="fxDmg" data-i18n="pagefx.debug.damage">Damage</label><input class="dbgnum" id="fxDmg" type="number" step="0.05" min="0"></div>
-  <div class="row"><span data-i18n="pagefx.debug.hp">Resistance</span><span class="dbgtwo"><input class="dbgnum" id="fxHpMin" type="number" step="0.05" min="0" aria-label="Resistance min"><b>–</b><input class="dbgnum" id="fxHpMax" type="number" step="0.05" min="0" aria-label="Resistance max"></span></div>
-  <div class="row"><label for="fxRegen" data-i18n="pagefx.debug.regen">Healing</label><input class="dbgnum" id="fxRegen" type="number" step="0.02" min="0"></div>
-  <div class="row"><label for="fxFlyK" data-i18n="pagefx.debug.speed">Speed</label><input class="dbgnum" id="fxFlyK" type="number" step="10" min="0"></div>
-  <div class="row"><label for="fxLiftK" data-i18n="pagefx.debug.lift">Lift</label><input class="dbgnum" id="fxLiftK" type="number" step="10" min="0"></div>
-  <div class="row"><label for="fxGrav" data-i18n="pagefx.debug.gravity">Gravity</label><input class="dbgnum" id="fxGrav" type="number" step="50" min="0"></div>
-  <div class="row"><label for="fxCore" data-i18n="pagefx.debug.core">Core</label><input class="dbgnum" id="fxCore" type="number" step="0.05" min="0" max="1"></div>
-  <div class="row"><label for="fxPull" data-i18n="pagefx.debug.pull">Attraction</label><input class="dbgnum" id="fxPull" type="number" step="10000" min="0"></div>
-  <div class="row"><label for="fxPullMax" data-i18n="pagefx.debug.pullMax">Pull cap</label><input class="dbgnum" id="fxPullMax" type="number" step="100" min="0"></div>
-  <div class="row"><label for="fxFarR" data-i18n="pagefx.debug.farR">Far radius, px</label><input class="dbgnum" id="fxFarR" type="number" step="10" min="0"></div>
-  <div class="row"><label for="fxFarV" data-i18n="pagefx.debug.farV">Return speed, px/s</label><input class="dbgnum" id="fxFarV" type="number" step="10" min="0"></div>
+  <div class="row"><label for="fxR" data-i18n="pagefx.debug.radius">Радиус</label><input class="dbgnum" id="fxR" type="number" step="1" min="5" max="600"></div>
+  <div class="row"><label for="fxDmg" data-i18n="pagefx.debug.damage">Урон</label><input class="dbgnum" id="fxDmg" type="number" step="0.05" min="0"></div>
+  <div class="row"><span data-i18n="pagefx.debug.hp">Прочность</span><span class="dbgtwo"><input class="dbgnum" id="fxHpMin" type="number" step="0.05" min="0" aria-label="Прочность, минимум" data-i18n-aria="pagefx.debug.hpMin"><b>–</b><input class="dbgnum" id="fxHpMax" type="number" step="0.05" min="0" aria-label="Прочность, максимум" data-i18n-aria="pagefx.debug.hpMax"></span></div>
+  <div class="row"><label for="fxRegen" data-i18n="pagefx.debug.regen">Заживление</label><input class="dbgnum" id="fxRegen" type="number" step="0.02" min="0"></div>
+  <div class="row"><label for="fxFlyK" data-i18n="pagefx.debug.speed">Скорость</label><input class="dbgnum" id="fxFlyK" type="number" step="10" min="0"></div>
+  <div class="row"><label for="fxLiftK" data-i18n="pagefx.debug.lift">Подъём</label><input class="dbgnum" id="fxLiftK" type="number" step="10" min="0"></div>
+  <div class="row"><label for="fxGrav" data-i18n="pagefx.debug.gravity">Гравитация</label><input class="dbgnum" id="fxGrav" type="number" step="50" min="0"></div>
+  <div class="row"><label for="fxCore" data-i18n="pagefx.debug.core">Ядро</label><input class="dbgnum" id="fxCore" type="number" step="0.05" min="0" max="1"></div>
+  <div class="row"><label for="fxPull" data-i18n="pagefx.debug.pull">Притяжение</label><input class="dbgnum" id="fxPull" type="number" step="10000" min="0"></div>
+  <div class="row"><label for="fxPullMax" data-i18n="pagefx.debug.pullMax">Предел притяж.</label><input class="dbgnum" id="fxPullMax" type="number" step="100" min="0"></div>
+  <div class="row"><label for="fxFarR" data-i18n="pagefx.debug.farR">Дальний радиус, px</label><input class="dbgnum" id="fxFarR" type="number" step="10" min="0"></div>
+  <div class="row"><label for="fxFarV" data-i18n="pagefx.debug.farV">Скорость возврата, px/с</label><input class="dbgnum" id="fxFarV" type="number" step="10" min="0"></div>
   <div class="dbgsep"></div>
-  <div class="row"><label for="fxScrollK" data-i18n="pagefx.debug.scroll">Scroll</label><input class="dbgnum" id="fxScrollK" type="number" step="0.05" min="0"></div>
-  <div class="row"><label for="fxDragG" data-i18n="pagefx.debug.dragGround">Drag (ground)</label><input class="dbgnum" id="fxDragG" type="number" step="0.5" min="0"></div>
-  <div class="row"><label for="fxDragA" data-i18n="pagefx.debug.dragAir">Drag (air)</label><input class="dbgnum" id="fxDragA" type="number" step="0.1" min="0"></div>
-  <div class="row"><label for="fxRiseK" data-i18n="pagefx.debug.rise">Rise</label><input class="dbgnum" id="fxRiseK" type="number" step="0.5" min="0"></div>
-  <div class="row"><label for="fxLandR" data-i18n="pagefx.debug.landing">Landing</label><input class="dbgnum" id="fxLandR" type="number" step="2" min="1"></div>
-  <div class="row"><span data-i18n="pagefx.debug.rest">Rest</span><span class="dbgtwo"><input class="dbgnum" id="fxRestMin" type="number" step="0.1" min="0" aria-label="Rest min"><b>–</b><input class="dbgnum" id="fxRestMax" type="number" step="0.1" min="0" aria-label="Rest max"></span></div>
+  <div class="row"><label for="fxScrollK" data-i18n="pagefx.debug.scroll">Скролл</label><input class="dbgnum" id="fxScrollK" type="number" step="0.05" min="0"></div>
+  <div class="row"><label for="fxDragG" data-i18n="pagefx.debug.dragGround">Сопр. (земля)</label><input class="dbgnum" id="fxDragG" type="number" step="0.5" min="0"></div>
+  <div class="row"><label for="fxDragA" data-i18n="pagefx.debug.dragAir">Сопр. (верх)</label><input class="dbgnum" id="fxDragA" type="number" step="0.1" min="0"></div>
+  <div class="row"><label for="fxRiseK" data-i18n="pagefx.debug.rise">Подъём</label><input class="dbgnum" id="fxRiseK" type="number" step="0.5" min="0"></div>
+  <div class="row"><label for="fxLandR" data-i18n="pagefx.debug.landing">Посадка</label><input class="dbgnum" id="fxLandR" type="number" step="2" min="1"></div>
+  <div class="row"><span data-i18n="pagefx.debug.rest">Покой</span><span class="dbgtwo"><input class="dbgnum" id="fxRestMin" type="number" step="0.1" min="0" aria-label="Покой, минимум" data-i18n-aria="pagefx.debug.restMin"><b>–</b><input class="dbgnum" id="fxRestMax" type="number" step="0.1" min="0" aria-label="Покой, максимум" data-i18n-aria="pagefx.debug.restMax"></span></div>
   <div class="dbgsep"></div>
-  <div class="row"><label for="fxHPx" data-i18n="pagefx.debug.height">Height unit</label><input class="dbgnum" id="fxHPx" type="number" step="1" min="0.5"></div>
-  <div class="row"><label for="fxGrowK" data-i18n="pagefx.debug.grow">Size growth</label><input class="dbgnum" id="fxGrowK" type="number" step="0.05" min="0"></div>
+  <div class="row"><label for="fxHPx" data-i18n="pagefx.debug.height">Высота 1</label><input class="dbgnum" id="fxHPx" type="number" step="1" min="0.5"></div>
+  <div class="row"><label for="fxGrowK" data-i18n="pagefx.debug.grow">Рост размера</label><input class="dbgnum" id="fxGrowK" type="number" step="0.05" min="0"></div>
   <div class="dbgsep"></div>
-  <div class="row"><label for="fxField" data-i18n="pagefx.debug.field">Field, px</label><input class="dbgnum" id="fxField" type="number" step="0.5" min="1" max="16"></div>
-  <div class="row"><label for="fxCells" data-i18n="pagefx.debug.chunk">Chunk, cells</label><input class="dbgnum" id="fxCells" type="number" step="1" min="4" max="32"></div>
-  <div class="row"><label for="fxLoad" data-i18n="pagefx.debug.load">Load, %</label><input class="dbgnum" id="fxLoad" type="number" step="10" min="2" max="100"></div>
-  <button class="dbgreset" id="fxreset" type="button" data-i18n="pagefx.debug.reset">Defaults</button>
+  <div class="row"><label for="fxField" data-i18n="pagefx.debug.field">Поле, px</label><input class="dbgnum" id="fxField" type="number" step="0.5" min="1" max="16"></div>
+  <div class="row"><label for="fxCells" data-i18n="pagefx.debug.chunk">Чанк, ячеек</label><input class="dbgnum" id="fxCells" type="number" step="1" min="4" max="32"></div>
+  <div class="row"><label for="fxLoad" data-i18n="pagefx.debug.load">Нагрузка, %</label><input class="dbgnum" id="fxLoad" type="number" step="10" min="2" max="100"></div>
+  <button class="dbgreset" id="fxreset" type="button" data-i18n="pagefx.debug.reset">По умолчанию</button>
 </div>
 
 <script src="app.js?v=1.1.2"></script>

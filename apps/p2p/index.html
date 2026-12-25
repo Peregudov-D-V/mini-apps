@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="ru">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title data-i18n="p2p.title">Direct room — Mini Apps</title>
+<title data-i18n="p2p.title">Прямая комната — Mini Apps</title>
 <meta name="theme-color" content="#070d18">
 <link rel="icon" href="icon.png">
 <!-- общий шаблон: тема, язык и шапка (логотип, тема, язык, аккаунт) — один файл на весь сайт -->
@@ -17,100 +17,100 @@
 <body>
 <div class="wrap">
   <header class="bar">
-    <h1 data-i18n="p2p.name">Direct room</h1>
+    <h1 data-i18n="p2p.name">Прямая комната</h1>
     <div class="uibar" data-ui="bar"></div>
   </header>
 
   <main class="app">
-    <p class="intro" data-i18n="p2p.intro">Two browsers talk straight to each other — no server in the middle. When the project server is on, one short code is enough: only the handshake goes through it, the data never does.</p>
+    <p class="intro" data-i18n="p2p.intro">Два браузера говорят напрямую, без сервера посередине. Когда сервер проекта включён, хватает одного короткого кода: через него проходит только рукопожатие, а данные — никогда.</p>
 
     <!-- 1. кто я и что делаю -->
     <section id="start">
       <label class="field">
-        <span data-i18n="p2p.you">Your name</span>
-        <input id="myname" maxlength="24" data-i18n-ph="p2p.you.ph" placeholder="Your name">
+        <span data-i18n="p2p.you">Ваше имя</span>
+        <input id="myname" maxlength="24" data-i18n-ph="p2p.you.ph" placeholder="Ваше имя">
       </label>
       <div class="btns">
-        <button id="makeHost" data-i18n="p2p.host.btn">Create a room</button>
-        <button id="makeGuest" class="ghost" data-i18n="p2p.join.btn">Join by code</button>
+        <button id="makeHost" data-i18n="p2p.host.btn">Создать комнату</button>
+        <button id="makeGuest" class="ghost" data-i18n="p2p.join.btn">Войти по коду</button>
       </div>
       <div id="joinbox" hidden>
-        <textarea id="joincode" rows="3" spellcheck="false" data-i18n-ph="p2p.join.ph" placeholder="Invitation code or link"></textarea>
-        <button id="doJoin" data-i18n="p2p.join.go">Join</button>
+        <textarea id="joincode" rows="3" spellcheck="false" data-i18n-ph="p2p.join.ph" placeholder="Код приглашения или ссылка"></textarea>
+        <button id="doJoin" data-i18n="p2p.join.go">Войти</button>
       </div>
     </section>
 
     <!-- 2. хозяин: приглашение и приём ответа -->
     <section id="hostpane" hidden>
-      <p class="state"><span data-i18n="p2p.state">State</span>: <b id="hstate" data-i18n="p2p.state.host">waiting for guests</b></p>
-      <button id="invite" data-i18n="p2p.invite.btn">Invite a guest</button>
+      <p class="state"><span data-i18n="p2p.state">Состояние</span>: <b id="hstate" data-i18n="p2p.state.host">ждём гостей</b></p>
+      <button id="invite" data-i18n="p2p.invite.btn">Пригласить гостя</button>
       <!-- короткий код: сервер включён — рукопожатие через него, гость вводит 6 знаков -->
       <div id="quickbox" hidden>
-        <h2 data-i18n="p2p.quick.title">Room code — say it to the guest</h2>
+        <h2 data-i18n="p2p.quick.title">Код комнаты — продиктуйте гостю</h2>
         <p class="roomcode" id="roomcode"></p>
         <div class="btns">
-          <button id="copyRoom" data-i18n="p2p.copy">Copy code</button>
-          <button id="copyRoomLink" class="ghost" data-i18n="p2p.copyLink">Copy link</button>
+          <button id="copyRoom" data-i18n="p2p.copy">Копировать код</button>
+          <button id="copyRoomLink" class="ghost" data-i18n="p2p.copyLink">Копировать ссылку</button>
         </div>
-        <p class="hint" data-i18n="p2p.quick.hint">The guest types this code on the same page: the handshake goes through the server, and the data still goes straight from browser to browser. The code works for one guest.</p>
+        <p class="hint" data-i18n="p2p.quick.hint">Гость вводит этот код на той же странице: рукопожатие идёт через сервер, а данные по-прежнему идут напрямую из браузера в браузер. Один код — один гость.</p>
       </div>
       <div id="invbox" hidden>
-        <h2 data-i18n="p2p.invite.title">Invitation code — give it to the guest</h2>
+        <h2 data-i18n="p2p.invite.title">Код приглашения — отдайте его гостю</h2>
         <textarea id="invcode" class="code" rows="4" readonly spellcheck="false"></textarea>
         <div class="btns">
-          <button id="copyInv" data-i18n="p2p.copy">Copy code</button>
-          <button id="copyLink" class="ghost" data-i18n="p2p.copyLink">Copy link</button>
+          <button id="copyInv" data-i18n="p2p.copy">Копировать код</button>
+          <button id="copyLink" class="ghost" data-i18n="p2p.copyLink">Копировать ссылку</button>
         </div>
         <p class="hint" id="invsize"></p>
       </div>
       <div id="ansbox">
-        <h2 data-i18n="p2p.answer.title">Guest answer — paste it here</h2>
-        <textarea id="anscode" rows="3" spellcheck="false" data-i18n-ph="p2p.answer.ph" placeholder="Answer code from the guest"></textarea>
-        <button id="doAccept" data-i18n="p2p.answer.btn">Accept answer</button>
+        <h2 data-i18n="p2p.answer.title">Ответ гостя — вставьте сюда</h2>
+        <textarea id="anscode" rows="3" spellcheck="false" data-i18n-ph="p2p.answer.ph" placeholder="Код-ответ от гостя"></textarea>
+        <button id="doAccept" data-i18n="p2p.answer.btn">Принять ответ</button>
       </div>
     </section>
 
     <!-- 3. гость: код-ответ для хозяина -->
     <section id="guestpane" hidden>
-      <p class="state"><span data-i18n="p2p.state">State</span>: <b id="gstate" data-i18n="p2p.state.guest">give the answer code back</b></p>
+      <p class="state"><span data-i18n="p2p.state">Состояние</span>: <b id="gstate" data-i18n="p2p.state.guest">отдайте код-ответ хозяину</b></p>
       <div id="ganswer">
-        <h2 data-i18n="p2p.answer2.title">Your answer code — give it back to the host</h2>
+        <h2 data-i18n="p2p.answer2.title">Ваш код-ответ — отдайте его хозяину</h2>
         <textarea id="gcode" class="code" rows="4" readonly spellcheck="false"></textarea>
         <div class="btns">
-          <button id="copyGuest" data-i18n="p2p.copy">Copy code</button>
-          <button id="copyGuestLink" class="ghost" data-i18n="p2p.copyLink">Copy link</button>
+          <button id="copyGuest" data-i18n="p2p.copy">Копировать код</button>
+          <button id="copyGuestLink" class="ghost" data-i18n="p2p.copyLink">Копировать ссылку</button>
         </div>
         <p class="hint" id="gsize"></p>
-        <p class="hint" data-i18n="p2p.wait.hint">As soon as the host pastes it, the room opens by itself.</p>
+        <p class="hint" data-i18n="p2p.wait.hint">Как только хозяин его вставит, комната откроется сама.</p>
       </div>
-      <p class="hint" id="gquick" hidden data-i18n="p2p.quick.guest">The answer went to the server by itself — nothing to copy. The room opens as soon as the host is in.</p>
+      <p class="hint" id="gquick" hidden data-i18n="p2p.quick.guest">Ответ ушёл на сервер сам — копировать ничего не нужно. Комната откроется, как только хозяин будет на месте.</p>
     </section>
 
     <!-- 4. комната: люди и переписка -->
     <section id="roompane" hidden>
-      <div class="state"><span data-i18n="p2p.state">State</span>: <b id="roomstate" data-i18n="p2p.state.online">connected</b>
+      <div class="state"><span data-i18n="p2p.state">Состояние</span>: <b id="roomstate" data-i18n="p2p.state.online">соединены</b>
         <span class="you" id="whoami"></span></div>
-      <h2 data-i18n="p2p.members">Members</h2>
+      <h2 data-i18n="p2p.members">Участники</h2>
       <ul id="members" class="people"></ul>
-      <h2 data-i18n="p2p.chat.title">Messages</h2>
+      <h2 data-i18n="p2p.chat.title">Сообщения</h2>
       <div id="log" class="log"></div>
       <div class="send">
-        <input id="msg" data-i18n-ph="p2p.chat.ph" placeholder="Message">
-        <button id="send" data-i18n="p2p.chat.send">Send</button>
+        <input id="msg" data-i18n-ph="p2p.chat.ph" placeholder="Сообщение">
+        <button id="send" data-i18n="p2p.chat.send">Отправить</button>
       </div>
 
-      <h2 data-i18n="p2p.files">Files</h2>
+      <h2 data-i18n="p2p.files">Файлы</h2>
       <div class="filepick">
         <select id="ftarget" hidden></select>
         <input id="ffile" type="file">
-        <button id="fsend" data-i18n="p2p.file.send">Send file</button>
+        <button id="fsend" data-i18n="p2p.file.send">Отправить файл</button>
       </div>
-      <p class="hint" data-i18n="p2p.file.hint">The file goes straight from browser to browser in 64 KB pieces: neither side keeps it in memory, so gigabytes pass as a stream. Both tabs must stay open until the end.</p>
+      <p class="hint" data-i18n="p2p.file.hint">Файл идёт напрямую из браузера в браузер кусками по 64 КБ: ни одна сторона не держит его в памяти, поэтому и гигабайты проходят потоком. Оба окна должны быть открыты до конца.</p>
       <ul id="fxfer" class="xfer"></ul>
 
       <div class="btns">
-        <button id="diag" class="ghost" data-i18n="p2p.diag">Connection check</button>
-        <button id="stop" class="ghost" data-i18n="p2p.close">Close</button>
+        <button id="diag" class="ghost" data-i18n="p2p.diag">Проверка связи</button>
+        <button id="stop" class="ghost" data-i18n="p2p.close">Закрыть</button>
       </div>
       <pre id="diagout" class="code" hidden></pre>
     </section>
