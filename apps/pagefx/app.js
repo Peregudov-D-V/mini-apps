@@ -9,26 +9,46 @@
   // Нижний слой — зелёный неон печатной платы (дорожки, площадки, бегущие пульсы):
   // он привязан к странице и прокручивается вместе с ней. Поверх — серый шершавый
   // графит с мелкой паутиной хаотичных трещин. Мышь действует как точка: чешуйки-
-  // обломки в радиусе получают импульс, отлетают вперёд, падают на поверхность,
-  // лежат, потом оживают и притягиваются назад. Обломок летит плоским куском нашей
-  // сетки трещин и сталкивается с непрозрачными блоками страницы (по маске). В полёте
-  // частица не следует за прокруткой. Состояние всех частиц (позиция, скорость, родное
-  // место, состояние) живёт на видеокарте в float-текстурах, физику считает шейдер —
-  // поэтому частиц тысячи.
+  // обломки в радиусе получают импульс в трёх координатах (x, y и скрытая высота),
+  // улетают, падают на поверхность, лежат, потом оживают и по дуге возвращаются
+  // в свой дом. Состояние всех частиц живёт на видеокарте в float-текстурах, физику
+  // считает шейдер — поэтому частиц тысячи.
+  //
+  // Высота h — отдельная координата состояния (в пикселях z; 1 единица высоты = FX.hPx).
+  // На дне h = 0; слой «воды» — от 0 до 1 (у земли и выше сопротивление и скролл
+  // меняются только внутри этого слоя). При разлёте z бывает в десятки единиц.
+  // Скролл для частицы — как течение воды: толкает (в основном по вертикали,
+  // по горизонтали — случайный толчок) тем сильнее, чем выше частица; на высоте 1
+  // зависимость достигает scrollK и выше не растёт, на дне — ноль. Летящая частица
+  // живёт в экранных координатах (скролл её не тащит, только толкает течением),
+  // лежащая — на поле и едет вместе с ним (поле движется под наблюдателем).
+  // Возврат: сразу по дуге к дому, высота стремится к 1; у дома цель высоты падает
+  // до 0 — частица приземляется точно в свой дом.
   var PageFx = window.PageFx = { fps: 0, particles: 0 };
-  // Параметры взрыва (их можно крутить из отладки в углу; «по умолчанию» — FX_DEFAULTS)
+  // Параметры (их можно крутить из отладки в углу; «по умолчанию» — FX_DEFAULTS)
   var FX_DEFAULTS = {
-    burstR: 44,     // радиус точки, CSS px
-    dmg: 1.35,      // урон в центре (по здоровью чешуйки)
-    hpMin: 0.2,     // минимальный запас прочности чешуйки
-    hpMax: 1.1,     // максимальный запас прочности
-    regen: 0.16,    // заживление, ед. здоровья в секунду
-    flyK: 520,      // скорость от избытка урона
-    liftK: 250,     // подъём от избытка урона
-    grav: 1350,     // гравитация, px/с²
-    core: 0.30,     // доля радиуса, где отрыв гарантирован (ядро)
-    pull: 300000,   // притяжение к дому: ускорение = pull / d²
-    fric: 30        // трение у дома (резкое сопротивление), 1/с
+    burstR: 44,      // радиус точки, CSS px
+    dmg: 1.35,       // урон в центре (по здоровью чешуйки)
+    hpMin: 0.2,      // минимальный запас прочности чешуйки
+    hpMax: 1.1,      // максимальный запас прочности
+    regen: 0.16,     // заживление, ед. здоровья в секунду
+    flyK: 520,       // скорость от избытка урона
+    liftK: 600,      // подъём от избытка урона (в пикселях высоты в секунду)
+    grav: 1350,      // гравитация, px/с²
+    core: 0.30,      // доля радиуса, где отрыв гарантирован (ядро)
+    pull: 1200000,   // притяжение к дому: ускорение = pull / d²
+    pullMax: 150,    // потолок ускорения притяжения у дома, px/с²
+    scrollK: 0.5,    // влияние скролла на высоте 1 (и выше)
+    dragGround: 46,  // сопротивление у земли (на дне), 1/с
+    dragAir: 0.8,    // сопротивление на высоте слоя и выше, 1/с
+    riseK: 12,       // скорость подъёма к высоте 1 при возврате, 1/с
+    landR: 16,       // с какого расстояния до дома начинается посадка, px
+    restMin: 0.7,    // сколько лежит на дне, с (мин)
+    restMax: 2.6,    // сколько лежит на дне, с (макс)
+    hPx: 12,         // сколько пикселей высоты в одной единице h (слой «воды»)
+    growK: 0.40,     // насколько частица крупнее на большой высоте (доля)
+    field: 2,        // размер поля — шаг между частицами (и размер чешуйки), px
+    cells: 16        // размер чанка — сторона квадрата в ячейках
   };
   var FX = {};
   for (var fxk in FX_DEFAULTS) if (Object.prototype.hasOwnProperty.call(FX_DEFAULTS, fxk)) FX[fxk] = FX_DEFAULTS[fxk];
@@ -85,22 +105,28 @@
     'float segD(vec2 p, vec2 a, vec2 b){ vec2 pa = p - a, ba = b - a; float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0); return length(pa - ba * h); }'
   ].join('\n');
 
-  // частицы-участки: поверхность разбита на квадраты TILE×TILE px, в каждом 16×16 чешуек (шаг 2 px).
-  // Домашнее место, seed и размер выводятся из номера участка и номера чешуйки — без таблиц на весь экран.
+  // частицы-участки (чанки): поверхность разбита на квадраты (cells × field) px,
+  // в каждом cells×cells чешуек с шагом field px (по умолчанию 16×16, шаг 2 px → 32×32 px).
+  // Домашнее место, seed и размер выводятся из номера чанка и номера чешуйки — без таблиц
+  // на весь экран. field и cells — настройки производительности (FX.field, FX.cells):
+  // крупнее поле → частицы крупнее и их меньше; меньше чанк → меньше чешуек в строке слота.
   var PCOMMON = `
-const float TILE = 32.0;
+uniform int uCells;
+uniform float uField;
 vec2 tileHome(float tx, float ty, int local){
-  float lx = float(local & 15), ly = float(local >> 4);
+  int lx = local % uCells, ly = local / uCells;
+  float cs = float(uCells);
+  float chunk = cs * uField;
   float h1 = h11((tx * 7.13 + ty * 3.71) * 13.7 + float(local) * 1.91);
-  float h2 = h11((tx * 5.31 + ty * 9.17) * 7.3 + float(local) * 2.57);
-  return vec2((tx + (lx + 0.5 + (h1 - 0.5) * 0.88) / 16.0) * TILE,
-              (ty + (ly + 0.5 + (h2 - 0.5) * 0.88) / 16.0) * TILE);
+  float h2 = h11((tx * 5.31 + ty * 9.17) * 7.3 + float(local) *2.57);
+  return vec2((tx + (float(lx) + 0.5 + (h1 - 0.5) * 0.88) / cs) * chunk,
+              (ty + (float(ly) + 0.5 + (h2 - 0.5) * 0.88) / cs) * chunk);
 }
 float tileSeed(float tx, float ty, int local){
   return h11((tx * 11.7 + ty * 17.3) * 1.37 + float(local) * 3.11);
 }
 float tileSize(float seed){
-  return (TILE / 16.0) * (0.80 + 0.30 * fract(seed * 7.7));   // радиус 1.6..2.2 px
+  return uField * (0.80 + 0.30 * fract(seed * 7.7));   // радиус 0.8..1.1 шага поля
 }`;
 
   // паутинная сетка хаотичных трещин: клетки Вороного с искажением, возвращает расстояние до шва
@@ -283,21 +309,24 @@ void main(){
   o = vec4(max(col, 0.0), 1.0);
 }`;
 
-  // ---- физика частиц-участков: только активные тайлы (неактивные строки шейдер сразу выпрыгивает),
-  // два выхода P (x, y, z, состояние) и V (vx, vy, vz, угол)
+  // ---- физика частиц: только активные тайлы (неактивные строки шейдер сразу выпрыгивает).
+  // Три выхода: P — (x, y, z — высота в px, состояние), V — (vx, vy, vz, угол),
+  // H — (здоровье, таймер покоя, 0, 0). Состояния: 0 прилипла, 1 полёт, 2 лежит, 3 возврат.
   var FS_PHYS = `#version 300 es
 precision highp float;
 uniform sampler2D uP;
 uniform sampler2D uV;
+uniform sampler2D uH;
 uniform sampler2D uSlot;   // слот: (tileX, tileY, режим, 0); режим: 0 выкл, 1 активен, 2 удар, 3 новый+удар
 uniform sampler2D uHit;    // слот: (мир.x, мир.y, радиус, урон)
 uniform sampler2D uMask;
 uniform vec2 uRes;         // экран, CSS px
 uniform float uDt, uTime, uScroll, uScrollDelta, uScrollVel;
 uniform float uHpMin, uHpMax, uRegen, uFlyK, uLiftK, uGrav, uCore;
-uniform float uPull, uFric;
+uniform float uPull, uPullMax, uScrollK, uDragGround, uDragAir, uRiseK, uLandR, uRestMin, uRestMax, uHPx;
 layout(location=0) out vec4 oP;
 layout(location=1) out vec4 oV;
+layout(location=2) out vec4 oH;
 ${NOISE}
 ${COMMON}
 ${PCOMMON}
@@ -306,23 +335,30 @@ float maskAt(vec2 q){
   if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return 0.0;
   return texture(uMask, uv).a;   // альфа — всё, во что бьются частицы: блоки, текст, картинки
 }
+// сопротивление среды: у земли (дно) сильнее, на высоте 1 и выше — слабое
+float dragAt(float h01, float dg, float da){
+  return da + (dg - da) * (1.0 - h01) * (1.0 - h01);
+}
 void main(){
   int local = int(gl_FragCoord.x);
   int slot = int(gl_FragCoord.y);
   ivec2 tc = ivec2(local, slot);
   vec4 S = texelFetch(uSlot, ivec2(slot, 0), 0);
   float mode = S.z;
-  if (mode < 0.5) { oP = vec4(0.0); oV = vec4(0.0); return; }   // участок выключен — симуляции нет
+  if (mode < 0.5) { oP = vec4(0.0); oV = vec4(0.0); oH = vec4(0.0); return; }   // участок выключен — симуляции нет
   vec4 P = texelFetch(uP, tc, 0);
   vec4 V = texelFetch(uV, tc, 0);
+  vec4 HH = texelFetch(uH, tc, 0);
   float seed = tileSeed(S.x, S.y, local);
   vec2 homeW = tileHome(S.x, S.y, local);
   vec2 home = vec2(homeW.x, homeW.y - uScroll);
   float hpMax = uHpMin + (uHpMax - uHpMin) * fract(seed * 23.7);
-  if (mode > 2.5) { P = vec4(home.x, home.y, hpMax, 0.0); V = vec4(0.0); }   // новый участок — чистый лист
-  float px = P.x, py = P.y, z = P.z, st = P.w;
+  if (mode > 2.5) { P = vec4(home.x, home.y, 0.0, 0.0); V = vec4(0.0); HH = vec4(hpMax, 0.0, 0.0, 0.0); }   // новый участок — чистый лист
+  float px = P.x, py = P.y, z = max(P.z, 0.0), st = P.w;
   float vx = V.x, vy = V.y, vz = V.z, ang = V.w;
+  float hp = HH.x, rest = HH.y;
   float dt = min(uDt, 0.05);
+  float hx = max(uHPx, 0.001);
   bool hit = mode > 1.5;
   vec4 HIT = texelFetch(uHit, ivec2(slot, 0), 0);
 
@@ -343,18 +379,17 @@ void main(){
         vx = dir.x * kick; vy = dir.y * kick;
         vz = 40.0 + 150.0 * f;
         ang = seed * 6.2831853;
-        z = 0.0; st = 1.0;
+        z = 0.0; st = 1.0; rest = 0.0;
       }
     }
   }
 
   if (st < 0.5) {
-    // Прилипла. z здесь хранит здоровье (0..hpMax), а не высоту.
+    // Прилипла к полю: высота 0, едет вместе с полем; здоровье копится со временем.
     // У каждой чешуйки свой запас прочности: у центра удар сносит все, дальше — только слабые,
     // поэтому край взрыва рваный, а не ровный круг.
-    px = home.x; py = home.y; vx = 0.0; vy = 0.0; vz = 0.0; ang = 0.0;
-    float hp = clamp(z, 0.0, hpMax);
-    hp = min(hpMax, hp + uRegen * dt);               // заживление со временем
+    px = home.x; py = home.y; z = 0.0; vx = 0.0; vy = 0.0; vz = 0.0; ang = 0.0; rest = 0.0;
+    hp = min(hpMax, hp + uRegen * dt);
     if (hit && maskAt(home) < 0.35) {
       vec2 dw = homeW - HIT.xy;                      // удар задан в мировых координатах страницы
       float dist = length(dw);
@@ -366,7 +401,7 @@ void main(){
         if (dist < R * uCore) dmg = max(dmg, hpMax + 0.5);
         hp -= dmg;
         if (hp <= 0.0) {
-          // критический урон: избыток урона превращается в силу отлёта
+          // критический урон: избыток урона превращается в силу отлёта по трём координатам
           float ex = clamp(-hp, 0.0, 1.6);
           vec2 dir = dist > 0.001 ? dw / dist : vec2(1.0, 0.0);
           vec2 tn = vec2(-dir.y, dir.x) * (fract(seed * 7.3) * 2.0 - 1.0);
@@ -375,22 +410,24 @@ void main(){
           vy = dir.y * sp + tn.y * 40.0 * f;
           vz = 15.0 + uLiftK * ex * (0.60 + fract(seed * 3.9) * 0.70);
           ang = seed * 6.2831853;
-          z = 0.0;
+          z = 0.0; hp = 0.0; rest = 0.0;
           st = 1.0;
         }
       }
     }
-    if (st < 0.5) z = max(hp, 0.0);                  // осталась на месте — запоминаем урон
   } else if (st < 1.5) {
-    // в полёте: летит вперёд (вверх) и падает; на экране не следует за прокруткой,
-    // но прокрутка подталкивает его ускорением (тащит вместе с движением страницы)
-    px += vx * dt; py += vy * dt; z += vz * dt; vz -= uGrav * dt;
-    vy -= uScrollVel * 0.65 * dt;
-    // прокрутка вверх/вниз добавляет случайный боковой толчок
+    // полёт: экранные координаты, скролл не тащит — только толкает как течение.
+    // Импульс от скролла зависит от высоты: 0 на дне, до uScrollK на высоте 1 и выше.
+    px += vx * dt; py += vy * dt;
+    z += vz * dt;
+    vz -= uGrav * dt;
+    float hz = clamp(z / hx, 0.0, 1.0);
+    float f = exp(-dragAt(hz, uDragGround, uDragAir) * dt);
+    vx *= f; vy *= f; vz *= f;
+    float sk = uScrollK * hz;
+    vy -= uScrollVel * sk * dt;                     // в основном по вертикали
     float rndL = fract(sin(seed * 513.7 + uTime * 7.13) * 43758.5453);
-    vx += (rndL - 0.5) * abs(uScrollDelta) * 3.0;
-    float dmp = exp(-1.1 * dt);
-    vx *= dmp; vy *= dmp;
+    vx += (rndL - 0.5) * abs(uScrollDelta) * 3.0 * sk;   // случайность по горизонтали
     ang += (fract(seed * 13.7) - 0.5) * 16.0 * dt;
     // левый и правый край монитора — стена; вверх и вниз частица улетает свободно
     if (px < 2.0) { px = 2.0; if (vx < 0.0) { vx = -vx * 0.6; vy *= 0.85; } }
@@ -408,38 +445,50 @@ void main(){
       if (vn < 0.0) { vx -= 1.55 * vn * n.x; vy -= 1.55 * vn * n.y; vx *= 0.78; vy *= 0.78; }
     }
     if (z <= 0.0 && vz < 0.0) {
-      z = -(0.7 + fract(seed * 23.1) * 1.9);   // лежит, пока таймер (отрицательный z) не дойдёт до 0
-      st = 2.0; vx = 0.0; vy = 0.0; vz = 0.0;
+      z = 0.0; st = 2.0; vx = 0.0; vy = 0.0; vz = 0.0;
+      rest = uRestMin + fract(seed * 23.1) * (uRestMax - uRestMin);   // лежит на дне
     }
   } else if (st < 2.5) {
-    // лежит на поверхности перед возвратом — едет вместе с полом (прокруткой)
+    // лежит на поле неподвижно и едет вместе с полем (поле движется под наблюдателем)
     py -= uScrollDelta;
-    z += dt;
-    if (z >= 0.0) { z = 0.0; st = 3.0; vx = 0.0; vy = 0.0; vz = 0.0; }
+    z = 0.0; vx = 0.0; vy = 0.0; vz = 0.0; ang = 0.0;
+    rest -= dt;
+    if (rest <= 0.0) { rest = 0.0; st = 3.0; }
   } else {
-    // ожила и притягивается к родному месту: сила притяжения растёт ближе к дому (∼ 1/d²),
-    // у самого дома — резкое трение, чтобы частица не ушла на орбиту
-    vec2 d = home - vec2(px, py);
-    float dl = length(d);
-    vec2 dir = dl > 0.001 ? d / dl : vec2(0.0);
+    // возврат домой: сразу и по x, и по y (дугой), высота стремится к 1; у дома цель
+    // высоты падает до 0 — последние landR px частица приземляется точно в свой дом.
+    // Притяжение растёт ближе к дому (∼ 1/d²), сопротивление — только по высоте.
+    vec2 d0 = home - vec2(px, py);
+    float dl = length(d0);
+    vec2 dir = dl > 0.001 ? d0 / dl : vec2(0.0);
     float dd = max(dl, 6.0);
-    float acc = min(uPull / (dd * dd), 200000.0);
+    float acc = min(uPull / (dd * dd), uPullMax);
     vx += dir.x * acc * dt; vy += dir.y * acc * dt;
-    float near = smoothstep(16.0, 3.0, dl);
-    float fr = exp(-(0.6 + uFric * near) * dt);
-    vx *= fr; vy *= fr;
+    float zT = clamp(dl / max(uLandR, 1.0), 0.0, 1.0) * hx;
+    z += (zT - z) * (1.0 - exp(-uRiseK * dt));
+    float h2 = clamp(z / hx, 0.0, 1.0);
+    float f2 = exp(-dragAt(h2, uDragGround, uDragAir) * dt);
+    vx *= f2; vy *= f2;
+    float sk2 = uScrollK * h2;
+    vy -= uScrollVel * sk2 * dt;
+    float rndL2 = fract(sin(seed * 513.7 + uTime * 7.13) * 43758.5453);
+    vx += (rndL2 - 0.5) * abs(uScrollDelta) * 3.0 * sk2;
     float spd = length(vec2(vx, vy));
-    if (spd > 2400.0) { vx *= 2400.0 / spd; vy *= 2400.0 / spd; }
+    if (spd > 1400.0) { vx *= 1400.0 / spd; vy *= 1400.0 / spd; }
+    float ox = px, oy = py;
     px += vx * dt; py += vy * dt;
     ang *= exp(-6.0 * dt);
-    z = 0.0;
-    if (dl < 1.5 && spd < 40.0) {
-      px = home.x; py = home.y; st = 0.0; vx = 0.0; vy = 0.0; vz = 0.0; ang = 0.0;
-      z = 0.0;   // вернулась с нулевым здоровьем — дальше оно восстанавливается само
+    // приземление: дом рядом или проскочила его за кадр — садится точно в дом
+    float dl1 = length(home - vec2(px, py));
+    bool passed = dot(vec2(px - ox, py - oy), d0) >= dot(d0, d0) - 0.0001;
+    if (dl1 < 1.5 || passed) {
+      px = home.x; py = home.y; z = 0.0; st = 0.0; vx = 0.0; vy = 0.0; vz = 0.0; ang = 0.0;
+      hp = 0.0; rest = 0.0;   // вернулась с нулевым здоровьем — дальше оно восстанавливается само
     }
   }
   oP = vec4(px, py, z, st);
   oV = vec4(vx, vy, vz, ang);
+  oH = vec4(hp, rest, 0.0, 0.0);
 }`;
   // ---- рисование обломков (инстансы по слотам участков; неактивные и прилипшие выпрыгивают сразу)
   var VS_PART = `#version 300 es
@@ -450,6 +499,7 @@ uniform sampler2D uSlot;
 uniform sampler2D uMask;
 uniform vec2 uRes;
 uniform vec2 uGrid;       // (чешуек в участке, слотов)
+uniform float uHPx, uGrowK;
 out vec2 vLoc;
 out float vSeed;
 out float vZ;
@@ -482,8 +532,10 @@ void main(){
   float z = max(P.z, 0.0);
   float ca = cos(V.w), sa = sin(V.w);
   vec2 r = vec2(l.x * ca - l.y * sa, l.x * sa + l.y * ca);
-  float sz = tileSize(seed) * min(1.12, 1.0 + z * 0.0012);   // кусочки не больше 5 px
-  vec2 sp = vec2(P.x, P.y - z * 0.40) + r * sz;
+  // высота видна размером: на дне обычный, выше — немного крупнее (насыщается)
+  float hu = z / max(uHPx, 0.001);
+  float sz = tileSize(seed) * (1.0 + uGrowK * (hu / (hu + 2.0)));
+  vec2 sp = vec2(P.x, P.y) + r * sz;
   vec2 ndc = vec2(sp.x / uRes.x * 2.0 - 1.0, 1.0 - sp.y / uRes.y * 2.0);
   gl_Position = vec4(ndc, 0.0, 1.0);
   vZ = z; vAng = V.w;
@@ -587,8 +639,10 @@ void main(){
   var FS_STATUS = `#version 300 es
 precision highp float;
 uniform sampler2D uP;
+uniform sampler2D uH;
 uniform sampler2D uSlot;
 uniform float uHpMin, uHpMax;
+uniform int uTPN;          // чешуек в чанке (cells²)
 out vec4 o;
 ${NOISE}
 ${COMMON}
@@ -598,12 +652,14 @@ void main(){
   vec4 S = texelFetch(uSlot, ivec2(slot, 0), 0);
   if (S.z < 0.5) { o = vec4(1.0, 0.0, 0.0, 1.0); return; }
   float done = 1.0;
-  for (int i = 0; i < 256; i++) {
+  for (int i = 0; i < 1024; i++) {
+    if (i >= uTPN) break;
     vec4 P = texelFetch(uP, ivec2(i, slot), 0);
+    vec4 HH = texelFetch(uH, ivec2(i, slot), 0);
     float seed = tileSeed(S.x, S.y, i);
     float hpMax = uHpMin + (uHpMax - uHpMin) * fract(seed * 23.7);
-    if (P.w > 0.5) { done = 0.0; break; }
-    done = min(done, P.z / max(hpMax, 0.001));
+    if (P.w > 0.5) { done = 0.0; break; }      // не прилипла (летит, лежит или возвращается)
+    done = min(done, HH.x / max(hpMax, 0.001));
     if (done < 0.98) break;
   }
   o = vec4(clamp(done, 0.0, 1.0), 0.0, 0.0, 1.0);
@@ -614,12 +670,15 @@ void main(){
 precision highp float;
 uniform sampler2D uP;
 uniform sampler2D uV;
+uniform sampler2D uH;
 layout(location=0) out vec4 oP;
 layout(location=1) out vec4 oV;
+layout(location=2) out vec4 oH;
 void main(){
   ivec2 tc = ivec2(gl_FragCoord.xy);
   oP = texelFetch(uP, tc, 0);
   oV = texelFetch(uV, tc, 0);
+  oH = texelFetch(uH, tc, 0);
 }`;
 
   var FS_BRT = `#version 300 es
@@ -707,11 +766,11 @@ void main(){
 
     var P_PCB = mkProg(VS_FULL, FS_PCB, ['uRes', 'uTime', 'uScroll']);
     var P_SCENE = mkProg(VS_FULL, FS_SCENE, ['uMask', 'uHole', 'uPCB', 'uRes', 'uTime', 'uScroll']);
-    var P_PHYS = mkProg(VS_FULL, FS_PHYS, ['uP', 'uV', 'uSlot', 'uHit', 'uMask', 'uRes', 'uDt', 'uTime', 'uScroll', 'uScrollDelta', 'uScrollVel', 'uHpMin', 'uHpMax', 'uRegen', 'uFlyK', 'uLiftK', 'uGrav', 'uCore', 'uPull', 'uFric'], ['oP', 'oV']);
-    var P_PART = mkProg(VS_PART, FS_PART, ['uP', 'uV', 'uSlot', 'uMask', 'uRes', 'uGrid']);
-    var P_HOLE = mkProg(VS_HOLE, FS_HOLE, ['uP', 'uSlot', 'uMask', 'uRes', 'uScroll', 'uGrid']);
-    var P_STATUS = mkProg(VS_FULL, FS_STATUS, ['uP', 'uSlot', 'uHpMin', 'uHpMax']);
-    var P_COPY = mkProg(VS_FULL, FS_COPY, ['uP', 'uV'], ['oP', 'oV']);
+    var P_PHYS = mkProg(VS_FULL, FS_PHYS, ['uCells', 'uField', 'uP', 'uV', 'uH', 'uSlot', 'uHit', 'uMask', 'uRes', 'uDt', 'uTime', 'uScroll', 'uScrollDelta', 'uScrollVel', 'uHpMin', 'uHpMax', 'uRegen', 'uFlyK', 'uLiftK', 'uGrav', 'uCore', 'uPull', 'uPullMax', 'uScrollK', 'uDragGround', 'uDragAir', 'uRiseK', 'uLandR', 'uRestMin', 'uRestMax', 'uHPx'], ['oP', 'oV', 'oH']);
+    var P_PART = mkProg(VS_PART, FS_PART, ['uCells', 'uField', 'uHPx', 'uGrowK', 'uP', 'uV', 'uSlot', 'uMask', 'uRes', 'uGrid']);
+    var P_HOLE = mkProg(VS_HOLE, FS_HOLE, ['uCells', 'uField', 'uP', 'uSlot', 'uMask', 'uRes', 'uScroll', 'uGrid']);
+    var P_STATUS = mkProg(VS_FULL, FS_STATUS, ['uCells', 'uField', 'uP', 'uH', 'uSlot', 'uHpMin', 'uHpMax', 'uTPN']);
+    var P_COPY = mkProg(VS_FULL, FS_COPY, ['uP', 'uV', 'uH'], ['oP', 'oV', 'oH']);
     var P_BRT = mkProg(VS_FULL, FS_BRT, ['uTex', 'uPx']);
     var P_BLR = mkProg(VS_FULL, FS_BLR, ['uTex', 'uDir']);
     var P_FIN = mkProg(VS_FULL, FS_FIN, ['uScene', 'uBloom', 'uRes', 'uTime']);
@@ -914,14 +973,18 @@ void main(){
     function drop(t) { if (!t) return; try { gl.deleteTexture(t.tex); gl.deleteFramebuffer(t.fbo); } catch (e) {} }
     function dropAll() { drop(PCB); drop(HF); drop(SC); drop(B1); drop(B2); PCB = HF = SC = B1 = B2 = null; }
 
-    // -------------------------------------------------------------- частицы: участки (тайлы) на GPU
-    // Поверхность — процедурные квадраты TILE×TILE px (32×32), в каждом 16×16 = 256 чешуек (шаг 2 px).
-    // Домашние места считаются из номера участка и номера чешуйки — таблиц на весь экран нет, плотность любая.
-    // Симуляция идёт только по активным участкам: нажатие включает участки в невидимом круге и кладёт
-    // удар в hit-таблицу; как только все чешуйки участка прилипли и вылечились до 100% хп — участок
-    // выключается (status-проход + readPixels). Число одновременных участков не ограничено: при нехватке
+    // -------------------------------------------------------------- частицы: чанки на GPU
+    // Поверхность — процедурные квадраты (CELLS×FIELD) px, в каждом CELLS² чешуек с шагом FIELD px
+    // (по умолчанию 16×16 и шаг 2 px — квадрат 32×32 px). FIELD и CELLS — настройки
+    // производительности (FX.field, FX.cells): крупнее поле → частицы крупнее и их меньше;
+    // меньше чанк → меньше чешуек в чанке (короче проверка готовности). При смене любой
+    // из двух буферы состояний пересобираются заново (setGrid).
+    // Домашние места считаются из номера чанка и номера чешуйки — таблиц на весь экран нет.
+    // Симуляция идёт только по активным чанкам: нажатие включает чанки в невидимом круге и кладёт
+    // удар в hit-таблицу; как только все чешуйки чанка прилипли и вылечились до 100% хп — чанк
+    // выключается (status-проход + readPixels). Число одновременных чанков не ограничено: при нехватке
     // слотов ёмкость удваивается (состояния переносятся проходом P_COPY).
-    var TPN = 256, TS = 32;
+    var CELLS = 16, FIELD = 2, TPN = CELLS * CELLS, CHUNK = CELLS * FIELD;
     var CAP = 0, NP = 0;
     var partOn = false;
     var pPair = [null, null], pCur = 0;
@@ -945,19 +1008,20 @@ void main(){
       return tex;
     }
     function makeStatePair(cap) {
-      var p = makeFloatTex(TPN, cap), v = makeFloatTex(TPN, cap);
+      var p = makeFloatTex(TPN, cap), v = makeFloatTex(TPN, cap), h = makeFloatTex(TPN, cap);
       var fbo = gl.createFramebuffer();
       gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, p, 0);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, v, 0);
-      gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT2, gl.TEXTURE_2D, h, 0);
+      gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1, gl.COLOR_ATTACHMENT2]);
       var ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      return { p: p, v: v, fbo: fbo, ok: ok };
+      return { p: p, v: v, h: h, fbo: fbo, ok: ok };
     }
     function dropPair(pr) {
       if (!pr) return;
-      try { gl.deleteTexture(pr.p); gl.deleteTexture(pr.v); gl.deleteFramebuffer(pr.fbo); } catch (e) {}
+      try { gl.deleteTexture(pr.p); gl.deleteTexture(pr.v); gl.deleteTexture(pr.h); gl.deleteFramebuffer(pr.fbo); } catch (e) {}
     }
     function makeSmallFloat(cap) {
       var tex = gl.createTexture();
@@ -984,6 +1048,7 @@ void main(){
         gl.useProgram(P_COPY.p);
         bindT(0, pPair[pCur].p); gl.uniform1i(P_COPY.u.uP, 0);
         bindT(1, pPair[pCur].v); gl.uniform1i(P_COPY.u.uV, 1);
+        bindT(2, pPair[pCur].h); gl.uniform1i(P_COPY.u.uH, 2);
         full();
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       }
@@ -1014,17 +1079,48 @@ void main(){
       gl.bindTexture(gl.TEXTURE_2D, null);
       slotDirty = false;
     }
-    // отладка: прочитать состояние частиц (P) из видеокарты — для проверок в песочнице
+    // отладка: прочитать состояния частиц из видеокарты — для проверок в песочнице
     PageFx.readState = function () {
       if (!partOn || !pPair[pCur]) return null;
-      var buf = new Float32Array(NP * 4);
+      var buf = new Float32Array(NP * 4), bv = new Float32Array(NP * 4), bh = new Float32Array(NP * 4);
       var src = pPair[pCur];
       gl.bindFramebuffer(gl.FRAMEBUFFER, src.fbo);
       gl.readBuffer(gl.COLOR_ATTACHMENT0);
       gl.readPixels(0, 0, TPN, CAP, gl.RGBA, gl.FLOAT, buf);
+      gl.readBuffer(gl.COLOR_ATTACHMENT1);
+      gl.readPixels(0, 0, TPN, CAP, gl.RGBA, gl.FLOAT, bv);
+      gl.readBuffer(gl.COLOR_ATTACHMENT2);
+      gl.readPixels(0, 0, TPN, CAP, gl.RGBA, gl.FLOAT, bh);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      return { p: buf, n: NP, w: TPN, hh: CAP, slots: Array.prototype.slice.call(slotData) };
+      return { p: buf, v: bv, hp: bh, n: NP, w: TPN, hh: CAP, cells: CELLS, field: FIELD, slots: Array.prototype.slice.call(slotData) };
     };
+    // размер поля и чанка (настройки производительности): пересобрать буферы под новую сетку
+    function setGrid(cells, field) {
+      if (cells === CELLS && field === FIELD) return;
+      CELLS = cells; FIELD = field; TPN = CELLS * CELLS; CHUNK = CELLS * FIELD;
+      if (!partOn) return;
+      if (pPair[0]) { dropPair(pPair[0]); dropPair(pPair[1]); pPair = [null, null]; }
+      if (ST) { drop(ST); ST = null; }
+      CAP = 0; NP = 0;
+      slotOf = {}; activeCount = 0; anyActive = false; slotDirty = false; statusTick = 0; lastScrollPx = -1;
+      slotData = null; hitData = null; statusBuf = null;
+      partOn = false;
+      if (extF) {
+        try { if (buildParticles(64)) partOn = true; } catch (e) { partOn = false; }
+      }
+    }
+    PageFx.setGrid = function (cells, field) {
+      var c = Math.max(4, Math.min(32, Math.round(+cells || 16)));
+      var f = Math.max(1, Math.min(16, +(field || 2)));
+      FX.cells = c; FX.field = f;
+      setGrid(c, f);
+    };
+    // FX.field / FX.cells могут поменять прямо из панели (или из кода) — применяем перед кадром
+    function syncGrid() {
+      var c = Math.max(4, Math.min(32, Math.round(+FX.cells || 16)));
+      var f = Math.max(1, Math.min(16, +FX.field || 2));
+      if (c !== CELLS || f !== FIELD) setGrid(c, f);
+    }
     PageFx.slotDebug = function () {
       return { capacity: CAP, active: activeCount, slots: Array.prototype.slice.call(slotData || []), status: Array.prototype.slice.call(statusBuf || []) };
     };
@@ -1064,18 +1160,18 @@ void main(){
       var pw = (power === undefined ? 1 : power);
       var R = Math.max(6, FX.burstR * pw);
       var wx = x, wy = y + scroll;
-      var maxTx = Math.max(0, Math.ceil(vw / TS) - 1);
-      var maxTy = Math.max(0, Math.ceil(worldH / TS) - 1);
-      var tx0 = Math.max(0, Math.floor((wx - R) / TS));
-      var tx1 = Math.min(maxTx, Math.floor((wx + R) / TS));
-      var ty0 = Math.max(0, Math.floor((wy - R) / TS));
-      var ty1 = Math.min(maxTy, Math.floor((wy + R) / TS));
+      var maxTx = Math.max(0, Math.ceil(vw / CHUNK) - 1);
+      var maxTy = Math.max(0, Math.ceil(worldH / CHUNK) - 1);
+      var tx0 = Math.max(0, Math.floor((wx - R) / CHUNK));
+      var tx1 = Math.min(maxTx, Math.floor((wx + R) / CHUNK));
+      var ty0 = Math.max(0, Math.floor((wy - R) / CHUNK));
+      var ty1 = Math.min(maxTy, Math.floor((wy + R) / CHUNK));
       var tiles = [];
       for (var ty = ty0; ty <= ty1; ty++) {
         for (var tx = tx0; tx <= tx1; tx++) {
-          var x0 = tx * TS, y0 = ty * TS;
-          var nx = wx < x0 ? x0 : (wx > x0 + TS ? x0 + TS : wx);
-          var ny = wy < y0 ? y0 : (wy > y0 + TS ? y0 + TS : wy);
+          var x0 = tx * CHUNK, y0 = ty * CHUNK;
+          var nx = wx < x0 ? x0 : (wx > x0 + CHUNK ? x0 + CHUNK : wx);
+          var ny = wy < y0 ? y0 : (wy > y0 + CHUNK ? y0 + CHUNK : wy);
           var ddx = wx - nx, ddy = wy - ny;
           if (ddx * ddx + ddy * ddy > R * R) continue;
           var key = tx + ',' + ty;
@@ -1133,11 +1229,13 @@ void main(){
       var scrollPx = window.scrollY || window.pageYOffset || 0;
       var scrollH = Math.max(document.documentElement.scrollHeight || vh, vh);
 
-      // прокрутка: дельта и скорость (нужны физике: ускорение частиц и «пол» для лежащих)
+      // прокрутка: дельта и скорость (нужны физике: толчок течением и «дно» для лежащих)
       var scrollDelta = lastScrollPx < 0 ? 0 : scrollPx - lastScrollPx;
       lastScrollPx = scrollPx;
       var scrollVel = dt > 0 ? Math.max(-4000, Math.min(4000, scrollDelta / dt)) : 0;
 
+      // размер поля / чанка поменяли в панели — пересобрать сетку частиц
+      syncGrid();
       // маска — здесь же, перед отрисовкой: не отстаёт от прокрутки
       maskSync(scrollPx);
       if (slotDirty) uploadSlots();
@@ -1158,6 +1256,9 @@ void main(){
         bindT(2, slotTex); gl.uniform1i(P_PHYS.u.uSlot, 2);
         bindT(3, hitTex); gl.uniform1i(P_PHYS.u.uHit, 3);
         bindT(4, maskTex); gl.uniform1i(P_PHYS.u.uMask, 4);
+        bindT(5, src.h); gl.uniform1i(P_PHYS.u.uH, 5);
+        gl.uniform1i(P_PHYS.u.uCells, CELLS);
+        gl.uniform1f(P_PHYS.u.uField, FIELD);
         gl.uniform2f(P_PHYS.u.uRes, vw, vh);
         gl.uniform1f(P_PHYS.u.uDt, dt);
         gl.uniform1f(P_PHYS.u.uTime, tm);
@@ -1172,7 +1273,15 @@ void main(){
         gl.uniform1f(P_PHYS.u.uGrav, FX.grav);
         gl.uniform1f(P_PHYS.u.uCore, FX.core);
         gl.uniform1f(P_PHYS.u.uPull, FX.pull);
-        gl.uniform1f(P_PHYS.u.uFric, FX.fric);
+        gl.uniform1f(P_PHYS.u.uPullMax, FX.pullMax);
+        gl.uniform1f(P_PHYS.u.uScrollK, FX.scrollK);
+        gl.uniform1f(P_PHYS.u.uDragGround, FX.dragGround);
+        gl.uniform1f(P_PHYS.u.uDragAir, FX.dragAir);
+        gl.uniform1f(P_PHYS.u.uRiseK, FX.riseK);
+        gl.uniform1f(P_PHYS.u.uLandR, FX.landR);
+        gl.uniform1f(P_PHYS.u.uRestMin, FX.restMin);
+        gl.uniform1f(P_PHYS.u.uRestMax, FX.restMax);
+        gl.uniform1f(P_PHYS.u.uHPx, FX.hPx);
         full();
         pCur = 1 - pCur;
         // удар отработал один кадр — снимаем флаги (2/3 → 1)
@@ -1190,8 +1299,12 @@ void main(){
           gl.useProgram(P_STATUS.p);
           bindT(0, pPair[pCur].p); gl.uniform1i(P_STATUS.u.uP, 0);
           bindT(1, slotTex); gl.uniform1i(P_STATUS.u.uSlot, 1);
+          bindT(2, pPair[pCur].h); gl.uniform1i(P_STATUS.u.uH, 2);
           gl.uniform1f(P_STATUS.u.uHpMin, FX.hpMin);
           gl.uniform1f(P_STATUS.u.uHpMax, FX.hpMax);
+          gl.uniform1i(P_STATUS.u.uCells, CELLS);
+          gl.uniform1f(P_STATUS.u.uField, FIELD);
+          gl.uniform1i(P_STATUS.u.uTPN, TPN);
           full();
           gl.readPixels(0, 0, usedRows, 1, gl.RGBA, gl.UNSIGNED_BYTE, statusBuf);
           gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -1222,6 +1335,8 @@ void main(){
         bindT(0, pPair[pCur].p); gl.uniform1i(P_HOLE.u.uP, 0);
         bindT(1, slotTex); gl.uniform1i(P_HOLE.u.uSlot, 1);
         bindT(2, maskTex); gl.uniform1i(P_HOLE.u.uMask, 2);
+        gl.uniform1i(P_HOLE.u.uCells, CELLS);
+        gl.uniform1f(P_HOLE.u.uField, FIELD);
         gl.uniform2f(P_HOLE.u.uRes, vw, vh);
         gl.uniform1f(P_HOLE.u.uScroll, scrollPx);
         gl.uniform2f(P_HOLE.u.uGrid, TPN, usedRows);
@@ -1263,6 +1378,10 @@ void main(){
         bindT(1, pPair[pCur].v); gl.uniform1i(P_PART.u.uV, 1);
         bindT(2, slotTex); gl.uniform1i(P_PART.u.uSlot, 2);
         bindT(3, maskTex); gl.uniform1i(P_PART.u.uMask, 3);
+        gl.uniform1i(P_PART.u.uCells, CELLS);
+        gl.uniform1f(P_PART.u.uField, FIELD);
+        gl.uniform1f(P_PART.u.uHPx, FX.hPx);
+        gl.uniform1f(P_PART.u.uGrowK, FX.growK);
         gl.uniform2f(P_PART.u.uRes, vw, vh);
         gl.uniform2f(P_PART.u.uGrid, TPN, usedRows);
         gl.enable(gl.BLEND);
@@ -1375,7 +1494,7 @@ void main(){
   }
 })();
 
-// ---------------------------------------------------------------- отладка в углу: fps фона и параметры взрыва
+// ---------------------------------------------------------------- отладка в углу: fps фона и параметры фона
   // Кнопка-значок и поля есть только на странице мини-приложения (на главной кнопка
   // отладки своя — только fps движка, полей фона там нет). Поля пишут в PageFx.params,
   // «По умолчанию» возвращает значения PageFx.defaults.
@@ -1396,7 +1515,9 @@ void main(){
   function dbgUpdate() { if (dbgB) dbgB.textContent = fpsText(bgFps()); }
   var fxFields = [['fxR', 'burstR'], ['fxDmg', 'dmg'], ['fxHpMin', 'hpMin'], ['fxHpMax', 'hpMax'],
     ['fxRegen', 'regen'], ['fxFlyK', 'flyK'], ['fxLiftK', 'liftK'], ['fxGrav', 'grav'], ['fxCore', 'core'],
-    ['fxPull', 'pull'], ['fxFric', 'fric']];
+    ['fxPull', 'pull'], ['fxPullMax', 'pullMax'], ['fxScrollK', 'scrollK'], ['fxDragG', 'dragGround'],
+    ['fxDragA', 'dragAir'], ['fxRiseK', 'riseK'], ['fxLandR', 'landR'], ['fxRestMin', 'restMin'],
+    ['fxRestMax', 'restMax'], ['fxHPx', 'hPx'], ['fxGrowK', 'growK'], ['fxField', 'field'], ['fxCells', 'cells']];
   function fxParams() { try { return window.PageFx && window.PageFx.params; } catch (e) { return null; } }
   function fxFill() {
     var p = fxParams(); if (!p) return;

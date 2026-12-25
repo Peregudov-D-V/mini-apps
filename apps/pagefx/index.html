@@ -42,10 +42,23 @@
   <div class="row"><label for="fxGrav" data-i18n="pagefx.debug.gravity">Gravity</label><input class="dbgnum" id="fxGrav" type="number" step="50" min="0"></div>
   <div class="row"><label for="fxCore" data-i18n="pagefx.debug.core">Core</label><input class="dbgnum" id="fxCore" type="number" step="0.05" min="0" max="1"></div>
   <div class="row"><label for="fxPull" data-i18n="pagefx.debug.pull">Attraction</label><input class="dbgnum" id="fxPull" type="number" step="10000" min="0"></div>
-  <div class="row"><label for="fxFric" data-i18n="pagefx.debug.fric">Friction</label><input class="dbgnum" id="fxFric" type="number" step="1" min="0"></div>
+  <div class="row"><label for="fxPullMax" data-i18n="pagefx.debug.pullMax">Pull cap</label><input class="dbgnum" id="fxPullMax" type="number" step="100" min="0"></div>
+  <div class="dbgsep"></div>
+  <div class="row"><label for="fxScrollK" data-i18n="pagefx.debug.scroll">Scroll</label><input class="dbgnum" id="fxScrollK" type="number" step="0.05" min="0"></div>
+  <div class="row"><label for="fxDragG" data-i18n="pagefx.debug.dragGround">Drag (ground)</label><input class="dbgnum" id="fxDragG" type="number" step="0.5" min="0"></div>
+  <div class="row"><label for="fxDragA" data-i18n="pagefx.debug.dragAir">Drag (air)</label><input class="dbgnum" id="fxDragA" type="number" step="0.1" min="0"></div>
+  <div class="row"><label for="fxRiseK" data-i18n="pagefx.debug.rise">Rise</label><input class="dbgnum" id="fxRiseK" type="number" step="0.5" min="0"></div>
+  <div class="row"><label for="fxLandR" data-i18n="pagefx.debug.landing">Landing</label><input class="dbgnum" id="fxLandR" type="number" step="2" min="1"></div>
+  <div class="row"><span data-i18n="pagefx.debug.rest">Rest</span><span class="dbgtwo"><input class="dbgnum" id="fxRestMin" type="number" step="0.1" min="0" aria-label="Rest min"><b>–</b><input class="dbgnum" id="fxRestMax" type="number" step="0.1" min="0" aria-label="Rest max"></span></div>
+  <div class="dbgsep"></div>
+  <div class="row"><label for="fxHPx" data-i18n="pagefx.debug.height">Height unit</label><input class="dbgnum" id="fxHPx" type="number" step="1" min="0.5"></div>
+  <div class="row"><label for="fxGrowK" data-i18n="pagefx.debug.grow">Size growth</label><input class="dbgnum" id="fxGrowK" type="number" step="0.05" min="0"></div>
+  <div class="dbgsep"></div>
+  <div class="row"><label for="fxField" data-i18n="pagefx.debug.field">Field, px</label><input class="dbgnum" id="fxField" type="number" step="0.5" min="1" max="16"></div>
+  <div class="row"><label for="fxCells" data-i18n="pagefx.debug.chunk">Chunk, cells</label><input class="dbgnum" id="fxCells" type="number" step="1" min="4" max="32"></div>
   <button class="dbgreset" id="fxreset" type="button" data-i18n="pagefx.debug.reset">Defaults</button>
 </div>
 
-<script src="app.js?v=1.0.2"></script>
+<script src="app.js?v=1.1.0"></script>
 </body>
 </html>

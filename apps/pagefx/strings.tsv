@@ -13,5 +13,15 @@ pagefx.debug.lift	Lift	Подъём
 pagefx.debug.gravity	Gravity	Гравитация
 pagefx.debug.core	Core	Ядро
 pagefx.debug.pull	Attraction	Притяжение
-pagefx.debug.fric	Friction	Трение
+pagefx.debug.pullMax	Pull cap	Предел притяж.
+pagefx.debug.scroll	Scroll	Скролл
+pagefx.debug.dragGround	Drag (ground)	Сопр. (земля)
+pagefx.debug.dragAir	Drag (air)	Сопр. (верх)
+pagefx.debug.rise	Rise	Подъём
+pagefx.debug.landing	Landing	Посадка
+pagefx.debug.rest	Rest	Покой
+pagefx.debug.height	Height unit	Высота 1
+pagefx.debug.grow	Size growth	Рост размера
+pagefx.debug.field	Field, px	Поле, px
+pagefx.debug.chunk	Chunk, cells	Чанк, ячеек
 pagefx.debug.reset	Defaults	По умолчанию
