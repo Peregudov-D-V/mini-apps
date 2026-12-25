@@ -54,6 +54,12 @@ body{
 .bar{display:flex;align-items:center;gap:10px;margin-bottom:2px}
 h1{margin:0;font-size:17px;font-weight:600;flex:1;min-width:0;letter-spacing:.04em}
 
+/* вводный абзац и ссылка на раздел о разработке: текст для человека и для поисковика;
+   в рамке-вставке на главной (embed) их нет */
+.lead{margin:0;color:var(--dim);font-size:12.5px;line-height:1.55;max-width:100ch}
+.lead-more{margin:0;font-size:12.5px}
+.lead-more a{color:var(--cyan)}
+
 /* ---------- рамка вокруг вывода шейдера ---------- */
 
 .frame{
@@ -495,6 +501,7 @@ html.embed, html.embed body{background:transparent}
 html.embed body{padding:0}
 html.embed .wrap{max-width:none;margin:0;gap:0}
 html.embed .bar, html.embed .frame-top, html.embed .gpu-line, html.embed .scene-line,
+html.embed .lead, html.embed .lead-more,
 html.embed .panel, html.embed .tex-panel, html.embed .touch, html.embed .dbg,
 html.embed .corner, html.embed .overlay, html.embed .uibar, html.embed .uifoot,
 html.embed [data-ui="foot"]{display:none!important}

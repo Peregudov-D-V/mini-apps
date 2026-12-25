@@ -5,7 +5,10 @@
 <!-- вставка на другую страницу (?embed=1): класс ставим сразу, чтобы рамки страницы не мелькали до запуска -->
 <script>if (/[?&]embed=1/.test(location.search)) document.documentElement.className += ' embed';</script>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title data-i18n="game-engine.title">Игровой движок — Мини-приложения</title>
+<title data-i18n="game-engine.title">Графический движок для браузера на WebGPU — Мини-приложения</title>
+<meta name="description" content="Графический движок для браузера на WebGPU: трассировка лучей в шейдерах WGSL, аналитические формы, полигональные модели с деревом BVH, четыре прохода отрисовки. Автор — Перегудов Дмитрий Владимирович.">
+<meta name="author" content="Перегудов Дмитрий Владимирович">
+<link rel="canonical" href="https://peregudov-d-v.github.io/mini-apps/apps/game-engine/">
 <meta name="theme-color" content="#070d18">
 <link rel="icon" href="icon.png">
 <link rel="apple-touch-icon" href="icon.png">
@@ -21,6 +24,9 @@
     <!-- шапка шаблона: логотип (на главную), тема, язык, аккаунт (рисует /ui/ui.js) -->
     <div class="uibar" data-ui="bar"></div>
   </header>
+
+  <p class="lead" data-i18n="game-engine.lead">Графический движок для браузера на WebGPU, написанный с нуля: трассировка лучей в шейдерах WGSL, аналитические формы и полигональные модели с деревом BVH, четыре прохода отрисовки. Автор — Перегудов Дмитрий Владимирович.</p>
+  <p class="lead-more"><a href="/engine/" data-i18n="game-engine.about">Как устроена разработка графического движка — подробно</a></p>
 
   <div class="frame">
     <div class="frame-top">

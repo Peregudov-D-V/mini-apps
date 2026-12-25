@@ -1,6 +1,8 @@
 key	en	ru
-game-engine.title	Game engine — Mini Apps	Игровой движок — Мини-приложения
+game-engine.title	Browser graphics engine on WebGPU — Mini Apps	Графический движок для браузера на WebGPU — Мини-приложения
 game-engine.name	Game engine	Игровой движок
+game-engine.lead	A browser graphics engine written from scratch on WebGPU: real-time ray tracing in WGSL shaders, analytic shapes and polygonal models with a BVH tree, four render passes. Author — Dmitry Peregudov.	Графический движок для браузера на WebGPU, написанный с нуля: трассировка лучей в шейдерах WGSL, аналитические формы и полигональные модели с деревом BVH, четыре прохода отрисовки. Автор — Перегудов Дмитрий Владимирович.
+game-engine.about	How the browser graphics engine is built — in detail	Как устроена разработка графического движка — подробно
 game-engine.scene	Scene	Сцена
 game-engine.sceneNote	a scene brings its own objects, environment and camera	сцена приносит свои объекты, окружение и камеру
 game-engine.sceneDemo	test bench	стенд
