@@ -16,6 +16,8 @@ pagefx.debug.gravity	Gravity	Гравитация
 pagefx.debug.core	Core	Ядро
 pagefx.debug.pull	Attraction	Притяжение
 pagefx.debug.pullMax	Pull cap	Предел притяж.
+pagefx.debug.farR	Far radius, px	Дальний радиус, px
+pagefx.debug.farV	Return speed, px/s	Скорость возврата, px/с
 pagefx.debug.scroll	Scroll	Скролл
 pagefx.debug.dragGround	Drag (ground)	Сопр. (земля)
 pagefx.debug.dragAir	Drag (air)	Сопр. (верх)

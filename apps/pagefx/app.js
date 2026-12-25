@@ -23,7 +23,8 @@
   // живёт в экранных координатах (скролл её не тащит, только толкает течением),
   // лежащая — на поле и едет вместе с ним (поле движется под наблюдателем).
   // Возврат: сразу по дуге к дому, высота стремится к 1; у дома цель высоты падает
-  // до 0 — частица приземляется точно в свой дом.
+  // до 0 — частица приземляется точно в свой дом. Далеко от дома (d > farR) — постоянная
+  // скорость farV к дому; вблизи — притяжение pull/d² (с потолком pullMax) и сопротивление.
   var PageFx = window.PageFx = { fps: 0, particles: 0, gpuMs: -1, gpuPct: -1, bakes: 0 };
   // Параметры (их можно крутить из отладки в углу; «по умолчанию» — FX_DEFAULTS)
   var FX_DEFAULTS = {
@@ -36,8 +37,10 @@
     liftK: 600,      // подъём от избытка урона (в пикселях высоты в секунду)
     grav: 1350,      // гравитация, px/с²
     core: 0.30,      // доля радиуса, где отрыв гарантирован (ядро)
-    pull: 1200000,   // притяжение к дому: ускорение = pull / d²
+    pull: 1200000,   // притяжение к дому вблизи: ускорение = pull / d²
     pullMax: 150,    // потолок ускорения притяжения у дома, px/с²
+    farR: 110,       // дальше этого расстояния до дома — не притяжение, а постоянная скорость, px
+    farV: 350,       // постоянная скорость возврата издалека, px/с
     scrollK: 0.5,    // влияние скролла на высоте 1 (и выше)
     dragGround: 46,  // сопротивление у земли (на дне), 1/с
     dragAir: 0.8,    // сопротивление на высоте слоя и выше, 1/с
@@ -338,7 +341,7 @@ uniform sampler2D uMask;
 uniform vec2 uRes;         // экран, CSS px
 uniform float uDt, uTime, uScroll, uScrollDelta, uScrollVel;
 uniform float uHpMin, uHpMax, uRegen, uFlyK, uLiftK, uGrav, uCore;
-uniform float uPull, uPullMax, uScrollK, uDragGround, uDragAir, uRiseK, uLandR, uRestMin, uRestMax, uHPx;
+uniform float uPull, uPullMax, uScrollK, uDragGround, uDragAir, uRiseK, uLandR, uRestMin, uRestMax, uHPx, uFarR, uFarV;
 layout(location=0) out vec4 oP;
 layout(location=1) out vec4 oV;
 layout(location=2) out vec4 oH;
@@ -478,24 +481,31 @@ void main(){
   } else {
     // возврат домой: сразу и по x, и по y (дугой), высота стремится к 1; у дома цель
     // высоты падает до 0 — последние landR px частица приземляется точно в свой дом.
-    // Притяжение растёт ближе к дому (∼ 1/d²), сопротивление — только по высоте.
+    // Далеко от дома (dl > farR) — без притяжения 1/d²: постоянная скорость farV к дому;
+    // рядом с домом — притяжение (растёт к дому, с потолком pullMax), сопротивление и течение.
     vec2 d0 = home - vec2(px, py);
     float dl = length(d0);
     vec2 dir = dl > 0.001 ? d0 / dl : vec2(0.0);
-    float dd = max(dl, 6.0);
-    float acc = min(uPull / (dd * dd), uPullMax);
-    vx += dir.x * acc * dt; vy += dir.y * acc * dt;
     float zT = clamp(dl / max(uLandR, 1.0), 0.0, 1.0) * hx;
     z += (zT - z) * (1.0 - exp(-uRiseK * dt));
-    float h2 = clamp(z / hx, 0.0, 1.0);
-    float f2 = exp(-dragAt(h2, uDragGround, uDragAir) * dt);
-    vx *= f2; vy *= f2;
-    float sk2 = uScrollK * h2;
-    vy -= uScrollVel * sk2 * dt;
-    float rndL2 = fract(sin(seed * 513.7 + uTime * 7.13) * 43758.5453);
-    vx += (rndL2 - 0.5) * abs(uScrollDelta) * 3.0 * sk2;
-    float spd = length(vec2(vx, vy));
-    if (spd > 1400.0) { vx *= 1400.0 / spd; vy *= 1400.0 / spd; }
+    if (dl > uFarR) {
+      // далёкая частица: просто постоянная скорость к дому (никаких acc/drag/скролла)
+      vx = dir.x * uFarV; vy = dir.y * uFarV;
+    } else {
+      // близко к дому: притяжение растёт к дому (∼ 1/d², с потолком), сопротивление — по высоте
+      float dd = max(dl, 6.0);
+      float acc = min(uPull / (dd * dd), uPullMax);
+      vx += dir.x * acc * dt; vy += dir.y * acc * dt;
+      float h2 = clamp(z / hx, 0.0, 1.0);
+      float f2 = exp(-dragAt(h2, uDragGround, uDragAir) * dt);
+      vx *= f2; vy *= f2;
+      float sk2 = uScrollK * h2;
+      vy -= uScrollVel * sk2 * dt;
+      float rndL2 = fract(sin(seed * 513.7 + uTime * 7.13) * 43758.5453);
+      vx += (rndL2 - 0.5) * abs(uScrollDelta) * 3.0 * sk2;
+      float spd = length(vec2(vx, vy));
+      if (spd > 1400.0) { vx *= 1400.0 / spd; vy *= 1400.0 / spd; }
+    }
     float ox = px, oy = py;
     px += vx * dt; py += vy * dt;
     ang *= exp(-6.0 * dt);
@@ -795,7 +805,7 @@ void main(){
     var P_PCB = mkProg(VS_FULL, FS_PCB, ['uRes', 'uTime', 'uScroll']);
     var P_BAKE = mkProg(VS_FULL, FS_BAKE, []);
     var P_SCENE = mkProg(VS_FULL, FS_SCENE, ['uHole', 'uPCB', 'uGraph', 'uRes', 'uScroll']);
-    var P_PHYS = mkProg(VS_FULL, FS_PHYS, ['uCells', 'uField', 'uP', 'uV', 'uH', 'uSlot', 'uHit', 'uMask', 'uRes', 'uDt', 'uTime', 'uScroll', 'uScrollDelta', 'uScrollVel', 'uHpMin', 'uHpMax', 'uRegen', 'uFlyK', 'uLiftK', 'uGrav', 'uCore', 'uPull', 'uPullMax', 'uScrollK', 'uDragGround', 'uDragAir', 'uRiseK', 'uLandR', 'uRestMin', 'uRestMax', 'uHPx'], ['oP', 'oV', 'oH']);
+    var P_PHYS = mkProg(VS_FULL, FS_PHYS, ['uCells', 'uField', 'uP', 'uV', 'uH', 'uSlot', 'uHit', 'uMask', 'uRes', 'uDt', 'uTime', 'uScroll', 'uScrollDelta', 'uScrollVel', 'uHpMin', 'uHpMax', 'uRegen', 'uFlyK', 'uLiftK', 'uGrav', 'uCore', 'uPull', 'uPullMax', 'uScrollK', 'uDragGround', 'uDragAir', 'uRiseK', 'uLandR', 'uRestMin', 'uRestMax', 'uHPx', 'uFarR', 'uFarV'], ['oP', 'oV', 'oH']);
     var P_PART = mkProg(VS_PART, FS_PART, ['uCells', 'uField', 'uHPx', 'uGrowK', 'uP', 'uV', 'uSlot', 'uMask', 'uRes', 'uGrid']);
     var P_HOLE = mkProg(VS_HOLE, FS_HOLE, ['uCells', 'uField', 'uP', 'uSlot', 'uMask', 'uRes', 'uScroll', 'uGrid']);
     var P_STATUS = mkProg(VS_FULL, FS_STATUS, ['uCells', 'uField', 'uP', 'uH', 'uSlot', 'uMask', 'uRes', 'uHpMin', 'uHpMax', 'uTPN']);
@@ -1406,6 +1416,8 @@ void main(){
         gl.uniform1f(P_PHYS.u.uRestMin, FX.restMin);
         gl.uniform1f(P_PHYS.u.uRestMax, FX.restMax);
         gl.uniform1f(P_PHYS.u.uHPx, FX.hPx);
+        gl.uniform1f(P_PHYS.u.uFarR, FX.farR);
+        gl.uniform1f(P_PHYS.u.uFarV, FX.farV);
         full();
         pCur = 1 - pCur;
         // удар отработал один кадр — снимаем флаги (2/3 → 1)
@@ -1649,7 +1661,7 @@ void main(){
   function dbgUpdate() { if (dbgB) dbgB.textContent = fpsText(bgFps()); if (dbgG) dbgG.textContent = gpuText(); }
   var fxFields = [['fxR', 'burstR'], ['fxDmg', 'dmg'], ['fxHpMin', 'hpMin'], ['fxHpMax', 'hpMax'],
     ['fxRegen', 'regen'], ['fxFlyK', 'flyK'], ['fxLiftK', 'liftK'], ['fxGrav', 'grav'], ['fxCore', 'core'],
-    ['fxPull', 'pull'], ['fxPullMax', 'pullMax'], ['fxScrollK', 'scrollK'], ['fxDragG', 'dragGround'],
+    ['fxPull', 'pull'], ['fxPullMax', 'pullMax'], ['fxFarR', 'farR'], ['fxFarV', 'farV'], ['fxScrollK', 'scrollK'], ['fxDragG', 'dragGround'],
     ['fxDragA', 'dragAir'], ['fxRiseK', 'riseK'], ['fxLandR', 'landR'], ['fxRestMin', 'restMin'],
     ['fxRestMax', 'restMax'], ['fxHPx', 'hPx'], ['fxGrowK', 'growK'], ['fxField', 'field'], ['fxCells', 'cells'],
     ['fxLoad', 'load']];
