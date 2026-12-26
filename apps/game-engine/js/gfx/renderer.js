@@ -31,7 +31,7 @@
   // wire_merge.wgsl, blit.wgsl (сборка на экран)
   var TIMING_STAGES = ['sky', 'raster', 'rasterEdge', 'gbuf', 'shadow', 'light',
     'wireRound', 'wirePoly', 'wireBox', 'wireMerge', 'present',
-    'v2geom', 'v2mat', 'v2refl', 'v2mod', 'v2aa'];
+    'v2geom', 'v2mat', 'v2refl', 'v2mod'];
   // шейдеры граней шага 1: геометрия, тени, свет
   var FACE_URLS = {
     gbuf: './shaders/gbuf.wgsl',
@@ -227,7 +227,6 @@
     this.texNormal = null; this.viewNormal = null;
     this.texShadow = null; this.viewShadow = null;
     this.texDyn = null; this.viewDyn = null;       // faces: освещённый цвет + маска неба (light.wgsl)
-    this.texAA = null; this.viewAA = null;         // faces после сглаживания (v2_aa.wgsl)
     this.texTDyn = null; this.viewTDyn = null;     // расстояние до поверхности (gbuf.wgsl)
     // рёбра: итоговый слой и текстуры компонентов
     this.texWireDyn = null; this.viewWireDyn = null;
@@ -266,17 +265,8 @@
     this.bgSky = null;
     this.skyBaking = false;
 
-    // сглаживание граней перед сборкой кадра (shaders/v2_aa.wgsl): пайплайн
-    // собирается по рубильнику v2AA, выключенный шейдер не компилируется
-    this.v2AA = false;
-    this.aaPipeline = null; this.aaBGL = null; this.aaLayout = null;
-    this.aaBaking = false; this.aaFailed = false;
-    this.aaDone = false;      // сглаживание прошло в этом кадре — сборка читает его результат
-    this.facesFresh = false;  // грани нарисованы в этом кадре — есть что сглаживать
-
-    // группы привязок: сборка кадра — обычного слоя граней и сглаженного
+    // группы привязок: сборка кадра
     this.bgPresentDyn = null;
-    this.bgPresentAA = null;
     // проходы граней — три пайплайна (gbuf/shadow/light), собираются вместе
     this.facePipes = null;         // { gbuf, shadow, light } или null
     this.faceFailed = false;
@@ -310,8 +300,7 @@
                   wireBox: { state: 'idle', ms: 0 }, wireMerge: { state: 'idle', ms: 0 },
                   v2geom: { state: 'idle', ms: 0 }, v2mat: { state: 'idle', ms: 0 },
                   v2shadow: { state: 'idle', ms: 0 }, v2refl: { state: 'idle', ms: 0 },
-                  v2light: { state: 'idle', ms: 0 }, v2mod: { state: 'idle', ms: 0 },
-                  v2aa: { state: 'idle', ms: 0 } };
+                  v2light: { state: 'idle', ms: 0 }, v2mod: { state: 'idle', ms: 0 } };
     this.onBake = null;
 
     // ---- движок v2 (2.0): варианты шейдеров по ёмкостям, пул, переключение ----
@@ -1251,7 +1240,7 @@
   // оно владеет всем, что здесь нарисовано.
   Renderer.prototype.dispose = function () {
     var tex = [this.texAlbedo, this.texNormal, this.texShadow,
-      this.texDyn, this.texAA, this.texTDyn, this.texWireDyn, this.texTWireDyn,
+      this.texDyn, this.texTDyn, this.texWireDyn, this.texTWireDyn,
       this.texRastAlbedo, this.texRastNormal, this.texRastZ, this.texRastDepth,
       this.texRastObjId, this.texRastMatId,
       this.texRastColor, this.texRastColorZ];
@@ -1270,7 +1259,6 @@
     this.texRastColor = null; this.viewRastColor = null;
     this.texRastColorZ = null; this.viewRastColorZ = null;
     this.texDyn = null; this.viewDyn = null;
-    this.texAA = null; this.viewAA = null;
     this.texTDyn = null; this.viewTDyn = null;
     this.texWireDyn = null; this.viewWireDyn = null;
     this.texTWireDyn = null; this.viewTWireDyn = null;
@@ -1293,10 +1281,7 @@
     this.pvBuf = null; this.pvSize = 0;
     if (this.skyTex) { try { this.skyTex.destroy(); } catch (e) {} }
     this.skyTex = null; this.skyView = null; this.bgSky = null;
-    this.bgPresentDyn = null; this.bgPresentAA = null;
-    this.aaPipeline = null; this.aaBGL = null; this.aaLayout = null;
-    this.aaBaking = false; this.aaFailed = false; this.aaDone = false;
-    this.facesFresh = false;
+    this.bgPresentDyn = null;
     this.facePipes = null; this.faceFailed = false; this.faceBaking = false;
     this.rasterPipe = null; this.rasterEdgePipe = null;
     this.rasterFailed = false; this.rasterBaking = false;
@@ -1611,7 +1596,7 @@
 
     if (dynNew) {
       var oldD = [this.texAlbedo, this.texNormal, this.texShadow,
-        this.texDyn, this.texAA, this.texTDyn, this.texWireDyn, this.texTWireDyn,
+        this.texDyn, this.texTDyn, this.texWireDyn, this.texTWireDyn,
         this.texRastAlbedo, this.texRastNormal, this.texRastZ, this.texRastDepth,
         this.texRastObjId, this.texRastMatId,
         this.texRastColor, this.texRastColorZ];
@@ -1652,8 +1637,6 @@
       this.texV2Refl = this.v2Tex.refl;
       this.texDyn = tex(d, 'faces: colour + sky mask', this.dynW, this.dynH, f);
       this.viewDyn = this.texDyn.createView();
-      this.texAA = tex(d, 'faces: anti-aliased', this.dynW, this.dynH, f);
-      this.viewAA = this.texAA.createView();
       this.texTDyn = tex(d, 'gbuf: distances', this.dynW, this.dynH, this.distFormat);
       this.viewTDyn = this.texTDyn.createView();
       this.texWireDyn = tex(d, 'edges: colour + mask', this.dynW, this.dynH, f);
@@ -1699,7 +1682,7 @@
     if (!this.blitPipeline || !this.presentPipeline) return;
     // текстуры ещё не созданы (первый кадр жизни, resize не дошёл) —
     // тогда привязывать нечего и незачем: ensureTextures позовёт нас снова
-    if (!this.viewDyn || !this.viewAA || !this.viewWireDyn || !this.viewAlbedo ||
+    if (!this.viewDyn || !this.viewWireDyn || !this.viewAlbedo ||
       !this.viewNormal || !this.viewShadow) return;
     if (!this.viewRastAlbedo || !this.viewRastNormal || !this.viewRastZ ||
       !this.viewRastObjId || !this.viewRastMatId ||
@@ -1715,22 +1698,6 @@
       layout: self.presentBGL,
       entries: [
         { binding: 0, resource: self.viewDyn },
-        { binding: 1, resource: self.sampler },
-        { binding: 2, resource: self.skyView },
-        { binding: 3, resource: { buffer: self.uniformBuffer } },
-        { binding: 4, resource: self.viewTDyn },
-        { binding: 5, resource: self.viewWireDyn },
-        { binding: 6, resource: self.viewTWireDyn },
-        { binding: 7, resource: { buffer: self.viewBuffer } }
-      ]
-    });
-    // Та же сборка, но грани — сглаженные (shaders/v2_aa.wgsl): её берут,
-    // когда рубильник v2AA включён и проход сглаживания прошёл в этом кадре.
-    this.bgPresentAA = d.createBindGroup({
-      label: 'present (aa)',
-      layout: self.presentBGL,
-      entries: [
-        { binding: 0, resource: self.viewAA },
         { binding: 1, resource: self.sampler },
         { binding: 2, resource: self.skyView },
         { binding: 3, resource: { buffer: self.uniformBuffer } },
@@ -2560,14 +2527,13 @@
   Renderer.prototype.drawFaces = function (encoder) {
     if (!this.facesOn) return;
     if (this.v2On) {
-      if (this.drawFacesV2(encoder)) { this.facesFresh = true; return; }
+      if (this.drawFacesV2(encoder)) return;
       // варианта ещё нет (первая сборка) — рисуем старым кадром, пока он не готов
       var pipes0 = this.pipelineFor();
       if (pipes0) {
         this.drawGbuf(encoder, pipes0);
         this.drawShadow(encoder, pipes0);
         this.drawLight(encoder, pipes0);
-        this.facesFresh = true;
       } else {
         this.clearFaceLayers(encoder);
       }
@@ -2578,7 +2544,6 @@
     this.drawGbuf(encoder, pipes);
     this.drawShadow(encoder, pipes);
     this.drawLight(encoder, pipes);
-    this.facesFresh = true;
   };
 
   // ---- v2: варианты, проходы, пул (2.0) ------------------------------------
@@ -3239,76 +3204,6 @@
     this.drawScreen(encoder, this.presentPipeline, group);
   };
 
-  // ---- сглаживание граней перед сборкой кадра (shaders/v2_aa.wgsl) --------
-  // Пайплайн собирается только когда сглаживание включили (как небо):
-  // выключенный шейдер при запуске не компилируется.
-  Renderer.prototype.ensureAAPipeline = async function () {
-    if (this.aaPipeline || this.aaBaking || this.aaFailed) return;
-    var device = this.device;
-    this.aaBaking = true;
-    var t0 = nowMs();
-    this.setBake('v2aa', 'baking');
-    try {
-      var code = await GE.loadShader('./shaders/v2_aa.wgsl');
-      var aaModule = await GE.shaderModule(device, code, 'v2_aa.wgsl');
-      await GE.assertCompiles(aaModule, 'v2_aa.wgsl', true);
-      // раскладка: грани (цвет+маска неба), их расстояния, нормали и параметры
-      // кадра (лучи через центры пикселей)
-      var FR = GPUShaderStage.FRAGMENT;
-      this.aaBGL = device.createBindGroupLayout({ label: 'v2_aa', entries: [
-        { binding: 0, visibility: FR, texture: { sampleType: 'float' } },
-        { binding: 1, visibility: FR, texture: { sampleType: 'unfilterable-float' } },
-        { binding: 2, visibility: FR, texture: { sampleType: 'float' } },
-        { binding: 3, visibility: FR, buffer: { type: 'uniform' } }
-      ] });
-      this.aaLayout = device.createPipelineLayout({ label: 'v2_aa', bindGroupLayouts: [this.aaBGL] });
-      this.aaPipeline = await this.createPipeline({
-        label: 'v2_aa',
-        layout: this.aaLayout,
-        vertex: { module: aaModule, entryPoint: 'vs_main' },
-        fragment: { module: aaModule, entryPoint: 'fs_main', targets: [{ format: this.format }] },
-        primitive: { topology: 'triangle-list' }
-      });
-      this.aaBaking = false;
-      this.aaFailed = false;
-      this.setBake('v2aa', 'ok', nowMs() - t0);
-      this.forceDraw();
-    } catch (err) {
-      this.aaBaking = false;
-      this.aaPipeline = null;
-      this.aaFailed = true;
-      this.setBake('v2aa', 'fail', nowMs() - t0);
-      console.error('[v2_aa] шейдер не собрался', err);
-      GE.gpuFail('shader', err, { soft: true });
-    }
-  };
-
-  // Проход сглаживания: слой граней + их расстояния → своя текстура (texAA).
-  // Зовётся после граней и рёбер, перед сборкой; сборка при включённом
-  // рубильнике читает именно результат (bgPresentAA). Есть что сглаживать
-  // только если грани в этом кадре действительно рисовались (facesFresh).
-  Renderer.prototype.runAA = function (encoder) {
-    this.aaDone = false;
-    if (!this.v2AA || !this.facesFresh) return;
-    if (!this.viewDyn || !this.viewTDyn || !this.viewAA || !this.viewNormal) return;
-    if (!this.aaPipeline || !this.aaBGL) {
-      // первый заход после включения: собираем пайплайн; пока его нет,
-      // кадр идёт без сглаживания (следующий — со сглаживанием)
-      this.ensureAAPipeline();
-      return;
-    }
-    var g = this.device.createBindGroup({ label: 'v2_aa', layout: this.aaBGL, entries: [
-      { binding: 0, resource: this.viewDyn },
-      { binding: 1, resource: this.viewTDyn },
-      { binding: 2, resource: this.viewNormal },
-      { binding: 3, resource: { buffer: this.uniformBuffer } }
-    ] });
-    this.fullPass(encoder, 'v2aa', 'v2_aa', this.aaPipeline, g, [
-      { view: this.viewAA, clearValue: FACE_CLEAR, loadOp: 'clear', storeOp: 'store' }
-    ]);
-    this.aaDone = true;
-  };
-
   Renderer.prototype.submit = function (encoder) {
     var t = this.timing;
     if (t) {
@@ -3345,14 +3240,9 @@
     if (this.skyKey !== this.skyKeyNow()) this.drawSky(encoder);
     this.drawRasterFaces(encoder);
     this.drawRasterEdges(encoder);
-    this.facesFresh = false;          // грани ещё не рисовались в этом кадре
     this.drawFaces(encoder);
     this.drawWire(encoder);
-    // сглаживание граней до сборки: смягчает ступеньки краёв (лесенки),
-    // особенно заметные при масштабе кадра меньше 1
-    this.aaDone = false;
-    if (this.v2AA) this.runAA(encoder);
-    this.present(encoder, (this.aaDone && this.bgPresentAA) ? this.bgPresentAA : this.bgPresentDyn, 'dyn');
+    this.present(encoder, this.bgPresentDyn, 'dyn');
     this.submit(encoder);
   };
 
@@ -3438,9 +3328,6 @@
       { id: 'faces', label: 'game-engine.texFaces',
         fb: 'faces: lit colour + sky mask (moving frame)', by: 'light.wgsl',
         tex: 'texDyn', kind: 'color', upd: 'frame' },
-      { id: 'facesAA', label: 'game-engine.texFacesAA',
-        fb: 'faces: anti-aliased colour + sky mask (moving frame)', by: 'v2_aa.wgsl',
-        tex: 'texAA', kind: 'color', upd: 'frame' },
       { id: 'surface', label: 'game-engine.texSurface',
         fb: 'v2_mat: material colour + reflection strength (moving frame)', by: 'v2_mat.wgsl',
         tex: 'texV2Surface', kind: 'color', upd: 'frame' },

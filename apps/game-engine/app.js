@@ -61,7 +61,7 @@
   // Версия ЭТОГО файла. Поднимается вместе с app.json: страница сравнивает её
   // с версией на сервере и, если они разные, значит в браузере остался старый
   // код из кеша — тогда кеш чистится и страница перезагружается сама (syncBuild).
-  var BUILD = '2.2.5';
+  var BUILD = '2.2.6';
 
   // какие старые ползунки переехали в сцену-стенд при миграции
   var LEGACY_SCENE_KEYS = ['sunHeight', 'speed', 'exposure'];
@@ -163,7 +163,6 @@
     renderer.v2Refl = gfx.v2Refl > 0.5;
     renderer.v2Soft = gfx.v2Soft > 0.5;
     renderer.v2MaskBlur = gfx.v2MaskBlur > 0.5;
-    renderer.v2AA = gfx.v2AA > 0.5;
     renderer.v2AutoDown = gfx.v2AutoDown === undefined ? true : gfx.v2AutoDown > 0.5;
     if (GE.Tree) GE.Tree.keepLevel = !renderer.v2AutoDown;
     renderer.wireOn = wireWanted();
@@ -1003,7 +1002,6 @@
     renderer.v2Refl = gfx.v2Refl > 0.5;
     renderer.v2Soft = gfx.v2Soft > 0.5;
     renderer.v2MaskBlur = gfx.v2MaskBlur > 0.5;
-    renderer.v2AA = gfx.v2AA > 0.5;
     renderer.v2AutoDown = gfx.v2AutoDown === undefined ? true : gfx.v2AutoDown > 0.5;
     if (GE.Tree) GE.Tree.keepLevel = !renderer.v2AutoDown;
     renderer.visOn = gfx.vis === undefined ? true : gfx.vis > 0.5;
