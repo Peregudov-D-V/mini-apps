@@ -380,12 +380,11 @@ void main(){
   bool hit = mode > 1.5;
   vec4 HIT = texelFetch(uHit, ivec2(slot, 0), 0);
 
-  // под интерфейсом частица не считается: прилипла, лежит или возвращается — состояние
-  // замирает до выхода из-под маски; летящая — отскакивает от интерфейса как от стены (ниже)
-  if (st < 0.5 || st > 1.5) {
-    if (maskAt(vec2(px, py)) > 0.35) { oP = P; oV = V; oH = HH; return; }
-  }
-
+  // под интерфейсом частица живёт как все: маска только гасит удар по прилипшим (ниже)
+  // и отталкивает летящие обломки. Раньше прилипшая, лежащая и возвращающаяся частица под
+  // маской замирала до выхода из-под неё, но обломок, которому на пути домой встретился
+  // текст шапки или кнопка, так и оставался под маской навсегда: дыра в графите не
+  // закрывалась, а участок не выключался. Теперь замирания нет — все доходят до дома.
   // сила взрыва действует и на свободные чешуйки: летящую подталкивает,
   // лежащую и возвращающуюся снова срывает с места
   if (hit && st > 0.5) {
@@ -672,8 +671,6 @@ precision highp float;
 uniform sampler2D uP;
 uniform sampler2D uH;
 uniform sampler2D uSlot;
-uniform sampler2D uMask;
-uniform vec2 uRes;
 uniform float uHpMin, uHpMax;
 uniform int uTPN;          // чешуек в чанке (cells²)
 out vec4 o;
@@ -689,11 +686,6 @@ void main(){
     if (i >= uTPN) break;
     vec4 P = texelFetch(uP, ivec2(i, slot), 0);
     vec4 HH = texelFetch(uH, ivec2(i, slot), 0);
-    // спрятана под интерфейсом (физика её не считает) — не держим участок из-за неё
-    vec2 muv = vec2(P.x / uRes.x, 1.0 - P.y / uRes.y);
-    if (muv.x > 0.0 && muv.x < 1.0 && muv.y > 0.0 && muv.y < 1.0) {
-      if (textureLod(uMask, muv, 0.0).a > 0.35) continue;
-    }
     float seed = tileSeed(S.x, S.y, i);
     float hpMax = uHpMin + (uHpMax - uHpMin) * fract(seed * 23.7);
     if (P.w > 0.5) { done = 0.0; break; }      // не прилипла (летит, лежит или возвращается)
@@ -808,7 +800,7 @@ void main(){
     var P_PHYS = mkProg(VS_FULL, FS_PHYS, ['uCells', 'uField', 'uP', 'uV', 'uH', 'uSlot', 'uHit', 'uMask', 'uRes', 'uDt', 'uTime', 'uScroll', 'uScrollDelta', 'uScrollVel', 'uHpMin', 'uHpMax', 'uRegen', 'uFlyK', 'uLiftK', 'uGrav', 'uCore', 'uPull', 'uPullMax', 'uScrollK', 'uDragGround', 'uDragAir', 'uRiseK', 'uLandR', 'uRestMin', 'uRestMax', 'uHPx', 'uFarR', 'uFarV'], ['oP', 'oV', 'oH']);
     var P_PART = mkProg(VS_PART, FS_PART, ['uCells', 'uField', 'uHPx', 'uGrowK', 'uP', 'uV', 'uSlot', 'uMask', 'uRes', 'uGrid']);
     var P_HOLE = mkProg(VS_HOLE, FS_HOLE, ['uCells', 'uField', 'uP', 'uSlot', 'uMask', 'uRes', 'uScroll', 'uGrid']);
-    var P_STATUS = mkProg(VS_FULL, FS_STATUS, ['uCells', 'uField', 'uP', 'uH', 'uSlot', 'uMask', 'uRes', 'uHpMin', 'uHpMax', 'uTPN']);
+    var P_STATUS = mkProg(VS_FULL, FS_STATUS, ['uCells', 'uField', 'uP', 'uH', 'uSlot', 'uHpMin', 'uHpMax', 'uTPN']);
     var P_COPY = mkProg(VS_FULL, FS_COPY, ['uP', 'uV', 'uH'], ['oP', 'oV', 'oH']);
     var P_BRT = mkProg(VS_FULL, FS_BRT, ['uTex', 'uPx']);
     var P_BLR = mkProg(VS_FULL, FS_BLR, ['uTex', 'uDir']);
@@ -887,7 +879,11 @@ void main(){
         var rad = parseFloat(cs2.borderTopLeftRadius) || 0;
         maskItems.els.push({ el: el, rad: rad, cull: cull });
       }
-      var extra = document.querySelectorAll('.dbgbtn, .dbglist');
+      // В маску входит только круглая кнопка отладки. Раскрытая панель отладки — нет: она
+      // открывается и закрывается поверх страницы, и если маска соберётся, пока она открыта,
+      // то после закрытия под панелью оставалась бы область, где частицы не считаются
+      // (нет физики) — как раз тот «след меню», который был виден на телефоне.
+      var extra = document.querySelectorAll('.dbgbtn');
       for (var j = 0; j < extra.length; j++) {
         if (extra[j].hidden) continue;
         maskItems.els.push({ el: extra[j], rad: 999, cull: false });
@@ -974,11 +970,40 @@ void main(){
       } catch (e) {}
     }
 
+    // отпечаток маски: прямоугольники всех её элементов в координатах страницы (прокрутка
+    // в отпечаток не входит). Нужен, чтобы заметить перемены, о которых не сообщил
+    // MutationObserver (загрузился шрифт, сработал CSS-переход, меню сменило вид классом и
+    // т. п.): раз в полсекунды сверяем отпечаток и, если он другой, собираем маску заново.
+    var maskSig = '', maskTick = 0;
+    function maskSignature() {
+      if (!maskItems) return '';
+      var sy = window.scrollY || window.pageYOffset || 0;
+      var s = '', i, r, rc;
+      for (i = 0; i < maskItems.els.length; i++) {
+        try { r = maskItems.els[i].el.getBoundingClientRect(); } catch (e) { r = null; }
+        s += r ? (Math.round(r.left) + ',' + Math.round(r.top + sy) + ',' + Math.round(r.width) + ',' + Math.round(r.height)) : '-';
+        s += ';';
+      }
+      s += '/';
+      for (i = 0; i < maskItems.texts.length; i++) {
+        try { rc = maskItems.texts[i].rng.getClientRects(); } catch (e) { rc = null; }
+        if (!rc || !rc.length) { s += '-;'; continue; }
+        r = rc[0];
+        s += rc.length + ',' + Math.round(r.left) + ',' + Math.round(r.top + sy) + ',' + Math.round(r.width) + ',' + Math.round(r.height) + ';';
+      }
+      return s;
+    }
+
     // перерисовать маску прямо сейчас (вызывается из кадра перед отрисовкой — без отставания)
     function maskSync(scrollPx) {
       if (!maskReady) return;
+      if (++maskTick >= 30) {   // ~2 раза в секунду: не изменился ли интерфейс
+        maskTick = 0;
+        var sig = maskSignature();
+        if (sig !== maskSig) { maskSig = sig; maskDirty = true; maskNeed = true; }
+      }
       if (!maskNeed && scrollPx === maskScroll) return;
-      if (maskDirty) { maskDirty = false; maskCollect(); }
+      if (maskDirty) { maskDirty = false; maskCollect(); maskSig = maskSignature(); }
       if (maskDraw()) maskUpload();
       maskNeed = false;
       maskScroll = scrollPx;
@@ -987,6 +1012,7 @@ void main(){
       if (full) maskDirty = true;
       maskNeed = true;
     }
+    PageFx.maskRefresh = function () { maskTouch(true); };
 
     // -------------------------------------------------------------- цели отрисовки
     var PCB = null, HF = null, SC = null, B1 = null, B2 = null;
@@ -1076,6 +1102,8 @@ void main(){
     var slotTex = null, hitTex = null, ST = null;
     var slotData = null, hitData = null, statusBuf = null;
     var slotOf = {};
+    var slotAge = [];      // когда слот получил последний удар (секунды симуляции) — для сторожа
+    var simT = 0;          // время симуляции в кадре (то же, что uTime)
     var activeCount = 0;
     var slotDirty = false, anyActive = false, statusTick = 0;
     var lastScrollPx = -1;
@@ -1191,6 +1219,7 @@ void main(){
       if (ST) { drop(ST); ST = null; }
       CAP = 0; NP = 0;
       slotOf = {}; activeCount = 0; anyActive = false; slotDirty = false; statusTick = 0; lastScrollPx = -1;
+      slotAge = [];
       slotData = null; hitData = null; statusBuf = null;
       partOn = false;
       if (extF) {
@@ -1285,6 +1314,7 @@ void main(){
           if (slotData[q * 4 + 2] < 1.5) slotData[q * 4 + 2] = 2;
           hitData[q * 4] = wx; hitData[q * 4 + 1] = wy;
           hitData[q * 4 + 2] = R; hitData[q * 4 + 3] = wDmg;
+          slotAge[q] = simT;
         }
       }
       // включить новые участки невидимого круга
@@ -1298,6 +1328,7 @@ void main(){
         slotData[sl * 4 + 2] = 3;   // новый участок: чистый лист + удар
         hitData[sl * 4] = wx; hitData[sl * 4 + 1] = wy;
         hitData[sl * 4 + 2] = R; hitData[sl * 4 + 3] = wDmg;
+        slotAge[sl] = simT;
         anyActive = true;
       }
       slotDirty = true;
@@ -1372,6 +1403,20 @@ void main(){
       syncGrid();
       // маска — здесь же, перед отрисовкой: не отстаёт от прокрутки
       maskSync(scrollPx);
+      // сторож: участок, который держится дольше 25 с, сбрасывается на место (режим 3 с нулевым
+      // ударом — шейдер кладёт все чешуйки в дом и ставит полное здоровье), чтобы дыра в
+      // графите не могла остаться навсегда. Обычно участок выключается сам за 5–15 с.
+      simT = tm;
+      if (partOn && slotData) {
+        for (var sw = 0; sw < CAP; sw++) {
+          if (slotData[sw * 4 + 2] < 0.5) continue;
+          if (simT - (slotAge[sw] || 0) < 25) continue;
+          slotData[sw * 4 + 2] = 3;
+          hitData[sw * 4] = 0; hitData[sw * 4 + 1] = 0; hitData[sw * 4 + 2] = 0; hitData[sw * 4 + 3] = 0;
+          slotAge[sw] = simT;
+          slotDirty = true;
+        }
+      }
       if (slotDirty) uploadSlots();
 
       // обрабатываем только строки до последнего занятого слота (неактивные строки шейдер выпрыгивает)
@@ -1436,8 +1481,6 @@ void main(){
           bindT(0, pPair[pCur].p); gl.uniform1i(P_STATUS.u.uP, 0);
           bindT(1, slotTex); gl.uniform1i(P_STATUS.u.uSlot, 1);
           bindT(2, pPair[pCur].h); gl.uniform1i(P_STATUS.u.uH, 2);
-          bindT(3, maskTex); gl.uniform1i(P_STATUS.u.uMask, 3);
-          gl.uniform2f(P_STATUS.u.uRes, vw, vh);
           gl.uniform1f(P_STATUS.u.uHpMin, FX.hpMin);
           gl.uniform1f(P_STATUS.u.uHpMax, FX.hpMax);
           gl.uniform1i(P_STATUS.u.uCells, CELLS);
@@ -1613,16 +1656,19 @@ void main(){
       maskReady = true;
       maskResize();
       maskCollect();
+      maskSig = maskSignature();
       maskDraw();
       maskUpload();
       maskScroll = window.scrollY || window.pageYOffset || 0;
       maskNeed = false;
       window.addEventListener('resize', function () { maskResize(); maskTouch(true); }, { passive: true });
       if (window.MutationObserver) {
+        // следим за всей страницей, а не только за .wrap: панель отладки и шапка живут
+        // вне него — их появление и скрытие тоже меняет маску
         var maskMO = new MutationObserver(function () { maskTouch(true); });
-        maskMO.observe(document.querySelector('.wrap') || document.body, {
+        maskMO.observe(document.body, {
           childList: true, subtree: true, characterData: true, attributes: true,
-          attributeFilter: ['hidden', 'class', 'style']
+          attributeFilter: ['hidden', 'class', 'style', 'open', 'disabled', 'aria-hidden', 'inert']
         });
       }
     }
@@ -1698,6 +1744,8 @@ void main(){
     var open = dbgList.hidden;
     dbgList.hidden = !open;
     dbgBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    // маска интерфейса: панель открылась/закрылась — пересобрать сразу, не ждав кадра
+    try { if (window.PageFx && PageFx.maskRefresh) PageFx.maskRefresh(); } catch (e) {}
     if (open) {
       dbgUpdate();
       fxFill();
